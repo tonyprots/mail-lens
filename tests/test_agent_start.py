@@ -1,0 +1,205 @@
+"""Автономный обзор из чата. Все точки доступа к почте, файлам и браузеру подменены."""
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from mail_lens import __main__ as cli
+from mail_lens import agent
+from mail_lens.intake import InputError
+from mail_lens.yandex import YandexError
+
+
+_PRIVATE = 'synthetic-mail-content'
+
+
+class AgentStartTests(unittest.TestCase):
+    def setUp(self):
+        guard = ExitStack()
+        self.addCleanup(guard.close)
+        self.server = guard.enter_context(patch.object(cli, 'start'))
+        self.connect = guard.enter_context(patch.object(agent, 'agent_connection'))
+        self.scan = guard.enter_context(patch.object(agent, 'scan'))
+        self.save = guard.enter_context(patch.object(agent, 'save_report'))
+        self.open = guard.enter_context(patch.object(agent.webbrowser, 'open', return_value=True))
+        self.stdout = guard.enter_context(redirect_stdout(io.StringIO()))
+        self.stderr = guard.enter_context(redirect_stderr(io.StringIO()))
+        self.scan.return_value = {'mode':'general', 'sources':{'example':_PRIVATE}}
+        self.path = Path(guard.enter_context(tempfile.TemporaryDirectory()))/'Разбор почты.html'
+        self.folder = guard.enter_context(patch.object(agent, '_private_folder', return_value=self.path.parent))
+        self.save.return_value = self.path
+
+    def tearDown(self):
+        self.server.assert_not_called()
+        self.assertNotIn(_PRIVATE, self.stdout.getvalue()+self.stderr.getvalue())
+
+    def launch(self, *args):
+        with patch('sys.argv', ['mail-lens', *args]):
+            cli.main()
+
+    def test_default_scans_once_then_opens_the_saved_file(self):
+        self.launch('--agent')
+        self.connect.assert_called_once_with()
+        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=120, link=True, unsubscribe=True)
+        self.save.assert_called_once_with(self.scan.return_value, output=self.path)
+        self.assertEqual(self.stdout.getvalue().splitlines(), [str(self.path)])
+        self.open.assert_called_once_with(self.path.as_uri())
+
+    def test_private_folder_failure_stops_before_reading_any_mail(self):
+        for error in (PermissionError, FileExistsError):
+            self.stderr.truncate(0)
+            self.stderr.seek(0)
+            self.folder.side_effect = error(_PRIVATE)
+            with self.subTest(error=error), self.assertRaises(SystemExit):
+                self.launch('--agent')
+            self.assertIn('0700', self.stderr.getvalue())
+            self.assertIn('~/.mail-lens/reports', self.stderr.getvalue())
+        self.connect.assert_not_called()
+        self.scan.assert_not_called()
+
+    def test_certificate_diagnostic_survives_agent_error_handling(self):
+        self.scan.side_effect = agent.CertificateError()
+        with self.assertRaises(SystemExit):
+            self.launch('--agent')
+        self.assertIn('сертификат', self.stderr.getvalue())
+        self.save.assert_not_called()
+
+    def test_explicit_limit_and_output_without_a_browser(self):
+        for texts in (0, 500):
+            with self.subTest(texts=texts), patch.object(Path, 'exists', return_value=False), \
+                    patch.object(Path, 'is_symlink', return_value=False):
+                self.launch('--agent', '--texts', str(texts), '--no-open', '--output', str(self.path))
+                self.scan.assert_called_with(self.connect.return_value, max_bodies=texts, link=True, unsubscribe=True)
+                self.save.assert_called_with(self.scan.return_value, output=self.path)
+        self.open.assert_not_called()
+
+    def test_invalid_options_and_paths_stop_before_connecting(self):
+        for args in (['--agent','--claude'], ['--agent','--texts','501'], ['--agent','--texts','-1'],
+                     ['--audit-templates'], ['--claude','--audit-templates'],
+                     ['--agent','--token',_PRIVATE], ['--agent','--texts',_PRIVATE],
+                     ['--output','a.html'], ['--no-open'], ['--claude','--no-open'],
+                     ['--claude','--output','a.html'], ['--agent','--output','report.txt'],
+                     ['--agent','--output','bad\nname.html'],
+                     ['--agent','--output',str(Path(__file__)/'child.html')]):
+            with self.subTest(args=args), self.assertRaises(SystemExit) as failure:
+                self.launch(*args)
+            self.assertEqual(failure.exception.code, 2)
+        for exists, symlink in ((True,False), (False,True)):
+            with patch.object(Path, 'exists', return_value=exists), \
+                    patch.object(Path, 'is_symlink', return_value=symlink), self.assertRaises(SystemExit):
+                self.launch('--agent','--output','existing.html')
+        self.connect.assert_not_called()
+        self.scan.assert_not_called()
+        self.save.assert_not_called()
+        self.open.assert_not_called()
+
+    def test_audit_writes_only_safe_counts_beside_html_and_never_opens_json(self):
+        counts = dict(service='Другой отправитель', category='Заказы', candidates=2,
+                      bodies=1, linked=1, unlinked=1, templates=1)
+        def scan(*args, **kwargs):
+            kwargs['template_counts'].append(counts)
+            return self.scan.return_value
+        self.scan.side_effect = scan
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'Обзор.html'
+            audit = path.with_suffix('.templates.json')
+            self.save.return_value = path
+            self.launch('--agent', '--audit-templates', '--output', str(path))
+            self.assertEqual(json.loads(audit.read_text('utf-8')), [counts])
+            if os.name == 'posix':
+                self.assertEqual(audit.stat().st_mode & 0o777, 0o600)
+            self.open.assert_called_once_with(path.as_uri())
+            self.assertEqual(self.stdout.getvalue().splitlines(), [str(path)])
+            with self.assertRaises(SystemExit):
+                self.launch('--agent', '--audit-templates', '--output', str(path))
+            self.connect.assert_called_once_with()
+
+    def test_audit_skips_taken_default_basenames_and_rejects_raw_fields(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(agent, '_private_folder', return_value=Path(folder)):
+            (Path(folder) / 'Разбор почты.templates.json').write_text('[]')
+            path = Path(folder) / 'Разбор почты (2).html'
+            self.save.return_value = path
+            def unsafe(*args, **kwargs):
+                kwargs['template_counts'].append({'subject':_PRIVATE})
+                return self.scan.return_value
+            self.scan.side_effect = unsafe
+            with self.assertRaises(SystemExit):
+                self.launch('--agent', '--audit-templates')
+            self.save.assert_called_once_with(self.scan.return_value, output=path)
+            self.assertFalse(path.with_suffix('.templates.json').exists())
+            self.assertIn('Обзор сохранён', self.stderr.getvalue())
+
+    def test_audit_race_keeps_existing_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'Обзор.html'
+            audit = path.with_suffix('.templates.json')
+            def save(report, output):
+                audit.write_text(_PRIVATE)
+                return path
+            self.save.side_effect = save
+            with self.assertRaises(SystemExit):
+                self.launch('--agent', '--audit-templates', '--output', str(path))
+            self.assertEqual(audit.read_text(), _PRIVATE)
+            self.open.assert_not_called()
+
+    def test_mcp_errors_never_open_a_login_or_print_error_payloads(self):
+        for target, error in ((self.connect,InputError(_PRIVATE)), (self.scan,YandexError(_PRIVATE)),
+                              (self.scan,RuntimeError(_PRIVATE))):
+            target.side_effect = error
+            with self.assertRaises(SystemExit) as failure:
+                self.launch('--agent')
+            self.assertEqual(failure.exception.code, 1)
+            target.side_effect = None
+        self.assertIn('Яндекс Почт', self.stderr.getvalue())
+        self.assertEqual(self.stdout.getvalue(), '')
+        self.save.assert_not_called()
+        self.open.assert_not_called()
+
+    def test_output_race_never_opens_an_existing_file(self):
+        self.save.side_effect = FileExistsError(_PRIVATE)
+        with self.assertRaises(SystemExit) as failure:
+            self.launch('--agent')
+        self.assertEqual(failure.exception.code, 1)
+        self.assertEqual(self.stdout.getvalue(), '')
+        self.open.assert_not_called()
+
+    def test_default_race_reuses_scan_and_finds_another_pair(self):
+        second = self.path.with_name('Разбор почты (2).templates.json')
+        third = self.path.with_name('Разбор почты (3).html')
+        def save(report, output):
+            if output == self.path:
+                self.path.write_text(_PRIVATE)
+                second.write_text(_PRIVATE)
+                raise FileExistsError
+            return output
+        self.save.side_effect = save
+        self.launch('--agent', '--audit-templates')
+        self.scan.assert_called_once()
+        self.assertEqual([call.kwargs['output'] for call in self.save.call_args_list], [self.path, third])
+        self.assertEqual(self.path.read_text(), _PRIVATE)
+        self.assertEqual(second.read_text(), _PRIVATE)
+        self.assertTrue(third.with_suffix('.templates.json').is_file())
+        self.open.assert_called_once_with(third.as_uri())
+
+    def test_explicit_race_does_not_change_filename(self):
+        def save(report, output):
+            output.write_text(_PRIVATE)
+            raise FileExistsError
+        self.save.side_effect = save
+        with self.assertRaises(SystemExit):
+            self.launch('--agent', '--output', str(self.path))
+        self.save.assert_called_once()
+        self.assertEqual(self.path.read_text(), _PRIVATE)
+        self.open.assert_not_called()
+
+    def test_incomplete_scan_and_failed_browser_keep_local_result(self):
+        self.scan.return_value['coverage'] = {'partial':True}
+        self.open.side_effect = OSError(_PRIVATE)
+        self.launch('--agent')
+        self.assertIn(str(self.path), self.stdout.getvalue())
+        self.assertIn('часть', self.stderr.getvalue().lower())
+        self.assertIn('браузер', self.stderr.getvalue().lower())

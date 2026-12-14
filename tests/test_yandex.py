@@ -1,0 +1,419 @@
+"""Синтетический сервер. Ни доступа к сети, ни настоящей почты в тестах нет."""
+
+import io
+import http.client
+import json
+import os
+import ssl
+import unittest
+from unittest.mock import Mock, patch
+
+from mail_lens.yandex import CertificateError, YandexMail, YandexError, _MAX_RESPONSE, _read_response, mail_session
+
+SEARCH = "mail.search_messages"
+LIST = "mail.list_messages_in_folder"
+FOLDERS = "mail.list_folders"
+GET = "mail.get_message"
+READ = "mail.read_message"
+TEXT = {"type": "string"}
+INT = {"type": "integer"}
+BOOL = {"type": "boolean"}
+RANGE = {"date_from": TEXT, "date_to": TEXT, "limit": INT}
+SAMPLE = {"messageId": 10, "from": {"email": "sender@example.invalid"},
+          "subject": "Билет", "receivedAt": "2026-01-03T08:00:00+03:00"}
+TOKEN = "fixture-test-only"
+
+
+def tool(name, *, required=(), **properties):
+    return {"name": name, "description": "Служебное описание нельзя выводить",
+            "inputSchema": {"type": "object", "properties": properties, "required": list(required)}}
+
+
+def rpc(request, result):
+    return {"jsonrpc": "2.0", "id": request["id"], "result": result}
+
+
+def structured(value):
+    return {"structuredContent": value}
+
+
+def content(value):
+    return {"content": [{"type": "text", "text": value}]}
+
+
+class Fake:
+    def __init__(self, tools, answers=()):
+        self.tools = tools
+        self.answers = iter(answers)
+        self.calls = []
+        self.methods = []
+
+    def __call__(self, payload, headers):
+        assert headers["Authorization"] == "OAuth " + TOKEN
+        method = payload["method"]
+        self.methods.append(method)
+        if method == "initialize":
+            return rpc(payload, {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}})
+        assert headers["MCP-Protocol-Version"] == "2025-06-18"
+        if method == "notifications/initialized":
+            assert "id" not in payload
+            return None
+        if method == "tools/list":
+            if "cursor" not in payload["params"]:
+                return rpc(payload, {"tools": [tool("mail.delete_message", message_id=TEXT)],
+                                     "nextCursor": "next"})
+            assert payload["params"]["cursor"] == "next"
+            return rpc(payload, {"tools": self.tools})
+        assert method == "tools/call"
+        args = payload["params"]
+        self.calls.append((args["name"], args["arguments"]))
+        return rpc(payload, next(self.answers))
+
+
+def run(fake, *, queries=None, max_messages=10, max_bodies=0, **kwargs):
+    return YandexMail(TOKEN, transport=fake).collect("2026-01-01", "2026-01-31",
+        ["билет"] if queries is None else queries, max_messages=max_messages,
+        max_bodies=max_bodies, **kwargs)
+
+
+class TestYandex(unittest.TestCase):
+    def test_discovery_only_advertises_read_tools_and_safe_types(self):
+        fake = Fake([tool(SEARCH, text={"type": "string", "default": TOKEN}, limit=INT),
+                     tool("mail.create_draft", body=TEXT)])
+        client = YandexMail(TOKEN, transport=fake)
+        self.assertEqual(client.inspect(), {SEARCH: {"text": "string", "limit": "integer"}})
+        client.inspect()
+        self.assertEqual(fake.methods, ["initialize", "notifications/initialized", "tools/list", "tools/list"])
+        with self.assertRaises(YandexError):
+            client._call("mail.delete_message", {})
+        self.assertEqual(fake.calls, [])
+
+    def test_search_cursor_duplicates_and_metadata_only(self):
+        fake = Fake([tool(SEARCH, text=TEXT, cursor=TEXT, **RANGE)], [
+            structured({"messages": [{**SAMPLE, "snippet": "скрыто", "body": "скрыто"}], "nextCursor": "x"}),
+            content(json.dumps({"items": [SAMPLE, {**SAMPLE, "messageId": 11}], "hasMore": False}))])
+        reports = []
+        result = run(fake, progress=reports.append)
+        self.assertEqual([x["id"] for x in result["messages"]], ["10", "11"])
+        self.assertEqual(result["messages"][0], dict(id="10", sender="sender@example.invalid",
+            subject="Билет", text="", date="2026-01-03"))
+        self.assertEqual(fake.calls[0], (SEARCH, {"text": "билет", "date_from": "2026-01-01",
+                                                "date_to": "2026-01-31", "limit": 10}))
+        self.assertEqual(fake.calls[1][1]["cursor"], "x")
+        self.assertEqual(result["coverage"]["duplicates"], 1)
+        self.assertEqual(reports[-1], result["coverage"])
+        self.assertTrue(all(type(v) in (bool, int) for s in reports for v in s.values()))
+
+    def test_folder_tree_and_date_time(self):
+        clock = {"type": "string", "format": "date-time"}
+        tools = [tool(FOLDERS), tool(LIST, folderId=INT, startDate=clock, endDate=clock, limit=INT)]
+        fake = Fake(tools, [structured({"folders": [{"id": 8, "name": "А", "children": [
+            {"fid": 9, "name": "Б", "internal": TOKEN}]}]}), structured({"messages": [SAMPLE]})])
+        client = YandexMail(TOKEN, transport=fake)
+        self.assertEqual(client.folders(), [{"id": "8", "name": "А"}, {"id": "9", "name": "Б"}])
+        client.collect("2026-01-01", "2026-01-02", [], max_messages=5, max_bodies=0, folder_id="9")
+        self.assertEqual(fake.calls[1], (LIST, {"folderId": 9, "startDate": "2026-01-01T00:00:00+03:00",
+                                                "endDate": "2026-01-02T23:59:59+03:00", "limit": 5}))
+
+    def test_unread_and_unknown_never_read_without_guard(self):
+        rows = [SAMPLE, {**SAMPLE, "messageId": 11, "unread": True},
+                {**SAMPLE, "messageId": 12, "isRead": True},
+                {**SAMPLE, "messageId": 13, "isRead": "false"}]
+        fake = Fake([tool(SEARCH, query=TEXT, **RANGE), tool(READ, message_id=TEXT)], [
+            structured({"messages": rows}), content("<p>Театр</p><script>удалить</script><img src='x'>")])
+        result = run(fake, max_bodies=4)
+        self.assertEqual(fake.calls[1:], [(READ, {"message_id": "12"})])
+        self.assertEqual(result["coverage"]["unread_skipped"], 3)
+        self.assertEqual(result["messages"][2]["text"], "Театр")
+
+    def test_never_request_unread_or_unknown_with_guard(self):
+        rows = [SAMPLE, {**SAMPLE, "messageId": 9, "isRead": False}]
+        fake = Fake([tool(SEARCH, q=TEXT, **RANGE), tool(READ, mid=INT, markAsRead=BOOL)],
+                    [structured({"messages": rows})])
+        result = run(fake, max_bodies=2)
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(result["coverage"]["unread_skipped"], 2)
+
+    def test_guard_and_exclusion_of_health_and_wrong_dates(self):
+        rows = [{**SAMPLE, "messageId": 9, "isRead": True}, {**SAMPLE, "subject": "Клиника"},
+                {**SAMPLE, "messageId": 11, "receivedAt": "2023-10-01"}]
+        fake = Fake([tool(SEARCH, q=TEXT, **RANGE), tool(READ, mid=INT, markAsRead=BOOL)], [
+            structured({"messages": rows}), structured({"html": "<p>Клиника</p>"})])
+        result = run(fake, max_bodies=3)
+        self.assertEqual(fake.calls[1:], [(READ, {"mid": 9, "markAsRead": False})])
+        self.assertEqual(result["coverage"]["health_skipped"], 2)
+        self.assertFalse(result["messages"])
+
+    def test_health_explicit_and_bounded_body_reads(self):
+        rows = [SAMPLE, {**SAMPLE, "messageId": 11, "subject": "Клиника", "isRead": True},
+                {**SAMPLE, "messageId": 12, "subject": "Результаты анализов"}]
+        fake = Fake([tool(SEARCH, query=TEXT, **RANGE), tool(READ, id=INT, peek=BOOL)],
+                    [structured(rows), content("<p>Клиника</p>")])
+        result = run(fake, allow_health=True, max_bodies=1)
+        self.assertEqual(result["messages"][0]["text"], "Клиника")
+        self.assertEqual(fake.calls[1:], [(READ, {"id": 11, "peek": True})])
+        self.assertEqual(result["coverage"]["health_skipped"], 1)
+        self.assertTrue(result["coverage"]["body_limited"])
+
+    def test_ids_only_fetch_metadata_never_download_links(self):
+        fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(GET, messageId=TEXT)],
+                    [structured({"messageIds": [10]}), structured(
+                        {**SAMPLE, "attachments": [{"url": "https://example.invalid/"}]})])
+        result = run(fake)
+        self.assertEqual(result["coverage"]["metadata_requests"], 1)
+        self.assertEqual(fake.calls[1:], [(GET, {"messageId": "10"})])
+        self.assertNotIn("https:", repr(result))
+
+    def test_health_attachment_is_only_a_presence_indicator(self):
+        row = {**SAMPLE, "subject": "Клиника", "attachments_count": 1,
+               "attachments": [{"filename": "file-secret.pdf", "url": "https://example.invalid/"}]}
+        fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(GET, messageId=TEXT)],
+                    [structured({"messageIds": [10]}), structured({"items": [row]})])
+        result = run(fake, allow_health=True)
+        self.assertEqual(result["messages"][0]["subject"], "Клиника [вложение]")
+        self.assertNotIn("file-secret", repr(result))
+        self.assertNotIn("https:", repr(result))
+
+    def test_offset_bounded_repeated_cursor_stops(self):
+        fake = Fake([tool(SEARCH, text=TEXT, offset=INT, **RANGE)], [
+            structured({"messages": [SAMPLE], "hasMore": True}),
+            structured({"messages": [{**SAMPLE, "messageId": 12}], "hasMore": True})])
+        result = run(fake, max_messages=2)
+        self.assertTrue(result["coverage"]["limited"])
+        self.assertEqual([x[1]["offset"] for x in fake.calls], [0, 1])
+        self.assertEqual([x[1]["limit"] for x in fake.calls], [2, 1])
+        fake = Fake([tool(SEARCH, text=TEXT, cursor=TEXT, **RANGE)], [
+            structured({"messages": [SAMPLE], "nextCursor": "a"}),
+            structured({"messages": [{**SAMPLE, "messageId": 11}], "nextCursor": "a"})])
+        self.assertTrue(run(fake)["coverage"]["partial"])
+        self.assertEqual(len(fake.calls), 2)
+
+    def test_unknown_schemas_or_missing_scope_never_trigger_wider_requests(self):
+        for description in (tool(SEARCH, random=TEXT), tool(SEARCH, text=TEXT),
+                            tool(SEARCH, required=["other"], text=TEXT, other=BOOL, **RANGE),
+                            tool(SEARCH, text=INT, **RANGE)):
+            fake = Fake([description])
+            with self.assertRaises(YandexError):
+                run(fake)
+            self.assertFalse(fake.calls)
+        fake = Fake([])
+        for kwargs in ({"queries": []}, {"queries": [" \n"]}, {"queries": ["врач"]},
+                       {"folder_id": "1"}, {"max_messages": 0}, {"max_bodies": 20}):
+            with self.assertRaises(YandexError):
+                run(fake, **kwargs)
+        self.assertFalse(fake.methods)
+
+    def test_reject_unknown_outputs_and_mask_server_exceptions(self):
+        for answer in (structured({"other": TOKEN}), content(TOKEN),
+                       {"isError": True, "content": [{"type": "text", "text": TOKEN}]}):
+            fake = Fake([tool(SEARCH, query=TEXT, **RANGE)], [answer])
+            with self.assertRaises(YandexError) as failure:
+                run(fake)
+            self.assertNotIn(TOKEN, str(failure.exception))
+
+        def error(*args):
+            raise OSError(TOKEN)
+
+        with self.assertRaises(YandexError) as failure:
+            YandexMail(TOKEN, transport=error).inspect()
+        self.assertNotIn(TOKEN, str(failure.exception))
+        with self.assertRaises(YandexError):
+            YandexMail("x\r\nHeader: injected")
+
+
+    def test_public_item_projection_skips_promotions_and_keeps_transaction(self):
+        row = dict(message_id="100", received_at="2025-12-31T21:10:00Z", subject="Акция декабря",
+                   sender=[], is_read=True, firstline="Секретное превью", thread_id="111",
+                   attachments=[{"url": "https://example.invalid/a"}])
+        row["from"] = [{"local": "info", "domain": "example.invalid", "display_name": "Лишнее"}]
+        items = [row, {**row, "message_id": "101", "subject": "Чек на билет со скидкой"},
+                 {**row, "message_id": "102", "subject": "Результаты исследования"}]
+        fake = Fake([tool(SEARCH, subject_query=TEXT, **RANGE), tool(READ, message_id=TEXT)],
+                    [structured({"items": items, "next_cursor": None}), content("Оплачено")])
+        result = run(fake, max_bodies=2)
+        self.assertEqual(fake.calls[1:], [(READ, {"message_id": "101"})])
+        self.assertEqual(result["coverage"]["promo_skipped"], 1)
+        self.assertEqual(result["coverage"]["health_skipped"], 1)
+        self.assertEqual(result["messages"][0], dict(id="100", sender="info@example.invalid",
+            subject="Акция декабря", text="", date="2026-01-01"))
+        self.assertNotIn("Лишнее", repr(result))
+        self.assertNotIn("превью", repr(result))
+
+    def test_read_requires_single_body_and_matching_explicit_message_id(self):
+        tools = [tool(SEARCH, subject_query=TEXT, **RANGE), tool(READ, message_id=TEXT)]
+        row = {**SAMPLE, "is_read": True}
+        for items in ([{"body": "<p>Кино</p>"}], [{"message_id": "10", "body": "<p>Кино</p>"}]):
+            fake = Fake(tools, [structured({"items": [row]}),
+                                structured({"items": items, "request_id": "unrelated"})])
+            self.assertEqual(run(fake, max_bodies=1)["messages"][0]["text"], "Кино")
+        for invalid in ([], [{"body": "Один"}, {"body": "Два"}], [{"message_id": "99", "body": "Нет"}],
+                        [None], ["Один"], [{"message_id": None, "body": "Нет"}]):
+            fake = Fake(tools, [structured({"items": [row]}), structured({"items": invalid})])
+            with self.assertRaises(YandexError):
+                run(fake, max_bodies=1)
+
+    def test_per_message_failure_preserves_metadata_and_limits_consecutive_errors(self):
+        rows = [{**SAMPLE, "messageId": n, "is_read": True} for n in range(7)]
+        unavailable = {**content("Message body unavailable"), "isError": True}
+        fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, message_id=TEXT)],
+                    [structured({"items": rows}), unavailable, content("Билет"),
+                     unavailable, unavailable, unavailable])
+        reports = []
+        result = run(fake, max_bodies=7, progress=reports.append)
+        coverage = result["coverage"]
+        self.assertEqual(len(result["messages"]), 7)
+        self.assertEqual([m["text"] for m in result["messages"]], ["", "Билет", "", "", "", "", ""])
+        self.assertEqual([call[1]["message_id"] for call in fake.calls[1:]], list("01234"))
+        self.assertEqual(coverage["read_errors"], 4)
+        self.assertTrue(coverage["reading_stopped"] and coverage["partial"])
+        self.assertEqual({p["body_requests"] for p in reports}, set(range(6)))
+
+    def test_progress_can_cancel_before_first_read(self):
+        fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, message_id=TEXT)],
+                    [structured([{**SAMPLE, "is_read": True}])])
+
+        def cancel(_):
+            raise InterruptedError()
+
+        with self.assertRaises(InterruptedError):
+            run(fake, max_bodies=1, progress=cancel)
+        self.assertEqual([call[0] for call in fake.calls], [SEARCH])
+
+    def test_permission_schema_and_transport_failures_are_fatal_even_inside_tool_result(self):
+        for error in ("403", "401", "Нет доступа", "Rate limit", "Invalid arguments",
+                      "Network timeout", "schema validation failed", "token expired"):
+            fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, message_id=TEXT)],
+                        [structured([{**SAMPLE, "is_read": True}]),
+                         {**content(error + " fixture"), "isError": True}])
+            with self.assertRaises(YandexError) as failure:
+                run(fake, max_bodies=1)
+            self.assertNotIn("fixture", str(failure.exception))
+
+    def test_public_mail_schema_search_and_folder(self):
+        period = dict(min_received_at=TEXT, max_received_at=TEXT, folder_id=TEXT, limit=INT, cursor=TEXT)
+        tools = [tool(SEARCH, **period, body_query=TEXT, subject_query=TEXT, from_query=TEXT,
+                      recipients_query=TEXT, search_only_with_attachments=BOOL),
+                 tool(LIST, **period), tool(READ, is_markdown=BOOL, message_id=TEXT),
+                 tool(GET, message_id=TEXT), tool(FOLDERS)]
+        rows = [SAMPLE, {**SAMPLE, "messageId": 11, "is_read": False},
+                {**SAMPLE, "messageId": 12, "is_read": True}]
+        fake = Fake(tools, [structured({"messages": rows}), content("<p>Билет</p>")])
+        result = run(fake, max_bodies=3)
+        common = dict(min_received_at="2026-01-01T00:00:00+03:00", max_received_at="2026-01-31T23:59:59+03:00",
+                      limit=10)
+        self.assertEqual(fake.calls[0], (SEARCH, {**common, "subject_query": "билет"}))
+        self.assertEqual(fake.calls[1:], [(READ, {"message_id": "12"})])
+        self.assertEqual(result["coverage"]["unread_skipped"], 2)
+        fake = Fake(tools, [structured({"messages": []})])
+        run(fake, queries=[], folder_id="10")
+        self.assertEqual(fake.calls, [(LIST, {**common, "folder_id": "10"})])
+
+
+class Response(io.BytesIO):
+    will_close = False
+
+    def isclosed(self):
+        return self.tell() == self.length
+
+    def __init__(self, value, *, mime="application/json", status=200, session=None):
+        super().__init__(value)
+        self.status = status
+        self.length = len(value)
+        self.headers = {"Content-Type": mime, "Mcp-Session-Id": session}
+
+    def getheader(self, name, default=None):
+        return self.headers.get(name, default)
+
+
+class TestHTTP(unittest.TestCase):
+    def test_deadline_limits_the_last_socket_read(self):
+        response = Response(b'{}')
+        sock = Mock()
+        with patch('mail_lens.yandex.time.monotonic', return_value=29.75):
+            self.assertEqual(_read_response(response, 1, sock, 30), {})
+            sock.settimeout.assert_called_once_with(.25)
+            with self.assertRaises(YandexError):
+                _read_response(Response(b'{}'), 1, sock, 29)
+
+    def test_certificate_failure_keeps_private_details_out_of_the_diagnostic(self):
+        transport = Mock(side_effect=ssl.SSLCertVerificationError(TOKEN))
+        with self.assertRaises(CertificateError) as failure:
+            YandexMail(TOKEN, transport=transport).inspect()
+        self.assertIn('сертификат', str(failure.exception))
+        self.assertNotIn(TOKEN, str(failure.exception))
+
+    @patch("mail_lens.yandex.http.client.HTTPSConnection")
+    def test_keepalive_reconnects_once_for_an_interrupted_read(self, connection):
+        for error in (http.client.RemoteDisconnected, BrokenPipeError):
+            with self.subTest(error=error):
+                connection.reset_mock()
+                old, new = Mock(), Mock()
+                connection.side_effect = [old, new]
+                init = json.dumps(rpc({"id": 1}, {"protocolVersion": "2025-11-25"})).encode()
+                tools = json.dumps(rpc({"id": 2}, {"tools": [tool(FOLDERS)]})).encode()
+                old.getresponse.side_effect = [Response(init, session='sample'), Response(b'', status=202), error()]
+                new.getresponse.return_value = Response(tools)
+                with mail_session(YandexMail(TOKEN)) as client:
+                    self.assertEqual(client.inspect(), {FOLDERS: {}})
+                self.assertEqual(connection.call_count, 2)
+                self.assertIs(connection.call_args_list[0].kwargs['context'], connection.call_args.kwargs['context'])
+                self.assertEqual(new.request.call_args.args[3]['Mcp-Session-Id'], 'sample')
+                self.assertEqual(old.request.call_count, 3)
+                old.close.assert_called_once()
+                new.close.assert_called_once()
+
+    @patch("mail_lens.yandex.http.client.HTTPSConnection")
+    def test_no_retry_on_new_connection(self, connection):
+        connection.return_value.request.side_effect = BrokenPipeError()
+        with self.assertRaises(YandexError):
+            YandexMail(TOKEN).inspect()
+        self.assertEqual(connection.call_count, 1)
+
+    @patch("mail_lens.yandex.http.client.HTTPSConnection")
+    def test_tls_keeps_certificate_checks_without_logging_session_keys(self, connection):
+        connection.return_value.getresponse.return_value = Response(b"", status=403)
+        with patch.object(os, "environ", {"SSLKEYLOGFILE": os.devnull}):
+            with self.assertRaises(YandexError):
+                YandexMail(TOKEN).inspect()
+        context = connection.call_args.kwargs["context"]
+        self.assertIsNone(getattr(context, "keylog_filename", None))
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        with patch.object(os, "environ", {}):
+            default = ssl.create_default_context()
+        for attr in ("verify_flags", "minimum_version", "maximum_version", "options"):
+            self.assertEqual(getattr(context, attr), getattr(default, attr), attr)
+        self.assertEqual(context.cert_store_stats(), default.cert_store_stats())
+        self.assertEqual(context.get_ciphers(), default.get_ciphers())
+
+    @patch("mail_lens.yandex.http.client.HTTPSConnection")
+    def test_json_and_sse_fixed_server_and_session(self, connection):
+        init = json.dumps(rpc({"id": 1}, {"protocolVersion": "2025-11-25"})).encode()
+        response = json.dumps(rpc({"id": 2}, {"tools": [tool(FOLDERS)]})).encode()
+        sse = b': ping\r\ndata: {"method":"notifications/progress"}\r\n\r\ndata: ' + response + b"\r\n\r\n"
+        connection.return_value.getresponse.side_effect = [
+            Response(init, session="testsid"), Response(b"", status=202),
+            Response(sse, mime="text/event-stream; charset=utf-8")]
+        self.assertEqual(YandexMail(TOKEN).inspect(), {FOLDERS: {}})
+        for call in connection.call_args_list:
+            self.assertEqual(call.args[0], "mcp.360.yandex.net")
+            self.assertLessEqual(call.kwargs["timeout"], 30)
+        calls = connection.return_value.request.call_args_list
+        self.assertEqual(len(calls), 3)
+        for call in calls:
+            self.assertEqual(call.args[:2], ("POST", "/v1/mail/mcp"))
+            self.assertNotIn(TOKEN.encode(), call.args[2])
+        self.assertEqual(calls[-1].args[3]["Mcp-Session-Id"], "testsid")
+
+    @patch("mail_lens.yandex.http.client.HTTPSConnection")
+    def test_redirect_oversized_errors_and_mismatched_response_rejected(self, connection):
+        for bad in [Response(TOKEN.encode(), status=n) for n in (301, 302, 307, 401, 403, 429, 502)] + [
+                Response(b" " * (_MAX_RESPONSE + 1)), Response(b'{"jsonrpc":"2.0","id":9,"result":{}}'),
+                Response(b"not-json"), Response(b"data: {}\n\n", mime="text/event-stream"),
+                Response(b"{}", session="invalid\r\nvalue")]:
+            connection.reset_mock()
+            connection.return_value.getresponse.return_value = bad
+            with self.assertRaises(YandexError) as failure:
+                YandexMail(TOKEN).inspect()
+            self.assertEqual(connection.call_count, 1)
+            self.assertNotIn(TOKEN, str(failure.exception))

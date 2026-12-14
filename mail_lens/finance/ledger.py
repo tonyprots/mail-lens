@@ -1,0 +1,156 @@
+"""Сверка подтверждений и возвратов без сопоставления по одной сумме."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import replace
+from datetime import date, timedelta
+import re
+
+from ..intake import key
+from .extract import Evidence
+
+
+def _conflict(a: Evidence, b: Evidence) -> bool:
+    if a.invoice and b.invoice and a.invoice!=b.invoice:
+        return True
+    if a.fiscal and b.fiscal:
+        return a.fiscal != b.fiscal
+    return bool(a.receipt and b.receipt and a.receipt != b.receipt)
+
+
+def _group(rows: list[Evidence]) -> list[list[Evidence]]:
+    fiscal = {}
+    receipt = {}
+    invoices = {}
+    order = {}
+    groups = []
+    for row in rows:
+        if not row.status:
+            continue
+        same_order = (row.vendor, row.order, row.amount, row.currency)
+        group = fiscal.get(row.fiscal)
+        if not group:
+            candidate = receipt.get((row.receipt, row.amount < 0))
+            if candidate and not _conflict(candidate[0], row):
+                group = candidate
+        # Суммы в копиях одного счёта могут различаться, например, до и после скидки.
+        # Несовпадение попадёт на проверку. Частичные возвраты остаются раздельными.
+        if not group and row.invoice and row.amount>0:
+            candidate = invoices.get(row.invoice)
+            if candidate and not any(_conflict(other,row) for other in candidate):
+                group = candidate
+        if not group and row.order:
+            candidate = order.get(same_order)
+            if candidate and not _conflict(candidate[0], row):
+                # Два разных частичных возврата по одному заказу возможны даже на одинаковую сумму.
+                if row.amount > 0 or row.status == 'pending' or candidate[0].status == 'pending':
+                    group = candidate
+        if not group:
+            group = []
+            groups.append(group)
+        if row.fiscal:
+            fiscal[row.fiscal] = group
+        if row.receipt:
+            receipt[row.receipt, row.amount < 0] = group
+        if row.invoice and row.amount>0:
+            invoices[row.invoice] = group
+        if row.order:
+            order[same_order] = group
+        group.append(row)
+    return groups
+
+
+def _review(operation: dict, reason: str) -> None:
+    operation.update(status='review', reason=reason, action='Сверьте сумму с выпиской банка. Пока платёж не входит в расходы.')
+
+
+def _operation(group: list[Evidence], today: date) -> dict:
+    row = group[0]
+    sources = [r.source for r in sorted(group, key=lambda x: (x.day, x.source))]
+    order = next((r.order for r in group if r.order), '')
+    category = next((r.category for r in group if r.category != 'Без категории'), 'Без категории')
+    operation = dict(
+        id=key('payment', row.fiscal or row.source), date=row.day.isoformat(), title=row.title,
+        order=order, category=category, amount=row.amount, currency=row.currency,
+        status=row.status, sources=sources, reason=row.reason, action='', refund_of='', refund_due=''
+    )
+    if len({r.fiscal_sign for r in group if r.fiscal_sign}) > 1:
+        _review(operation, 'У одного фискального документа указаны разные фискальные признаки.')
+    elif any((r.amount, r.currency) != (row.amount, row.currency) for r in group):
+        _review(operation, 'В подтверждениях одного платежа указаны разные суммы или валюты.')
+    elif row.status == 'review':
+        _review(operation, row.reason)
+    elif row.status == 'pending':
+        operation['action'] = 'Найти подтверждение платежа.'
+        if row.amount < 0:
+            operation['action'] = 'Сверить возврат с банковской выпиской.'
+            days = re.search(r'(?:в течение|через) (\d{1,3}) (?:дн[яе]|день)', row.words)
+            if days and row.day.year < 9997:
+                due = row.day + timedelta(days=int(days[1]))
+                operation['refund_due'] = due.isoformat()
+                if due < today:
+                    operation['action'] = 'Срок возврата из письма уже прошёл. Проверьте выписку банка. Если деньги не пришли, обратитесь к продавцу.'
+    elif row.amount < 0:
+        operation['action'] = 'Сверить зачисление с выпиской банка.'
+    elif len(group) > 1:
+        operation['reason'] = 'Подтверждения одного платежа объединены.'
+    return operation
+
+
+def _resolve_signatures(rows: list[Evidence]):
+    """Копию без ФД можно присоединить, только если ФН и ФП указывают на один документ."""
+    numbers = defaultdict(set)
+    for row in rows:
+        if row.status and row.fiscal_sign and row.fiscal != row.fiscal_sign:
+            numbers[row.fiscal_sign].add(row.fiscal)
+    for row in rows:
+        if row.fiscal_sign and row.fiscal == row.fiscal_sign:
+            choices = numbers[row.fiscal_sign]
+            if len(choices) == 1:
+                row = replace(row, fiscal=next(iter(choices)))
+            elif choices:
+                row = replace(row, status='review', reason='Фискальный признак встречается в нескольких чеках.')
+        yield row
+
+
+def operations(rows: list[Evidence], today: date) -> list[dict]:
+    # Приоритет оригинала с фискальными реквизитами, затем письма о завершённой операции.
+    ordered = sorted(_resolve_signatures(rows), key=lambda r: (r.status != 'confirmed', not r.fiscal, not r.receipt, r.day, r.source))
+    groups = _group(ordered)
+    results = []
+    paid = defaultdict(list)
+    by_day = {}
+    for group in groups:
+        row = group[0]
+        operation = _operation(group, today)
+        results.append(operation)
+        if operation['status'] != 'confirmed':
+            continue
+        day_key = row.vendor, row.day, row.amount, row.currency
+        other = by_day.get(day_key)
+        if other and not (_conflict(other, row) or (other.order and row.order and other.order != row.order)):
+            _review(operation, 'В тот же день был похожий платёж. По письмам нельзя определить, одна это оплата или две.')
+            continue
+        by_day[day_key] = row
+        if row.amount > 0 and operation['order']:
+            for vendor in {r.vendor for r in group}:
+                paid[vendor, operation['order'], row.currency].append(operation)
+
+    refunded = defaultdict(int)
+    for group, operation in zip(groups, results):
+        row = group[0]
+        if row.amount >= 0 or not operation['order']:
+            continue
+        choices = {p['id']: p for vendor in {r.vendor for r in group}
+                   for p in paid[vendor, operation['order'], row.currency] if p['date'] <= operation['date']}
+        if len(choices) != 1:
+            continue
+        original = next(iter(choices.values()))
+        operation['refund_of'] = original['id']
+        operation['category'] = original['category']
+        if operation['status'] == 'confirmed':
+            refunded[original['id']] -= row.amount
+            if refunded[original['id']] > original['amount']:
+                _review(operation, 'Возвраты уже превышают найденную оплату заказа.')
+    return sorted(results, key=lambda op: (op['date'], op['id']), reverse=True)

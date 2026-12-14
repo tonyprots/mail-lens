@@ -1,0 +1,76 @@
+"""Памятка должна открываться на чистом компьютере без учётных данных."""
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
+from unittest.mock import patch
+import zipfile
+
+import build_pyz
+from mail_lens import __main__ as cli, agent
+from mail_lens.intake import InputError
+
+
+class PublicGuide(unittest.TestCase):
+    def test_setup_does_not_connect_or_start_a_browser(self):
+        with patch.object(cli, 'start', side_effect=AssertionError), \
+             patch.object(agent, 'agent_connection', side_effect=AssertionError), \
+             patch('subprocess.Popen', side_effect=AssertionError), \
+             patch('socket.socket.connect', side_effect=AssertionError), \
+             patch('webbrowser.open', side_effect=AssertionError), \
+             patch('sys.argv', ['mail-lens','--setup']), redirect_stdout(io.StringIO()) as out:
+            cli.main()
+        for keyword in ('платная подписка Яндекс 360', 'для бизнеса', 'yandex_mail',
+                        'https://yandex.ru/dev/yandex-360/mcp/ru/#access',
+                        'https://yandex.ru/dev/yandex-360/mcp/ru/mail#connect',
+                        'https://mcp.360.yandex.net/v1/mail/mcp','Authorization',
+                        'OAuth ', 'YANDEX_MAIL_AUTHORIZATION','Codex','Claude Code',
+                        'https://id.yandex.ru/personal/data-access', '--agent'):
+            self.assertIn(keyword, out.getvalue())
+
+    def test_setup_cannot_be_combined_with_access(self):
+        for other in (['--agent'], ['--claude'], ['--contribute'], ['--texts','0'],
+                      ['--output','PRIVATE_MARKER'], ['--no-open'], ['--audit-templates'],
+                      ['--agent=PRIVATE_MARKER'], ['--setup=PRIVATE_MARKER']):
+            with self.subTest(other=other), patch('sys.argv',['mail-lens','--setup',*other]), \
+                 patch.object(agent,'run',side_effect=AssertionError), patch.object(cli,'start',side_effect=AssertionError), \
+                 redirect_stderr(io.StringIO()) as errors, redirect_stdout(io.StringIO()) as out, \
+                 self.assertRaises(SystemExit) as exc:
+                cli.main()
+            self.assertEqual(exc.exception.code,2)
+            self.assertNotIn('PRIVATE_MARKER', errors.getvalue()+out.getvalue())
+
+    def test_archive_has_guide_and_agent_instructions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/'mail-lens.pyz'
+            p.write_bytes(build_pyz.build())
+            with zipfile.ZipFile(p) as z:
+                skill=z.read('skills/mail-lens/SKILL.md').decode()
+                guide=z.read('mail_lens/setup.md').decode()
+                for word in ('--setup','платная подписка Яндекс 360','yandex_mail','mail#connect',
+                             'https://mcp.360.yandex.net/v1/mail/mcp'):
+                    self.assertIn(word,skill)
+            proc=subprocess.run([sys.executable,'-I','-B','-S',str(p),'--setup'],
+                env={'HOME':folder,'USERPROFILE':folder,'PATH':'','SYSTEMROOT':os.environ.get('SYSTEMROOT','')},
+                cwd=folder,capture_output=True,timeout=10)
+            self.assertEqual(proc.returncode,0)
+            self.assertEqual(proc.stdout.decode().strip().replace('\r\n','\n'),guide.strip())
+            self.assertEqual(list(p.parent.iterdir()),[p])
+
+    def test_rejects_output_in_checkout_or_unpacked_project(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            for name in ('clone','worktree','source'):
+                base=root/name
+                (base/'nested').mkdir(parents=True)
+                if name=='clone':(base/'.git').mkdir()
+                elif name=='worktree':(base/'.git').touch()
+                else:
+                    (base/'build_pyz.py').touch()
+                    (base/'mail_lens').mkdir()
+                with self.subTest(name=name), self.assertRaises(InputError):
+                    agent.output_path(str(base/'nested'/'example.html'))

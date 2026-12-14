@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru" data-theme="light"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Разбор почты</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2238%22%20height%3D%2238%22%20viewBox%3D%220%200%2048%2048%22%20aria-hidden%3D%22true%22%3E%3Crect%20x%3D%220%22%20y%3D%226%22%20width%3D%2248%22%20height%3D%2236%22%20rx%3D%228%22%20fill%3D%22%23ffcc4d%22%2F%3E%3Cpath%20d%3D%22M1%2010Q3%206%208%206h32q5%200%207%204%202%204-2%207L27%2032q-3%202-6%200L3%2017q-4-3-2-7Z%22%20fill%3D%22%23ff6210%22%2F%3E%3C%2Fsvg%3E">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/sections.css">
+<link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/journeys.css">
+<link rel="stylesheet" href="/billing.css">
+<link rel="stylesheet" href="/shows.css">
+<link rel="stylesheet" href="/hub.css">
+<link rel="stylesheet" href="/wrapped.css">
+<link rel="stylesheet" href="/everyday.css">
+<script type="module" src="/app.mjs"></script>
+</head>
+<body>
+<a class="skip" href="#reader">К содержанию</a>
+<header><div class="top">
+<div class="brand"><svg xmlns="http://www.w3.org/2000/svg" width="38" height="38" viewBox="0 0 48 48" aria-hidden="true"><rect x="0" y="6" width="48" height="36" rx="8" fill="#ffcc4d"/><path d="M1 10Q3 6 8 6h32q5 0 7 4 2 4-2 7L27 32q-3 2-6 0L3 17q-4-3-2-7Z" fill="#ff6210"/></svg><span>Разбор почты</span></div>
+<div class="actions">
+<span id="badge" hidden></span>
+<button data-act="theme" class="settings" title="Тёмная тема" aria-label="Тёмная тема" aria-pressed="false"><svg class="moon" aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg><svg class="sun" aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg></button>
+<button data-go="privacy" class="settings" title="Настройки и сохранение" aria-label="Настройки и сохранение"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2h4l.7 2.5 2 .9 2.4-1.1 2.2 3.6L19.6 10v4l1.7 2.1-2.2 3.6-2.4-1.1-2 .9L14 22h-4l-.7-2.5-2-.9-2.4 1.1-2.2-3.6L4.4 14v-4L2.7 7.9l2.2-3.6 2.4 1.1 2-.9ZM15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0Z"/></svg></button>
+<button data-act="menu" id="menu" aria-label="Разделы" aria-controls="sections" aria-expanded="false"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+</div></div></header>
+<div class="layout">
+<nav id="sections" aria-label="Разделы" hidden>
+<button data-go="year"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3ZM2.5 6l8 6q1.5 1.1 3 0l8-6"/></svg><span>Моя почта</span></button>
+<button data-go="wrapped" hidden><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4Q10 10 3 12Q10 13 10 20Q11 13 18 12Q11 10 10 4ZM19 2v6m-3-3h6m-3 11v5m-2.5-2.5h5"/></svg><span>Мой год</span></button>
+<button data-go="services" hidden><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><circle cx="17.5" cy="17.5" r="3.5"/></svg><span>Сервисы</span></button>
+<button data-go="lists"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9h5l11-5v16L8 15H3a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Zm5 0v6m-4 0 2 6h4l-2-6m14-5v4"/></svg><span>Рассылки</span></button>
+<button data-go="subscriptions"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 9A9 9 0 0 0 5 6L3 9m0-5v5h5m-4.5 6A9 9 0 0 0 19 18l2-3m0 5v-5h-5m-4-7v4l2.5 1.5"/></svg><span>Подписки</span></button>
+<button data-go="money"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 9V7a1 1 0 0 0-1-1H5a2 2 0 0 1 0-4h11m-13 2v14a3 3 0 0 0 3 3h12a2 2 0 0 0 2-2v-3m1-6h-5a3 3 0 1 0 0 6h5zM16 13h.1"/></svg><span>Деньги</span></button>
+<button data-go="life"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 13 7 1-4-9 2-1 7 7 4-4c3-3 5 0 2 3l-4 4 2 7-2 1-4-6-5 3v3l-2-1-1-3-3-3 1-2Z"/></svg><span>Поездки</span></button>
+<button data-go="taxi" hidden><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 5.3 6.7A3 3 0 0 1 8 5h8a3 3 0 0 1 2.7 1.7L21 11v7H3zM3 11h18M10 5V3h4v2M5 18v2M19 18v2M6 14.5h2m8 0h2"/></svg><span>Такси</span></button>
+<button data-go="film"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16a2 2 0 0 1 2 2v2a3 3 0 0 0 0 6v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-2a3 3 0 0 0 0-6V7a2 2 0 0 1 2-2Zm11 0v2m0 4v2m0 4v2"/></svg><span>Билеты и события</span></button>
+<button data-go="orders" hidden><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h14l1.5 12q.2 2-2 2h-13q-2.2 0-2-2ZM8 9V6a4 4 0 0 1 8 0v3"/></svg><span>Заказы</span></button>
+<div class="nav-tools"><button data-act="save"><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></svg>Сохранить копию</button>
+<small id="asof"></small>
+<button type="button" data-act="share-tool" aria-haspopup="dialog" title="Поделиться инструментом с другом">
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+<span>Поделиться с другом</span></button></div>
+</nav>
+<main id="reader" tabindex="-1">
+<h1>Разбор почты</h1>
+<p>Открываем личную сводку…</p>
+<noscript>Для работы приложения включите JavaScript в браузере.</noscript>
+</main></div>
+<dialog aria-labelledby="modal-heading"></dialog><div role="status" id="notice" hidden></div>
+</body></html>

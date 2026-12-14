@@ -1,0 +1,116 @@
+"""Однократный разбор через подключение агента. HTTP-сервер не нужен."""
+import os
+import sys
+import webbrowser
+from pathlib import Path
+
+from .connection import agent_connection
+from .intake import InputError
+from .mailbox import scan
+from .standalone import _private_folder, save_report, write_new_file
+from . import templates
+from .yandex import YandexError, CertificateError, mail_session
+
+
+def output_path(value: str | None) -> Path | None:
+    """Проверяем путь до чтения почты. Сам файл создаётся исключительно в save_report."""
+    if value is None:
+        return None
+    try:
+        path = Path(value).expanduser().absolute()
+        if path.suffix.lower() != '.html' or not str(path).isprintable():
+            raise InputError('Укажите имя файла с расширением .html.')
+        if not path.parent.is_dir() or not os.access(path.parent, os.W_OK | os.X_OK):
+            raise InputError('Выберите существующую папку, в которую можно записать обзор.')
+        for folder in path.resolve().parents:
+            if (folder.name=='.git' or os.path.lexists(folder/'.git')
+                    or (folder/'build_pyz.py').is_file() and (folder/'mail_lens').is_dir()):
+                raise InputError('Сохраните личный обзор вне исходников и репозитория Git.')
+        if path.is_symlink() or path.exists():
+            raise InputError('Файл уже существует. Выберите другое имя для обзора.')
+    except (OSError, RuntimeError):
+        raise InputError('Проверьте путь к файлу обзора.') from None
+    return path
+
+
+def _choose_output(output: Path | None, audit: bool) -> Path:
+    """Выбираем свободное имя или пару имён до обращения к почте."""
+    if output is not None:
+        if audit and os.path.lexists(output.with_suffix('.templates.json')):
+            raise FileExistsError
+        return output
+    try:
+        folder = _private_folder()
+    except FileExistsError:
+        # Имя каталога занято файлом. Выбор другого имени HTML здесь не поможет.
+        raise NotADirectoryError from None
+    for n in range(1, 10001):
+        suffix = '' if n == 1 else f' ({n})'
+        path = folder / f'Разбор почты{suffix}.html'
+        if not os.path.lexists(path) and not (audit and os.path.lexists(path.with_suffix('.templates.json'))):
+            return path
+    raise FileExistsError
+
+
+def run(texts: int, output: Path | None, *, open_browser: bool, audit_templates: bool = False) -> None:
+    """Печатаем только путь к сохранённому отчёту. Содержимое ошибок MCP остаётся локальным."""
+    counts = []
+    default_folder = output is None
+    try:
+        output = _choose_output(output, audit_templates)
+    except FileExistsError:
+        print('Файл сводки уже существует. Выберите другое имя для обзора.', file=sys.stderr)
+        raise SystemExit(1) from None
+    except OSError:
+        print('Проверьте ~/.mail-lens и ~/.mail-lens/reports. Нужны ваши папки без символических ссылок '
+              'с правом записи и доступом только для владельца (0700 в macOS и Linux).', file=sys.stderr)
+        raise SystemExit(1) from None
+    try:
+        options = {'template_counts': counts} if audit_templates else {}
+        with mail_session(agent_connection()) as client:
+            report = scan(client, max_bodies=texts, link=True, unsubscribe=True, **options)
+    except CertificateError:
+        print(CertificateError.message, file=sys.stderr)
+        raise SystemExit(1) from None
+    except (InputError, YandexError):
+        print('Не удалось получить письма. Проверьте подключение yandex_mail к Яндекс Почте и права чтения. Инструкция доступна по --setup.',
+              file=sys.stderr)
+        raise SystemExit(1) from None
+    except Exception:
+        print('Не удалось завершить разбор Яндекс Почты.', file=sys.stderr)
+        raise SystemExit(1) from None
+    try:
+        if default_folder and _private_folder() != output.parent:
+            raise PermissionError
+        for attempt in range(10):
+            try:
+                path = save_report(report, output=output)
+                break
+            except FileExistsError:
+                # Второй запуск мог занять выбранное имя, пока шёл сбор.
+                if attempt == 9 or not default_folder or not os.path.lexists(output):
+                    raise
+                output = _choose_output(None, audit_templates)
+    except FileExistsError:
+        print('Файл уже существует. Выберите другое имя для обзора.', file=sys.stderr)
+        raise SystemExit(1) from None
+    except Exception:
+        print('Не удалось сохранить обзор. Проверьте доступ к папке и свободное место.', file=sys.stderr)
+        raise SystemExit(1) from None
+    print(path, flush=True)
+    if audit_templates:
+        try:
+            payload = templates.encode(counts)
+            write_new_file(path.with_suffix('.templates.json'), payload)
+        except Exception:
+            print('Обзор сохранён. Не удалось сохранить сводку по шаблонам.', file=sys.stderr)
+            raise SystemExit(1) from None
+    if report.get('coverage', {}).get('partial'):
+        print('В обзор попала только часть доступных писем.', file=sys.stderr)
+    if open_browser:
+        try:
+            if webbrowser.open(path.as_uri()):
+                return
+        except Exception:
+            pass
+        print('Обзор сохранён. Откройте HTML-файл в браузере.', file=sys.stderr)

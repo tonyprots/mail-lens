@@ -1,0 +1,178 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="260" viewBox="0 0 460 260" role="img" aria-labelledby="kzTitle">
+  <title id="kzTitle">Красный трамвай на фоне Казанского кремля весной</title>
+  <defs>
+    <path id="kzArch" d="M0 0v-8Q0-12 3.2-15 6.4-12 6.4-8V0Z"/>
+    <path id="kzStar" d="M0-3.5 1-1 3.5 0 1 1 0 3.5-1 1-3.5 0-1-1Z"/>
+    <g id="kzTip">
+      <path d="M0 0V-8" stroke="#c28836" stroke-width="1.1"/>
+      <path d="M2-8A3 3 0 1 1-.2-13 2.5 2.5 0 0 0 2-8" fill="#e1a041"/>
+    </g>
+    <g id="kzMinaret">
+      <path fill="#fdfbf1" d="M-5 109-3 32H3L5 109Z"/>
+      <path fill="#a6d3d4" d="M.6 32H3L5 109H1Z"/>
+      <path fill="#367888" d="M-3.5 34 0 0 3.5 34Z"/>
+      <path fill="#58b8bd" d="M-3.5 34 0 0 .4 34Z"/>
+      <path fill="#447985" d="m-4.9 34 .8-3h8.2l.8 3-2 2H-3Zm.4 15h9l-1.6 2h-6ZM-6 69h12l-2 4h-8Z"/>
+      <path fill="#fdfbf1" d="M-5 33h10v1.3H-5Zm0 33h10v3H-5Z"/>
+      <path fill="#59a9ae" d="m-5 66 2-4 3 4 3-4 2 4Z"/>
+      <path stroke="#407b86" stroke-width="1.2" d="M-1 40v6m2-6v6m-2 8v7m2-7v7m-2 16v13m2-13v13"/>
+      <circle r="1.5" fill="#e8aa4f"/>
+    </g>
+    <g id="kzTree">
+      <path fill="#76b8a0" d="M-6 0C-29-2-32-12-26-26-39-36-35-55-20-56-26-80 8-88 12-68 29-72 34-48 21-40 44-33 32-1 12 0Z"/>
+      <path fill="#b3dca7" d="M-26-26C-39-36-35-55-20-56-26-80 8-88 12-68 8-61 0-59-6-61-4-48-8-43-20-41-16-32-20-28-26-26Z"/>
+      <path fill="#428a82" d="M-14-14C-5-14 3-25 2-36 11-35 18-40 19-44L21-40C44-33 32-1 12 0H-6Z"/>
+      <path d="M-2 15 0-52M0-16l-16-17M0-28l11-19M0-5l19-20" stroke="#30616b" fill="none" stroke-width="2" stroke-linecap="round"/>
+      <g fill="#fffbed">
+        <use href="#kzStar" x="-14" y="-55"/><use href="#kzStar" x="9" y="-43"/><use href="#kzStar" x="-16" y="-19"/>
+        <circle cx="7" cy="-54" r="2"/><circle cx="-6" cy="-68" r="1.5"/><circle cx="20" cy="-31" r="1.8"/>
+      </g>
+    </g>
+    <g id="kzWheel">
+      <ellipse rx="12" ry="15" fill="#122532"/>
+      <ellipse cx="2" cy="-.5" rx="8.7" ry="11" fill="#536470"/>
+      <ellipse cx="2" cy="-.5" rx="6.3" ry="8.2" fill="#1c3441"/>
+      <ellipse cx="2" cy="-.5" rx="2.7" ry="3.7" fill="#91acae"/>
+    </g>
+    <pattern id="kzGrain" width="4" height="4" patternUnits="userSpaceOnUse">
+      <circle fill="#192d3b" opacity=".27" cx="1" cy="1" r=".65"/>
+      <circle fill="#192d3b" opacity=".27" cx="3" cy="3" r=".65"/>
+    </pattern>
+    <g id="kzLamp">
+      <circle r="10.5" fill="#a32b2d"/>
+      <circle cy="-1" r="9" fill="#192d3b"/>
+      <circle cy="-1" r="7" fill="#fff7d9"/>
+      <path d="M-6-1A6 6 0 0 0 5 2Q-4 4-6-1" fill="#ebbb63"/>
+      <circle cx="-2.5" cy="-3.5" r="2" fill="white"/>
+    </g>
+  </defs>
+
+  <path fill="#d9efef" d="M32 179Q16 160 42 129C46 88 93 66 130 72 158 39 212 17 264 40 310 23 386 42 408 78 430 114 431 143 407 172Z"/>
+  <path fill="#addbdd" d="M31 153Q62 75 136 101L154 106Q211 49 259 64C323 45 379 93 430 121L414 179H43Z"/>
+  <path fill="#fffef8" d="M104 71C104 64 111 59 119 61 123 46 145 46 151 60 162 56 168 62 171 68L199 70C176 75 132 73 104 71ZM213 51C222 48 228 49 233 49 235 44 240 41 246 43 252 30 269 34 271 45 281 42 286 45 289 51ZM335 78Q347 74 357 74C362 61 375 65 378 69 387 55 407 60 409 71 418 68 424 73 426 77Z"/>
+  <path fill="#d9efef" d="M8 92Q14 90 23 89C26 80 37 78 43 85 48 82 54 84 57 89L73 92ZM400 49C405 45 410 46 415 46 421 37 435 41 435 46 441 45 445 47 448 49Z"/>
+  <path d="M111 32q5-2 8 2 1-5 7-6m113-13q4-1 6 3 2-4 6-4m-24 13q3-1 5 2 0-3 4-4" stroke="#366571" fill="none" stroke-width="1.5" stroke-linecap="round"/>
+
+  <g transform="translate(82 14) rotate(-2)">
+    <use href="#kzTip" y="7" transform="scale(.8)"/>
+    <path fill="#804036" d="M-6 43 0 6 6 43Z"/>
+    <path fill="#d4563e" d="M-6 43 0 6 1 43Z"/>
+    <path fill="#a24536" d="M-8 43H8V60H-8Zm-3 17h22v18h-22Zm-5 18h32v20h-32ZM-21 98h42v35h-42Z"/>
+    <path fill="#e77b55" d="M-8 43H2V60H-8Zm-3 17H3v18h-14Zm-5 18H5v20h-21ZM-21 98H7v35h-28Z"/>
+    <path fill="#763932" d="M-9 42H9V45H-9Zm-4 16h26v3h-26Zm-5 18h36v3h-36Zm-6 19h48v4h-48Z"/>
+    <path d="M-9 42H9m-22 16h26m-31 18h36m-42 19h48" stroke="#ffdaa3" stroke-width="1.3"/>
+    <g fill="#633535">
+      <path d="M-6 55v-6q1.5-3 3 0v6Zm6 0v-6q1.5-3 3 0v6Zm-9 18v-8q2-4 4 0v8Zm7 0v-8q2-4 4 0v8ZM6 73v-8q1-3 2 0v8Z"/>
+      <use href="#kzArch" transform="translate(-12 93) scale(.8)"/><use href="#kzArch" transform="translate(-3 93) scale(.8)"/><use href="#kzArch" transform="translate(7 93) scale(.8)"/>
+    </g>
+  </g>
+
+  <g>
+    <use href="#kzMinaret" transform="translate(304 29) scale(.8)"/>
+    <use href="#kzMinaret" transform="translate(365 28) scale(.84)"/>
+    <path fill="#edf6e9" d="M270 151V100L301 88H364L398 108V158Z"/>
+    <path fill="#93c5c6" d="M271 99 301 88V146H271ZM355 88H365L398 108V145H355Z"/>
+    <path fill="#317e8c" d="M295 94q-2-16 11-22 12 5 12 20Zm55-1q1-17 13-21 12 4 12 24Z"/>
+    <use href="#kzTip" x="334" y="45"/>
+    <path fill="#2c8798" d="M305 89C300 61 318 58 334 43 346 57 368 62 363 89Z"/>
+    <path fill="#54b5bc" d="M305 89C300 61 318 58 334 43 349 62 352 67 350 89Z"/>
+    <path fill="#8ad2ce" d="M315 88Q307 70 334 43 322 64 326 88Z"/>
+    <path d="M334 45C322 61 320 67 322 84M334 45C345 62 346 72 345 84M334 45V82" stroke="#edf6e9" stroke-width="1.15" fill="none"/>
+    <path fill="#fffdf3" d="M297 124V82L305 71 312 83 318 73 324 82 334 65 344 82 350 73 356 83 363 71 371 82V126Z"/>
+    <path fill="#c1dfdc" d="M297 124V82L305 71 312 83V123ZM344 82 350 73 356 83V126H344ZM363 71 371 82V126H363Z"/>
+    <path fill="#32798a" d="M322 132V96Q322 83 334 75 346 83 346 96V132Z"/>
+    <path fill="#d8eeee" d="M325 132V97Q325 85 334 79 343 85 343 97V132Z"/>
+    <path fill="#428f9c" d="M328 124V99Q328 90 334 86 340 90 340 99V124Z"/>
+    <g fill="#3c7d8a">
+      <use href="#kzArch" x="302" y="99"/><use href="#kzArch" x="314" y="99"/>
+      <use href="#kzArch" x="348" y="99"/><use href="#kzArch" x="360" y="99"/>
+      <use href="#kzArch" x="374" y="114"/><use href="#kzArch" x="360" y="119"/>
+      <use href="#kzArch" x="374" y="133"/>
+    </g>
+    <path d="M334 90v27m-6-15h12m-12-5h12" fill="none" stroke="#fffdf3" stroke-width="1.3"/>
+    <use href="#kzMinaret" transform="translate(280 12)"/>
+    <use href="#kzMinaret" transform="translate(389 9) scale(1.05)"/>
+    <path fill="#fffff8" d="M354 157V131H364V126H370V131H376V126H382V131H389V126H395V131H401V126H407V131H413V126H419V131H426V157Z"/>
+    <path fill="#9fc7c6" d="M357 135H427V137H357ZM361 156V148a4 4 0 0 1 8 0v8Zm15 0v-8a4 4 0 0 1 8 0v8Zm15 0v-8a4 4 0 0 1 8 0v8Z"/>
+  </g>
+
+  <path fill="#d3e6cd" d="M16 184Q51 171 95 167L396 151Q454 156 449 176L407 191 384 195 206 222 62 205Z"/>
+  <use href="#kzTree" transform="translate(413 164) scale(.84 .91)"/>
+  <use href="#kzTree" transform="translate(382 173) scale(-.61 .57)"/>
+  <use href="#kzTree" transform="translate(41 177) scale(-.91 .93)"/>
+  <use href="#kzTree" transform="translate(64 177) scale(.73 .78)"/>
+  <path fill="#659d7d" d="M4 184q1-11 13-11c1-14 20-16 23-5 9-5 16 1 18 5 9-6 22-4 25 6L68 185Zm357-9c2-9 14-8 17-5 0-13 20-13 22-4 10-16 29-12 32-3 8-9 18-3 20 2Z"/>
+  <path fill="#9fcf99" d="M8 183q4-8 13-5c0-11 12-13 16-6-3 8-7 11-29 11ZM410 166c2-8 11-11 16-6 1-10 15-12 17 0Z"/>
+  <path fill="#dcebe3" d="m5 212 130-40 289 2 21 9-223 54-194 4 63-17Z"/>
+  <path fill="#94b7b3" d="M32 221 123 192 430 177 169 239 22 238 73 226Z"/>
+  <path fill="#192d3b" d="M50 222 132 205 360 178 381 188 197 234 104 231Z"/>
+  <path d="M21 243Q169 193 436 168M107 255Q262 215 453 178" stroke="#294754" stroke-width="3" fill="none"/>
+  <path d="M20 241Q169 191 436 166M107 253Q262 213 453 176" stroke="#fffff5" stroke-width="1.5" fill="none"/>
+  <path d="m27 228 34-9m213 6 78-18m-56 17 37-8m54-13 30-7M49 246l24-7" stroke="#8ab7b4" stroke-width="1.5"/>
+
+  <g fill="none" stroke="#192d3b" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke-width="1.4" d="M18 45Q108 39 183 32 255 29 430 23"/>
+    <path stroke-width="1" d="M152 19Q222 33 446 51M22 46Q66 37 110 16"/>
+    <path stroke-width="2" d="m154 31 5 4 43-4 5-5"/>
+    <path stroke-width="3.5" d="m188 89-47-25 42-31 47 28-37 29"/>
+    <path stroke-width="1.6" d="m199 90-48-26 39-30m3 55 29-28-42-25m-39 28 10 0m71-3h8"/>
+    <path stroke-width="4" d="M166 90h57m-49-3v-4m34 6v-5"/>
+  </g>
+  <g fill="#192d3b">
+    <circle cx="141" cy="64" r="3.5"/><circle cx="230" cy="61" r="3.5"/>
+    <path d="M78 192 360 171 357 192 191 229 90 217Z"/>
+    <path d="M94 111 113 91 141 87 144 81 164 80 170 85 202 86 211 90 236 91 242 86 274 90 279 96 320 101 336 110Z"/>
+  </g>
+  <g>
+    <use href="#kzWheel" transform="translate(209 216)"/>
+    <use href="#kzWheel" transform="translate(238 209) scale(.95)"/>
+    <use href="#kzWheel" transform="translate(312 194) scale(.85)"/>
+    <use href="#kzWheel" transform="translate(335 189) scale(.8)"/>
+    <path d="m207 217 34-8 5-5m65-8 26-6 4-5" stroke="#4b6469" fill="none" stroke-width="3"/>
+  </g>
+  <path fill="#192d3b" d="M74 206Q66 178 70 123 70 104 86 98 115 88 167 88 185 87 199 89L343 107Q363 109 366 123L366 177Q365 186 356 189L191 225Q182 229 166 227L95 217Q79 215 74 206Z"/>
+  <path fill="#9e2931" d="M182 95 344 110Q363 111 364 125V177Q363 184 354 187L190 223 171 221Z"/>
+  <path fill="#ca352e" d="m186 152 178-5v28l-174 31Z"/>
+  <path fill="#ed4735" d="M74 121 103 104 171 102 189 123 192 209Q195 223 179 224L91 211Q79 210 76 202 69 179 74 121Z"/>
+  <path fill="#fffae9" d="M72 165Q70 148 72 122 73 104 89 99 119 89 169 90 187 90 192 106L194 171Z"/>
+  <path fill="#e9ddbd" d="M185 94 344 109Q363 111 364 125V151L193 170V118Q193 101 185 94Z"/>
+  <path fill="#f9f0d7" d="m188 105 170 11 5 4-173-8Z"/>
+  <path fill="#ed4735" d="M76 110Q79 101 90 98 132 86 179 90L350 109 357 113 186 99Q175 97 164 98L94 104Q84 105 76 110Z"/>
+  <path fill="#992936" d="m174 91 169 17q12 1 16 6l-175-14Z"/>
+  <path fill="#192d3b" d="M81 121Q82 115 91 114L167 110Q182 109 184 120L187 156Q187 162 180 162L86 159Q78 159 78 152Z"/>
+  <path fill="#396478" d="M84 123Q85 118 92 117L124 115V157L85 156Q81 156 81 151Zm44-8 38-2Q179 112 181 121L184 155Q184 159 180 159L128 157Z"/>
+  <path fill="#79b9bf" d="M84 123Q85 118 92 117L124 115V140Q109 129 82 143ZM128 115 166 113Q179 112 181 121L182 136Q162 129 128 140Z"/>
+  <path fill="#c1e4dc" d="m84 129 13-13 14-.5-28 25Zm15 9 23-23h2v3l-15 16Zm33 1 26-25 12-.5-22 20ZM158 133l18-18 2 2-16 16Z"/>
+  <path fill="#233e4e" d="M81 150Q89 145 99 148L106 145V139H119V157L84 156Q81 156 81 150ZM128 152l11-7 9 1q8-11 17-5l5 8 14 2v5q0 3-4 3l-52-2Z"/>
+  <path fill="none" stroke="#192d3b" stroke-width="1.8" stroke-linecap="round" d="m87 156 17-11m-10 0 22-3m18 15 24-11m-10-1 23-2"/>
+  <path fill="#192d3b" d="m108 104 47-3q4 0 4 3v4l-55 3v-4q0-3 4-3Z"/>
+  <circle cx="93" cy="109" r="3" fill="#e0a348"/>
+  <circle cx="170" cy="105" r="3" fill="#e0a348"/>
+
+  <path fill="#192d3b" d="M202 116 238 117 239 206 201 213ZM245 117l55 2v36l-55 5ZM305 119l25 1v70l-25 5ZM334 120l20 1v30l-20 1ZM357 122q5 1 5 8v20h-5Z"/>
+  <path fill="#34576a" d="m206 120 12 .5V165L206 166Zm16 .5 12 .5V163L222 164Zm26 0 22 1V155L248 157Zm26 1.5 23 .5V152L274 154Zm34 .5h8V156L308 157Zm11 0 8 .5V155L319 156Zm18 .5 14 1V148L337 149Z"/>
+  <path fill="#71afb6" d="m206 120 12 .5V143L206 146Zm16 .5 12 .5V143L222 144Zm26 0 22 1v18L248 143Zm26 1.5 23 .5V139L274 141Zm34 .5h8V139L308 140Zm11 0 8 .5V138L319 139Zm18 .5 14 1v13L337 138Z"/>
+  <path fill="#bcdfda" d="m206 131 10-10h2v8l-12 12Zm16 1 10-11h2v4l-12 13Zm26 2 12-13 9 .5-20 21-1 0Zm26 1 12-13 8 .5-17 18-3 .5Zm34-3 8-9v8l-8 9Zm11 1 8-9v5l-8 9Zm18-1 8-8h5l-13 14Z"/>
+  <path fill="#b52d2c" d="M205 170 218 168V204L205 206ZM222 167 235 165V201L222 204ZM308 160 316 159V188L308 190ZM319 159 327 158V186L319 188Z"/>
+  <path fill="none" stroke="#fbe8c4" stroke-width="2" d="M206 180 218 179M222 178 235 176M239 176 305 167M308 167 316 166M319 166 327 165M330 164 363 159"/>
+  <path d="M204 211 237 204M307 193 328 189" stroke="#93aaae" stroke-width="2"/>
+  <path d="M246 192 298 183M246 195 298 186M246 198 298 189M337 176 356 173M337 179 356 176M337 182 356 179" fill="none" stroke="#8c2c31" stroke-width="1.3"/>
+  <path fill="#192d3b" d="M192 153V139l7-1v15ZM68 142l-8 2v-15l8-2Z"/>
+  <path d="M65 131 71 120H79M184 126 197 130V141" stroke="#192d3b" fill="none" stroke-width="2"/>
+  <path fill="#c5362f" d="M74 173Q86 202 150 206 183 207 192 192V215Q190 227 171 224L92 212Q77 210 76 199Z"/>
+  <path fill="url(#kzGrain)" d="m75 181 40 29 67 6 9-8v13l-12 3-89-12-12-9Z"/>
+  <path fill="#fffae9" d="m73 167 120 7v3l-118-7Z"/>
+  <path fill="#992b32" d="M115 183 146 186V199L115 195Z"/>
+  <path d="m118 185 25 3m-25 0 25 3m-25 0 25 3m-25 0 25 3" stroke="#ef6350" stroke-width="1.4"/>
+  <use href="#kzLamp" transform="translate(94 185) scale(.84 .87)"/>
+  <use href="#kzLamp" transform="translate(169 191)"/>
+  <path fill="#192d3b" d="M74 200Q81 205 93 206L171 217Q186 219 195 211L196 222Q192 229 177 229L91 216Q79 215 74 209Z"/>
+  <path d="m80 207 13 3 81 12q14 1 18-3" stroke="#9fbcbf" stroke-width="2.6" fill="none"/>
+  <path fill="#192d3b" d="M110 211 142 216V228L110 222Z"/>
+  <path fill="#647f85" d="m114 214 24 4v5l-24-4Z"/>
+  <path fill="#ed4735" d="m46 207 19-2-1 2Zm-10-9 22-2-4 2Zm6 16 21-4-3 2Z"/>
+  <g fill="#e3a442">
+    <use href="#kzStar" x="19" y="122"/><use href="#kzStar" x="432" y="104"/>
+    <use href="#kzStar" x="255" y="77"/><use href="#kzStar" x="372" y="209"/>
+  </g>
+</svg>

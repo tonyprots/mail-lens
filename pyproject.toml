@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=77.0.3", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mail-lens"
+license = "MIT"
+license-files = ["LICENSE"]
+dynamic = ["version"]
+description = "Аналитика Яндекс Почты через MCP. Рассылки, подписки, чеки, поездки и итоги года в автономном HTML."
+readme = "README.md"
+authors = [{name = "Mail Lens contributors"}]
+classifiers = [
+  "Natural Language :: Russian",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/tonyprots/mail-lens"
+Issues = "https://github.com/tonyprots/mail-lens/issues"
+
+[project.scripts]
+mail-lens = "mail_lens.__main__:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = {attr = "mail_lens.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["mail_lens", "mail_lens.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+mail_lens = [
+  "setup.md",
+  "static/annual.mjs", "static/app.mjs", "static/art.mjs", "static/billing.css",
+  "static/billing.mjs", "static/brands.mjs", "static/cbr.mjs", "static/cbrdata.mjs", "static/cinema.svg",
+  "static/dashboard.css", "static/dashboard.mjs", "static/everyday.css", "static/everyday.mjs",
+  "static/exchange.mjs", "static/highlights.mjs", "static/hub.css", "static/hub.mjs", "static/index.html",
+  "static/journeys.css", "static/journeys.mjs", "static/kazan.svg", "static/model.mjs",
+  "static/moments.mjs", "static/petersburg.svg", "static/recording.mjs", "static/scenes.mjs", "static/sections.css",
+  "static/sections.mjs", "static/shows.css", "static/shows.mjs", "static/slidepng.mjs", "static/stamp.mjs",
+  "static/style.css", "static/vault.mjs", "static/wrapped.css", "static/wrapped.mjs",
+]

@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="460" height="260" viewBox="0 0 460 260" role="img" aria-labelledby="spTitle">
+  <title id="spTitle">Катер на Неве под разведённым Дворцовым мостом</title>
+  <defs>
+    <path id="spGull" d="M0 1Q7-1 12 4Q15-2 23-3Q16 0 13 8Q7 3 0 1Z" fill="#192d3b"/>
+    <g id="spLamp" fill="#192d3b">
+      <path d="M-3 0V-3H-2L-.9-20H.9L2-3H3V0Z"/>
+      <path d="M-6-21Q-6-16 0-15Q6-16 6-21M0-15V-24" fill="none" stroke="#192d3b" stroke-width="1.4"/>
+      <path d="M-8.5-26L-6-28L-3.5-26L-4.5-21H-7.5ZM3.5-26L6-28L8.5-26L7.5-21H4.5ZM-2.5-29L0-32L2.5-29L1.5-24H-1.5Z"/>
+      <path d="M-7-25H-5L-6-22ZM5-25H7L6-22ZM-1-28H1L0-25Z" fill="#fff6e6"/>
+    </g>
+    <g id="spLeaf">
+      <path d="M0 0H107V4L100 6L20 9L15 12H0Z" fill="#192d3b"/>
+      <path d="M0 0H107" fill="none" stroke="#397687" stroke-width="1.8"/>
+      <path d="M0-1V-7H106V0M6-7V0M12-7V0M18-7V0M24-7V0M30-7V0M36-7V0M42-7V0M48-7V0M54-7V0M60-7V0M66-7V0M72-7V0M78-7V0M84-7V0M90-7V0M96-7V0M102-7V0" fill="none" stroke="#192d3b" stroke-width="1.2"/>
+      <path d="M-1-7.2H108" stroke="#192d3b" stroke-width="2"/>
+      <path d="M3 9L12 21H32L101 8V4M15 8L24 19L33 8L43 17L51 7L61 14L69 6L77 11L84 5L92 9" fill="none" stroke="#192d3b" stroke-width="3.1" stroke-linejoin="round"/>
+      <path d="M1 3H63M69 3H94M10 19L30 19L76 11" fill="none" stroke="#61949f" stroke-width="1.5"/>
+      <path d="M7 14L16 8L19 19Z" fill="#192d3b"/>
+      <circle cx="7" cy="8" r="3" fill="#6095a0"/>
+    </g>
+    <g id="spPier">
+      <path d="M0 131H40L45 154H-5Z" fill="#192d3b"/>
+      <path d="M1 135H29L28 152H-3Z" fill="#59858d"/>
+      <path d="M0 142H29M10 136V142M20 142V151" stroke="#325360" fill="none" stroke-width="1.8"/>
+      <path d="M-1 129H19V123H36V130H41V135H-1Z" fill="#192d3b"/>
+      <path d="M0 135H28" stroke="#bce6da" stroke-width="1.5"/>
+    </g>
+    <g id="spRing">
+      <circle r="9" stroke="#192d3b" stroke-width="5.6" fill="none"/>
+      <circle r="9" stroke="#fff7e9" stroke-width="4" fill="none"/>
+      <circle r="9" stroke="#ed4735" stroke-width="4.3" stroke-dasharray="7.07 7.07" stroke-dashoffset="3.53" fill="none"/>
+    </g>
+    <g id="spPort">
+      <ellipse rx="4" ry="3.5" fill="#8f302e"/>
+      <ellipse cy="1" rx="3.5" ry="2.7" fill="#192d3b"/>
+      <path d="M-2 0L1-1" stroke="#fff7e9" stroke-width="1.3"/>
+    </g>
+  </defs>
+  <!-- Белая ночь -->
+  <path fill="#dff3ea" d="M47 135Q65 78 124 72Q177 7 260 30Q337 22 367 82Q402 89 411 138Z"/>
+  <circle cx="190" cy="77" r="32" fill="#ffbd83"/>
+  <path fill="#fff9ee" d="M95 63H202L187 66H132ZM164 84H240L226 86H171ZM232 51H302L294 53H251ZM76 90L148 89L156 91H65ZM286 74H379L352 77H285Z"/>
+  <path fill="#b9dfe0" d="M45 124H78V111H94V103H110V112H119V106H149V97H156V105H179V92H190V111H211V97H263V102H280V99H299V104H326V98H344V109H362V100H382V116H422V142H45Z"/>
+  <use xlink:href="#spGull" transform="translate(60 62) rotate(7) scale(1.05)"/>
+  <use xlink:href="#spGull" transform="translate(93 46) rotate(-12) scale(.74)"/>
+  <use xlink:href="#spGull" transform="translate(81 77) rotate(12) scale(.58)"/>
+  <use xlink:href="#spGull" transform="translate(361 59) rotate(-12) scale(.86)"/>
+  <use xlink:href="#spGull" transform="translate(391 67) rotate(12) scale(.54)"/>
+  <!-- Собор, колокольня и бастионы -->
+  <path d="M240 7L244 63H236Z" fill="#c17b46"/>
+  <path d="M240 12V5M237 7H243M240 13L235 9L237 15Z" stroke="#192d3b" stroke-width="1.3" fill="#192d3b"/>
+  <path fill="#347383" d="M235 62H245L246 68H234ZM230 80Q230 75 235 74V68H245V74Q250 75 250 80ZM226 97Q230 96 231 84H249Q250 96 254 97V101H226Z"/>
+  <path fill="#fff3d4" d="M235 67H242V75H235ZM231 80H249V85H231ZM233 85H245V96H233ZM228 99H252V124H228Z"/>
+  <path fill="#db995f" d="M242 69H245V74H242ZM242 84H248V96H242ZM243 100H252V124H243Z"/>
+  <path fill="#192d3b" d="M234 66H246V68H234ZM229 79H251V81H229ZM230 83H250V85H230ZM225 97H255V100H225ZM226 112H253V115H226ZM232 108V104Q234 101 236 104V108ZM239 108V104Q241 101 243 104V108ZM246 108V104Q248 101 250 104V108Z"/>
+  <circle cx="238" cy="91" r="3.2" fill="#192d3b"/>
+  <circle cx="238" cy="91" r="1.8" fill="#fff7e9"/>
+  <path d="M251 110H297V124H251ZM201 111H228V123H201Z" fill="#f3c08c"/>
+  <path d="M247 110L254 103H290L299 110ZM195 111L202 105H225L228 111ZM268 102Q267 93 276 91L277 84L279 91Q288 94 287 103Z" fill="#397687"/>
+  <path d="M277 91V79M275 81H279M259 113V120M267 113V120M275 113V120M283 113V120M291 113V120M208 114V120M216 114V120" stroke="#192d3b" stroke-width="2"/>
+  <path d="M101 127H166V120H211V124H267V119H311V125H336V121H366V140H101Z" fill="#bb6651"/>
+  <path d="M155 140L167 121H210L216 140H267L269 120H308L321 140Z" fill="#e69b72"/>
+  <path d="M137 126H164V120H213M210 124H266V119H314M312 125H361" stroke="#264955" stroke-width="3" fill="none"/>
+  <path d="M166 130H209M271 129H311M220 130H263" stroke="#803e37" stroke-width="3" stroke-dasharray="5 6"/>
+  <path fill="#375d69" d="M75 137H373V145H75Z"/>
+  <path fill="#87b9bd" d="M30 143H429L416 169L41 167Z"/>
+  <path d="M44 145H140M155 146H189M300 147H382M302 153H355M93 151H132" stroke="#fff6e6" stroke-width="2"/>
+  <!-- Дворцовый мост -->
+  <use xlink:href="#spLeaf" transform="translate(74 131) rotate(-49)"/>
+  <use xlink:href="#spLeaf" transform="translate(388 131) scale(-1 1) rotate(-49)"/>
+  <path d="M8 121H69V151H59Q56 131 8 130ZM452 121H392V151H402Q406 131 452 130Z" fill="#192d3b"/>
+  <path d="M9 123H62M9 128Q45 127 61 141M451 123H399M451 128Q414 127 401 141" stroke="#568a97" stroke-width="2" fill="none"/>
+  <path d="M11 122V116H69V121M393 121V116H449V121" fill="none" stroke="#192d3b" stroke-width="1.5"/>
+  <path d="M16 119H68M395 119H447" stroke="#192d3b" stroke-width="5" stroke-dasharray="1.8 4"/>
+  <use xlink:href="#spPier" transform="translate(50 0)"/>
+  <use xlink:href="#spPier" transform="translate(411 0) scale(-1 1)"/>
+  <use xlink:href="#spLamp" transform="translate(54 122)"/>
+  <use xlink:href="#spLamp" transform="translate(406 122)"/>
+  <!-- Вода и отблески -->
+  <path fill="#a5d9d4" d="M19 150L101 152L144 157L221 153L274 159L346 152H437L419 158L449 160L403 170L423 176L407 188L439 189L397 200L417 204L356 217L301 221L214 229L138 221L96 217L75 208L28 204L47 198L14 189L49 183L40 177L51 170L19 162L42 157Z"/>
+  <path fill="#448393" d="M14 155H89L52 160L76 164L44 168L65 171L10 172L33 168L27 165L45 162ZM378 154L445 155L402 161L421 166L383 164L369 168L337 165L388 161ZM410 178L451 174L438 179L447 182L384 186ZM26 188L78 182L97 188L49 192ZM47 200L127 195L357 181L399 188L348 202L424 199L393 205L403 209L305 219L338 223L278 228L172 231L77 213L23 212L65 206Z"/>
+  <path fill="#192d3b" d="M3 180L60 176L40 181ZM53 191L84 190L68 194ZM370 173L427 167L410 172ZM383 191L453 187L423 193ZM48 212L212 202L365 200L389 204L325 212L361 217L237 231L259 235L177 239L197 235L134 229L163 225L85 221L103 218Z"/>
+  <path fill="#79b8bd" d="M35 220H90L84 223H53ZM112 235L166 232L150 237ZM267 235L335 226L322 231ZM333 222L412 214L391 219ZM192 247L237 243H273L232 249Z"/>
+  <path fill="#ed4735" d="M109 218L272 210L319 214L263 219L288 221L218 228L151 225L179 222ZM152 239L222 235L209 240ZM253 231L302 226L280 232ZM156 246L195 244L174 249Z"/>
+  <path fill="#fff7e9" d="M76 220L139 216L127 220ZM211 224L265 220L235 225ZM269 215L373 206L336 213ZM104 229L170 228L142 232ZM317 220L381 215L348 221Z"/>
+  <!-- Речной катер -->
+  <g transform="rotate(-4 220 181)">
+    <path d="M98 183L104 148H235L253 156L260 175L297 180L284 193H95Z" fill="#fff8e9" stroke="#192d3b" stroke-width="2.5"/>
+    <path d="M92 150L99 145H235L241 150Z" fill="#ed4735"/>
+    <path d="M103 173L107 154H231L240 173Z" fill="#192d3b"/>
+    <path d="M107 169L110 156H132L118 169ZM145 169L159 156H188L174 169ZM188 169L201 156H214L200 169Z" fill="#508094"/>
+    <path d="M130 153L128 175M155 153L154 175M180 153V175M205 153L206 175" fill="none" stroke="#fff8e9" stroke-width="4"/>
+    <path d="M106 176H237V179H105Z" fill="#ed4735"/>
+    <path d="M189 143L185 130H193L199 143ZM208 143V115H210L213 143Z" fill="#192d3b"/>
+    <path d="M176 130H194V133H176ZM207 121Q196 116 189 120T168 117L175 124L166 130Q180 134 189 129T207 130Z" fill="#ed4735"/>
+    <path d="M210 115L232 143M208 134H224M99 143H176V136H117L99 143ZM126 136V145M152 136V145M81 179V166H103M94 166V183M70 181V166H81" fill="none" stroke="#192d3b" stroke-width="1.7" stroke-linejoin="round"/>
+    <path d="M238 142L242 123H285L304 155L316 175L219 181L225 143Z" fill="#fff8e9" stroke="#192d3b" stroke-width="2.5"/>
+    <path d="M248 120L250 114H267L270 121Z" fill="#192d3b"/>
+    <path d="M256 114V104M250 104H264" stroke="#192d3b" stroke-width="2.4"/>
+    <path d="M230 125L235 120H292L295 125Z" fill="#ed4735"/>
+    <path d="M232 129H265L270 147H230ZM271 129H284L295 147H276Z" fill="#192d3b"/>
+    <path d="M236 131H257L242 145H234ZM274 131H282L289 144Z" fill="#508094"/>
+    <path d="M248 128V149" stroke="#fff8e9" stroke-width="3"/>
+    <path d="M223 151H300L306 157H218Z" fill="#ed4735"/>
+    <path d="M232 160H249V177H232ZM255 160H272L275 176H255ZM280 160H299L309 175H284Z" fill="#192d3b"/>
+    <path d="M305 172V154L366 150V166M321 153V170M344 152V168M366 151L385 155L381 166" stroke="#192d3b" stroke-width="1.9" fill="none"/>
+    <path d="M61 177Q237 186 393 156Q382 181 353 201Q229 219 93 204Q73 197 61 177Z" fill="#192d3b"/>
+    <path d="M65 179Q233 188 389 158L385 166Q199 195 69 184Z" fill="#fff8e9"/>
+    <path d="M68 184Q210 194 386 164Q377 180 354 195Q217 214 91 199Q75 193 68 184Z" fill="#ed4735"/>
+    <path d="M386 164Q379 180 354 195L319 199Q348 187 362 168Z" fill="#a52d2c"/>
+    <path d="M86 196Q228 211 354 191L348 197Q211 216 91 201Z" fill="#a52d2c"/>
+    <path d="M62 179Q227 186 391 157" stroke="#192d3b" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+    <path d="M73 184Q216 192 383 164" stroke="#ed4735" stroke-width="1.6" fill="none"/>
+    <path d="M294 181L350 173L337 178L293 184Z" fill="#fff8e9"/>
+    <use xlink:href="#spPort" x="202" y="194"/>
+    <use xlink:href="#spPort" x="224" y="193"/>
+    <use xlink:href="#spPort" x="246" y="191"/>
+    <use xlink:href="#spPort" x="268" y="189"/>
+    <use xlink:href="#spRing" x="149" y="181"/>
+    <path d="M98 180L97 186M176 180L175 186M285 172L286 178" stroke="#192d3b" stroke-width="2"/>
+    <path d="M97 186V195M175 186V196M286 178L287 188" fill="none" stroke="#192d3b" stroke-width="6" stroke-linecap="round"/>
+  </g>
+  <!-- Буруны -->
+  <path d="M8 201Q22 196 31 200Q39 193 55 197Q65 202 77 201Q56 193 68 193Q83 193 98 202L124 208L106 209L144 214L88 213L74 207L40 207L49 203ZM257 209Q289 203 312 195Q342 180 354 182Q350 185 346 188Q364 180 377 183L366 188Q381 185 403 188L391 193L358 195L374 198L334 202L337 200L309 206L322 201L286 208Z" fill="#fffdf3"/>
+  <path d="M61 205L82 206L102 211L82 209ZM326 197L348 191L343 195L360 193L350 196Z" fill="#85c8c8"/>
+  <path d="M376 177L382 172L392 171L383 175ZM390 181L398 178L408 181ZM36 192L49 191L53 194ZM82 218L96 218L100 220Z" fill="#fffdf3"/>
+</svg>

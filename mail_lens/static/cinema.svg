@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="460" height="260" viewBox="0 0 460 260" role="img" aria-labelledby="ciTitle">
+  <title id="ciTitle">Кинопроектор, плёнка и два кресла перед сеансом</title>
+  <defs>
+    <g id="ciReel">
+      <circle cx="4" cy="2" r="44" fill="#192d3b"/>
+      <circle r="43" fill="#fff6e6" stroke="#192d3b" stroke-width="2.8"/>
+      <circle r="38" fill="none" stroke="#77a6ae" stroke-width="1.5"/>
+      <g fill="#192d3b">
+        <circle cy="-24" r="10.8"/>
+        <circle cx="22.83" cy="-7.42" r="10.8"/>
+        <circle cx="14.11" cy="19.42" r="10.8"/>
+        <circle cx="-14.11" cy="19.42" r="10.8"/>
+        <circle cx="-22.83" cy="-7.42" r="10.8"/>
+      </g>
+      <g fill="none" stroke="#4d858d" stroke-linecap="round" stroke-width="2">
+        <path d="M-7-26a8 8 0 0 1 11-5M16-9a8 8 0 0 1 11-5M7 18a8 8 0 0 1 11-5M-21 18a8 8 0 0 1 11-5M-30-9a8 8 0 0 1 11-5"/>
+      </g>
+      <path d="M0-13V-35M12-4l21-7M8 11l13 17M-8 11l-13 17M-12-4l-21-7" stroke="#192d3b" stroke-width="1.4"/>
+      <circle r="10.5" fill="#ed4735" stroke="#192d3b" stroke-width="2"/>
+      <circle r="5.3" fill="#192d3b"/>
+      <path d="M-2 2l4-4" stroke="#fff6e6" stroke-width="1.8"/>
+    </g>
+    <g id="ciSeat">
+      <path fill="#192d3b" d="M13 68h16l-2 15 9 2v3L7 89v-4l6-3zm43-6h14l2 15 9 2v3l-27 1v-3l5-3z"/>
+      <path fill="#772430" d="M10 44 79 36l7 25-18 15-48 5-10-9z"/>
+      <path fill="#a9262d" d="M68 28l15-3q10-2 10 8v22q0 8-7 12l-14 8z"/>
+      <path fill="#ed4735" d="M72 30q6-10 15-7 5 1 6 6L74 39z"/>
+      <path fill="#192d3b" d="M75 41l18-9v5l-18 9z"/>
+      <path fill="#a9262d" d="M11 20Q11 4 25 3L60 0q15-1 17 13l4 44q1 14-10 16l-43 5q-12 1-13-11z"/>
+      <path fill="#ed4735" d="M9 22Q7 7 22 5L57 2q13-1 15 12l4 43q1 11-10 13l-39 4q-12 1-13-12z"/>
+      <path d="M14 24q-2-12 11-14l30-3q9-1 12 7" fill="none" stroke="#ff9b72" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M17 45q3 19 14 18l31-3q9-1 12-10l1 8q1 10-10 11l-37 4q-9 1-12-8z" fill="#cb3030"/>
+      <path d="M31 19l2 34m14-35 2 34m13-36 2 34" stroke="#c82d2c" fill="none" stroke-width="1.7" stroke-linecap="round"/>
+      <path d="M11 44q9-1 10 7l3 22-4 5-10 1-5-4-3-21q-1-8 9-10" fill="#772430"/>
+      <path d="M3 53q-2-7 5-9l7-1q6 0 7 6l1 4-15 4z" fill="#ed4735"/>
+      <path d="M7 50q2-4 9-4" fill="none" stroke="#ff9b72" stroke-linecap="round" stroke-width="2"/>
+      <path d="M4 57l18-3 1 4-18 3z" fill="#192d3b"/>
+    </g>
+  </defs>
+  <path fill="#d8efe8" d="M235 122 391 20q15-10 22 2 24 44 21 107-1 35-20 59l-179-53z"/>
+  <path fill="#fff6e6" d="M244 126 411 51l4 3-168 74zM248 130l180-28v5l-181 25z"/>
+  <path fill="#add5d9" d="m285 145 34-28 15 7 38-42 14 14 19-28 28 33q4 47-19 87z"/>
+  <path fill="#fff6e6" d="m349 108 23-26 14 14-14-6-4 9-4-2zm41-18 15-22 16 19-14-8-4 7-3-4z"/>
+  <path fill="#81b5b7" d="m306 151 38-22 17 7 40-24 13 9 20-8q0 50-20 75z"/>
+  <circle cx="359" cy="64" r="11" fill="#fff6e6"/>
+  <path d="M323 88q5-2 10 2 0-5 7-7m-1 12q4-1 7 2 0-4 5-6" fill="none" stroke="#4d858d" stroke-linecap="round" stroke-width="2"/>
+  <path d="m302 43 2.6 10 9.4 3-9.4 2.7L302 69l-2.6-10.3L290 56l9.4-3zM439 27l1.5 6.5 6.5 2-6.5 1.5-1.5 7-1.8-7-6.2-1.5 6.2-2z" fill="#ed4735"/>
+  <path d="m269 71 1.7 6.3L277 79l-6.3 1.7L269 87l-1.8-6.3L261 79l6.2-1.7zM29 122l1.7 6.3L37 130l-6.3 1.7L29 138l-1.8-6.3L21 130l6.2-1.7z" fill="#4d858d"/>
+  <path d="M24 221q41-23 132-22l72 5 157-5q50 0 60 15 5 14-52 18l-109 13-168-5z" fill="#d8efe8"/>
+  <path d="M39 219q7-11 84-10l74 3 35 14-40 1-88 5zm203 14 123-22 71 6-16 8-122 17z" fill="#91bec2"/>
+  <g stroke="#192d3b" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M59 218l55-55h22l-59 55zm70-56h16l49 49h-15zm-8 10h13l-4 60h-11z" fill="#4d858d" stroke-width="4"/>
+    <path d="M56 218h20m101-6h20m-80 20h15" stroke-width="6"/>
+    <path d="M98 161h61l-7 16h-46z" fill="#192d3b" stroke-width="4"/>
+    <path d="M110 101 88 61l18-8 21 45m26 6 21-55 19 7-19 49" stroke-width="6" fill="#4d858d"/>
+    <path d="M60 69Q51 76 57 97l11 30m151-69q12 19-7 49" fill="none" stroke-width="3"/>
+  </g>
+  <use xlink:href="#ciReel" transform="translate(89 63) rotate(-17) scale(.87)"/>
+  <use xlink:href="#ciReel" transform="translate(178 52) rotate(13)"/>
+  <path fill="#192d3b" d="m65 98 133-7 21 9q5 2 5 9v43q0 6-6 9l-17 8-135 4q-9 0-9-9V108q0-9 8-10z"/>
+  <path fill="#4d858d" d="m68 100 123-6q10 0 10 10v55q0 7-7 7l-125 4q-9 0-9-9v-53q0-7 8-8z"/>
+  <path fill="#78a8ac" d="m65 106 126-7 1 4-130 6z"/>
+  <path fill="#192d3b" d="m64 150 134-5v13q0 5-6 5l-120 4q-8 0-8-7z"/>
+  <path stroke="#192d3b" stroke-width="4.3" stroke-linecap="round" d="M75 118v20m8-21v20m8-20v20m8-21v20m8-20v20m8-21v20"/>
+  <circle cx="136" cy="126" r="10" fill="#192d3b"/>
+  <circle cx="135" cy="125" r="5" fill="#fff6e6"/>
+  <circle cx="170" cy="123" r="17" fill="#192d3b"/>
+  <circle cx="170" cy="123" r="13" fill="#ed4735"/>
+  <circle cx="170" cy="123" r="6" fill="#a9262d"/>
+  <path d="m170 123 7-9M75 157h17m6 0h5" fill="none" stroke="#fff6e6" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="181" cy="154" r="3" fill="#ed4735"/>
+  <path d="m208 114 21-2 9-5 12-1v40l-11-1-10-5-21 1z" fill="#192d3b"/>
+  <path d="m215 116 14-1 1 5-15 1zm20-1 9-5v8l-9 3z" fill="#78a8ac"/>
+  <path d="M226 112v28m5-28v29" stroke="#fff6e6" stroke-width="1.8"/>
+  <ellipse cx="249" cy="126" rx="10" ry="20" fill="#ed4735" stroke="#192d3b" stroke-width="3"/>
+  <ellipse cx="251" cy="126" rx="5.5" ry="15" fill="#fff6e6"/>
+  <path d="m253 123 33-14-30 17zm1 5 28 4-28-1z" fill="#fff6e6"/>
+  <use xlink:href="#ciSeat" transform="translate(329 140) rotate(-3) scale(1.09 1.03)"/>
+  <use xlink:href="#ciSeat" transform="translate(235 155) rotate(-3) scale(1.14 1.08)"/>
+  <path fill="#192d3b" d="M18 179q33 42 100 20t111 5l-2 35q-44-27-111-5t-98-20z"/>
+  <g fill="none" stroke="#fff6e6" stroke-width="2.7">
+    <path id="ciPerf" d="M20.5 185.9l3.0 3.3 M26.5 192.2l3.3 2.9 M33.2 197.7l3.7 2.4 M40.6 202.3l3.9 1.9 M48.5 205.8l4.2 1.4 M56.8 208.4l4.3 0.9 M65.4 209.9l4.4 0.4 M74.1 210.5l4.4 -0.0 M82.8 210.2l4.4 -0.4 M91.5 209.3l4.3 -0.7 M100.0 207.8l4.3 -1.0 M108.5 205.8l4.2 -1.2 M116.8 203.3l4.2 -1.4 M125.2 200.7l4.2 -1.2 M133.5 198.4l4.3 -1.0 M142.0 196.4l4.3 -0.8 M150.6 194.9l4.4 -0.6 M159.2 193.8l4.4 -0.4 M167.8 193.1l4.4 -0.1 M176.5 193.0l4.4 0.2 M185.3 193.6l4.4 0.5 M193.8 194.7l4.3 0.8 M202.3 196.5l4.2 1.2 M210.6 199.1l4.1 1.6 M218.7 202.4l4.0 1.9"/>
+    <use xlink:href="#ciPerf" transform="translate(-.6 27.1)"/>
+  </g>
+  <g transform="translate(0 21.3) scale(1 .91)">
+  <path fill="#78a8ac" d="M24 194q9 8 18 12v20q-11-5-18-12z"/>
+  <path fill="#d8efe8" d="M47 208q11 4 24 4l-1 20q-12 0-24-4z"/>
+  <path fill="#ed4735" d="M76 212q13 0 25-3l-1 20q-12 3-25 3z"/>
+  <path fill="#add5d9" d="m106 208 25-8-1 20-25 8z"/>
+  <path fill="#fff6e6" d="M136 199q13-4 26-4l-1 19q-13 1-26 5z"/>
+  <path fill="#ed4735" d="M167 194q13-1 26 1l-1 20q-13-2-26-1z"/>
+  <path fill="#add5d9" d="M198 196q13 2 25 9l-1 20q-12-7-25-9z"/>
+  <path fill="#192d3b" d="m25 209 6-3 4 10 6-1v8zm22 16 7-6 5 5 5-7 6 10v5l-23-4zm28 4 6-6 3 1 6-9 9 10 1 4-25 3zm31-6 5-4 3 1 7-10 8 8v3l-23 7zm30-8 8-9 4 5 5-9 8 9v3l-26 5zm30-4 7-6 6 4 4-7 9 10v3l-26-1zm32 1 4-6 4 5 5-4 11 14v4l-25-9z"/>
+  <g fill="#fff6e6">
+    <circle cx="55" cy="215" r="2.4"/>
+    <circle cx="82" cy="217" r="2.5"/>
+    <circle cx="112" cy="212" r="2.7"/>
+    <circle cx="174" cy="200" r="2.7"/>
+    <circle cx="217" cy="207" r="2.7"/>
+  </g>
+  <circle cx="142" cy="204" r="2.5" fill="#ed4735"/>
+  </g>
+</svg>

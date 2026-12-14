@@ -1,0 +1,239 @@
+"""Разбираем явные ссылки в выпуске. Ни одного запроса к отправителю."""
+import re
+from html.parser import HTMLParser
+from urllib.parse import urlsplit, unquote
+from .yandex import _field, _single_item
+
+_MAIL_RU=(r'(?:получения )?(?:(?:этой|этих|всех|наших|нашей) )?'
+          r'(?:(?:рекламных|информационных|электронных|новостных|маркетинговых|рекламной|новостной) )?'
+          r'(?:рассыл(?:ки|ок)|писем|уведомлений|сообщений|рекламы|новостей)')
+_MAIL_EN=(r'(?:(?:this|these|all|our|all our|the) )?(?:(?:marketing|promotional|email|mailing) )?'
+          r'(?:e-?mails?|newsletters?|messages?|lists?|updates|notifications)')
+_MARK=re.compile(r'(?:(?:отписаться|отписка)(?: от '+_MAIL_RU+r')?|отказаться от '+_MAIL_RU+
+                 r'|(?:click here to |manage (?:your )?(?:email )?preferences or )?'
+                 r'(?:unsubscribe|opt[ -]?out)(?: (?:from|of) '+_MAIL_EN+r')?|stop receiving '+_MAIL_EN+r')',re.I)
+_NEGATION=re.compile(r"(?:^|\s)(?:не|не нужно|нельзя|не хотите|not|don't|don’t|never)\s*$",re.I)
+_PATH=re.compile(r'(?:^|[^a-z])(?:unsub(?:scribe|scription)?|opt[-_]?out|отписаться)(?:[^a-z]|$)',re.I)
+_PLATFORMS=('sendsay.ru','list-manage.com','kmail-lists.com','kit-mail3.com')
+_SIBLINGS=('ozon.ru','turkishairlines.com')
+_DENY=re.compile(r'[\s\\<>"\x00-\x1f\x7f]|(?:^|[?&#])(?:next|url|redirect|return|target|dest|to)=|://',re.I)
+_HOST=re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}\Z',re.ASCII)
+_SHARED={'gmail.com','yandex.ru','ya.ru','mail.ru','inbox.ru','outlook.com','icloud.com','rambler.ru',
+         'yahoo.com','co.uk','com.ru','com.au','github.io','pages.dev','cloudfront.net','google.com'}
+
+def _under(name,root):
+    return name==root or name.endswith('.'+root)
+
+def _valid(url,domain,review):
+    if not isinstance(url,str) or not isinstance(domain,str) or len(url)>2048 or not url.startswith('https://'):
+        return ''
+    host=domain.lower()
+    if not _HOST.fullmatch(host) or host in _SHARED or 'xn--' in host:
+        return ''
+    try:
+        parts=urlsplit(url)
+        name=parts.hostname or ''
+        if parts.netloc.lower()!=name or not _HOST.fullmatch(name) or 'xn--' in name:
+            return ''
+        tail=url[8:]
+        path=parts.path
+        for i in range(3):
+            if _DENY.search(tail) or '..' in path.split('/'):
+                return ''
+            if i<2:
+                tail=unquote(tail,errors='strict')
+                path=unquote(path,errors='strict')
+        if not (parts.path.strip('/') or parts.query):
+            return ''
+        if review:
+            if not _PATH.search(path):
+                return ''
+            if not (any(_under(name,root) for root in _PLATFORMS) or
+                    any(_under(name,root) and _under(host,root) for root in _SIBLINGS)):
+                return ''
+        elif not _under(name,host):
+            return ''
+    except ValueError:
+        return ''
+    return url
+
+def checked(url,domain):
+    """Только домен отправителя или его поддомен. Не разворачиваем редиректы."""
+    return _valid(url,domain,False)
+
+def reviewed(url,domain):
+    """Платформы рассылок и родственные адреса требуют подтверждения в интерфейсе."""
+    return _valid(url,domain,True)
+
+def classify_pairs(pairs,domain):
+    """Предпочитаем явную отписку. Не подменяем её чужими настройками профиля."""
+    external=''
+    for pair in pairs:
+        if not isinstance(pair,(tuple,list)) or len(pair)!=2:
+            continue
+        url,label=pair
+        if not isinstance(label,str) or len(label)>180:
+            continue
+        label=re.sub(r'[\u00ad\u200b\u2060\ufeff]','',label)
+        label=' '.join(label.split()).strip(' .:–—-→↗›»')
+        if _MARK.fullmatch(label):
+            if checked(url,domain):
+                return url,''
+            external=external or reviewed(url,domain)
+    return '',external
+
+class _Links(HTMLParser):
+    _void={'area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr'}
+
+    def __init__(self):
+        super().__init__()
+        self.link=''
+        self.label=[]
+        self.pairs=[]
+        self.ignored=[]
+        self.before=''
+        self.prefix=''
+
+    def handle_starttag(self,tag,attrs):
+        info=dict(attrs)
+        if (self.ignored or tag in {'script','style','template','noscript','head'} or 'hidden' in info
+                or (info.get('aria-hidden') or '').lower()=='true'
+                or re.search(r'display\s*:\s*none|visibility\s*:\s*hidden',info.get('style') or '',re.I)):
+            if tag not in self._void:
+                self.ignored.append(tag)
+            return
+        if tag in {'p','div','td','li','br','hr','tr'}:
+            self.before=''
+        if tag=='a':
+            self.link=(info.get('href') or '') if sum(k=='href' for k,v in attrs)==1 else ''
+            self.label=[]
+            self.prefix=' '.join(self.before.split())
+            self.before=''
+        if tag=='img' and self.link:
+            self.label.append(info.get('alt') or '')
+
+    def handle_data(self,text):
+        if self.ignored:
+            return
+        if self.link:
+            self.label.append(text)
+        else:
+            self.before=(self.before+text)[-180:]
+
+    def handle_endtag(self,tag):
+        if self.ignored:
+            if self.ignored[-1]==tag:
+                self.ignored.pop()
+            return
+        if self.link and tag=='a':
+            label=' '.join(''.join(self.label).split())
+            if label.lower() in ('здесь','тут','по этой ссылке','here'):
+                phrase=re.sub(r' (?:можно|можете|вы можете)$','',self.prefix,flags=re.I)
+                if _MARK.fullmatch(phrase):
+                    label=phrase
+            if not _NEGATION.search(self.prefix):
+                self.pairs.append((self.link,label))
+            self.link=''
+
+def _extract(raw,mid,domain):
+    from .health import is_health
+    from .intake import text_only
+    value=raw
+    pairs=[]
+    for _ in range(6):
+        if not isinstance(value,dict):
+            break
+        item=_single_item(value,mid)
+        field=_field(item,'list_unsubscribe','List-Unsubscribe',default='')
+        if isinstance(field,str):
+            for url in re.findall(r'<(https://[^>]+)>',field):
+                if (checked(url,domain) or reviewed(url,domain)) and _PATH.search(unquote(urlsplit(url).path)):
+                    pairs.append((url,'unsubscribe'))
+        value=_field(item,'html','html_body','body_html','body','text','content','message')
+    if not isinstance(value,str):
+        return classify_pairs(pairs,domain)
+    body=value[:1000000]
+    if is_health({'text':text_only(body)}):
+        return '',''
+    if re.search(r'<(?:!doctype|/?[a-z][\w-]*[\s/>])',body,re.I):
+        parser=_Links()
+        parser.feed(body)
+        parser.close()
+        pairs.extend(parser.pairs)
+    else:
+        for match in re.finditer(r'\[([^\]\n]{1,180})\]\(<?(https://[^\s)>]+)>?\)',body):
+            if not _NEGATION.search(body[max(0,match.start()-36):match.start()]):
+                pairs.append((match[2],match[1]))
+        pairs.extend((url,label) for label,url in re.findall(r'(?:^|\n)([^\n<>]{1,180}?)[:–— -]+\s*<?(https://[^\s<>]+)',body))
+    return classify_pairs(pairs,domain)
+
+def extract(raw,mid,domain):
+    """Прежний контракт для локальных скриптов, которым разрешён только свой домен."""
+    return _extract(raw,mid,domain)[0]
+
+
+def _candidate(row):
+    from .health import is_health
+    from .profile import _stream
+    from .insights import _PROTECT
+    subject=row.get('subject','')
+    return (row.get('is_read') is True and not row.get('sent') and not row.get('medical')
+            and not _PROTECT.search(subject) and _stream(subject,'')!='Служебное' and not is_health(row))
+
+
+def remember(known,row,raw):
+    """До конца одного сбора держим только результат проверки ссылки, включая её отсутствие."""
+    from .insights import _RECEIPT
+    from .newsletters import address
+    from .yandex import YandexError
+    mid=row['id']
+    domain=address(row['sender']).partition('@')[2]
+    if not domain or _RECEIPT.search(domain) or not _candidate(row):return
+    try:
+        known[mid,domain]=_extract(raw,mid,domain)
+    except (ValueError,RecursionError,AssertionError,YandexError):
+        # Ошибка разбора не равна отсутствию ссылки. Оставляем штатную проверку.
+        return
+
+
+def enrich(api, rows, summary, budget, notify=None, *, known=None):
+    """Ищем ссылку только в уже прочитанном выпуске, не выходим за бюджет."""
+    if budget<=0 or not summary.get('mailLinks') or summary.get('mode')!='general':
+        return
+    from .yandex import _READ, _TextUnavailable, YandexError
+    from .intake import key
+    from .insights import _RECEIPT
+    links=summary['mailLinks']
+    allowed=set(links.values())
+    seen={key('mail',r['id']) for r in rows if r.get('id') in allowed and _candidate(r)}
+    usage=summary['coverage']
+    schema=None
+    for target in summary.get('lists',[]):
+        ref=next((k for k in target['sources'] if k in seen and k in links
+                  and not _RECEIPT.search(summary['sources'][k]['domain'])),None)
+        if not ref:
+            continue
+        mid=links[ref]
+        domain=summary['sources'][ref]['domain']
+        try:
+            usage['newsletters_checked']=usage.get('newsletters_checked',0)+1
+            budget-=1
+            if known is not None and (mid,domain) in known:
+                url,external=known[mid,domain]
+            else:
+                if schema is None:
+                    schema=api._schema(_READ)
+                guard={k:v for k,v in (('mark',False),('peek',True)) if k in schema.fields}
+                if notify:notify(usage.copy())
+                usage['body_requests']=usage.get('body_requests',0)+1
+                raw=api._call(_READ,schema.arguments(message=mid,**guard))
+                url,external=_extract(raw,mid,domain)
+            if url:summary.setdefault('optOut',{})[target['id']]=url
+            elif external:summary.setdefault('optOutReview',{})[target['id']]=external
+        except (_TextUnavailable,ValueError,RecursionError,AssertionError):
+            usage['read_errors']=usage.get('read_errors',0)+1
+        except YandexError:
+            usage['reading_stopped']=True
+            break
+        if budget<=0:
+            break

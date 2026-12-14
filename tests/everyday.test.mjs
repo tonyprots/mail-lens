@@ -1,0 +1,280 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {activity,taxiPage,ordersPage,hasOrders,shopYears,shopSpending} from '../mail_lens/static/everyday.mjs'
+import {highlights} from '../mail_lens/static/hub.mjs'
+import {assemble} from '../mail_lens/static/annual.mjs'
+import {newStory,wrapped,information} from '../mail_lens/static/wrapped.mjs'
+import {billing} from '../mail_lens/static/billing.mjs'
+import {logo} from '../mail_lens/static/brands.mjs'
+
+const empty={mode:'general',events:[],trips:[],lists:[],subscriptions:[],asof:'2026-12-13',sources:{},operations:[]}
+const taxi={source:'a',date:'2026-01-03',type:'Эконом',amount:25000,currency:'RUB',hour:0,minutes:20,meters:1100}
+const rides=[taxi,{...taxi,source:'b',type:'Комфорт',hour:20,amount:30000},
+  {...taxi,source:'c',date:'2026-02-02',type:'',hour:null,amount:0,minutes:0,meters:0,currency:''},
+  {...taxi,source:'d',date:'2026-12-14'},{...taxi,source:'e',date:'2025-11-02'}]
+const shops=[{year:'2026',title:'Ozon',count:0,receipts:5},{year:'2026',title:'Яндекс Маркет',count:2,receipts:2}]
+const r={...empty,taxiRides:rides,marketOrders:shops}
+
+test('Заказ, аванс, его зачёт и цена при оформлении дают разные показатели',()=>{
+  const date='2026-03-10'
+  const row=(title,status,id,amount)=>({title,status,sources:[id],amount,date,currency:amount?'RUB':'',
+    kind:status==='paid'||status==='ordered'?'order':'receipt'})
+  const shopRecords=[row('А','paid','a',13600),row('Б','advance','b',29700),row('Б','settled','c',null),
+    {...row('В','ordered','d',null),checkoutRUB:35100},row('В','receipt','e',88400),row('А','receipt','f',13600)]
+  const operations=shopRecords.slice(0,-1).filter(o=>o.amount).map(o=>({...o,id:o.sources[0],status:'confirmed'}))
+  operations[2].status='review'
+  operations[0].sources=['a','f']
+  operations.push({...operations[0]},{...operations[1],id:'settled',sources:['c']})
+  const data={...empty,shopRecords,operations}
+  const stats=shopSpending(data)
+  assert.equal(stats.total,43300)
+  assert.deepEqual(stats.groups,[{title:'Б',count:1,amount:29700,advance:29700,refund:0},
+    {title:'А',count:1,amount:13600,advance:0,refund:0}])
+  assert.deepEqual(stats.largest,{title:'А',amount:13600})
+  assert.deepEqual(stats.checkout,{title:'В',amount:35100})
+  assert.equal(shopSpending(data,'2026',{},'Б').largest,null)
+  assert.equal(shopSpending(data,'2026',{a:{mark:'hide'}}).total,29700)
+  assert.equal(shopSpending(data,'2025').checkout,null)
+  assert.equal(shopSpending(empty).largest,null)
+})
+
+test('Возврат относится к исходному платежу и учитывается на собственную дату',()=>{
+  const payment={date:'2025-12-20',amount:12100,currency:'RUB',sources:['a']}
+  const shopRecords=[{...payment,title:'А',kind:'receipt',status:'receipt'}]
+  const op={...payment,id:'x',status:'confirmed'}
+  const refund={...op,id:'y',sources:['b'],amount:-5400,refund_of:'x',date:'2026-01-02'}
+  const data={...empty,shopRecords,operations:[refund,op]}
+  assert.deepEqual(shopSpending(data).groups,[{title:'А',count:1,amount:-5400,advance:0,refund:5400}])
+  assert.equal(shopSpending(data,'2025').total,12100)
+  assert.equal(shopSpending(data,'2025').largest,null)
+  assert.equal(shopSpending(data,'2026',{x:{mark:'hide'}}).total,0)
+  assert.equal(shopSpending({...data,asof:'2026-01-01'}).total,0)
+})
+
+test('У Ozon только подтверждённая сумма по чеку попадает в покупки',()=>{
+  const date='2026-03-10'
+  const ozonOrders=[{date,sources:['a','b','c'],updates:[{source:'notice',date,status:'accepted'}]}]
+  const operations=['a','b','c','notice'].map(id=>({date,id,status:'confirmed',sources:[id],amount:200,
+    category:id==='b'?'Подписки':'Покупки',currency:id==='c'?'KZT':'RUB'}))
+  const result=shopSpending({...empty,ozonOrders,operations})
+  assert.equal(result.total,200)
+  assert.equal(result.missing,1)
+  assert.deepEqual(result.largest,{title:'Ozon',amount:200})
+  assert.equal(shopSpending({...empty,ozonOrders}).largest,null)
+  const subscriptions=[{sources:['a']}]
+  assert.equal(shopSpending({...empty,ozonOrders,operations,subscriptions}).total,0)
+})
+
+test('Одинаковые суммы в разных магазинах не доказывают связь с конкретным чеком',()=>{
+  const receipt={date:'2026-03-05',amount:35500,currency:'RUB',kind:'receipt',status:'receipt'}
+  const shopRecords=['А','Б'].map((title,i)=>({...receipt,title,sources:[String(i)]}))
+  const payment={...receipt,id:'x',status:'confirmed',sources:['0','1']}
+  const data={...empty,shopRecords,operations:[payment]}
+  assert.equal(shopSpending(data).largest,null)
+  assert.equal(shopSpending(data,'2026',{},'А').total,0)
+  const changed={...payment,sources:['0'],currency:'USD'}
+  assert.equal(shopSpending({...data,operations:[changed]}).total,0)
+})
+
+test('Суммы и расстояние ограничены известными поездками, месяц меняет только такси',()=>{
+  const a=activity(r)
+  assert.deepEqual(a.months,[2,1,0,0,0,0,0,0,0,0,0,0])
+  assert.equal(a.days,2)
+  assert.equal(a.distance,2.2)
+  assert.equal(a.minutes,40)
+  assert.equal(a.priced.length,2)
+  assert.equal(a.spent,55000)
+  assert.deepEqual(a.hours,[1,0,0,1])
+  assert.equal(a.orderCount,2)
+  const feb=activity(r,'2026','2')
+  assert.equal(feb.spent,0)
+  assert.equal(feb.days,1)
+  assert.equal(feb.orderCount,2)
+  const out=taxiPage(r,{year:'2026',month:'2'})
+  assert.match(out,/<h1>Такси<\/h1>/)
+  assert.doesNotMatch(out,/Яндекс Маркет|Ozon|в среднем|заказа|0 ₽/)
+  const orders=ordersPage(r)
+  assert.match(orders,/<h1>Заказы<\/h1>/)
+  assert.match(orders,/2\sзаказа/)
+  assert.doesNotMatch(orders,/Ozon|Яндекс Go|cab-month|5\sзаказов/)
+  assert.equal(activity(empty),null)
+})
+
+test('У отчётов есть переходы к письмам и фильтры, выбор тарифа не меняет статистику месяца',()=>{
+  const out=taxiPage(r,{month:'1',tariff:'Комфорт'})
+  assert.match(out,/275 ₽ в среднем/)
+  assert.match(out,/data-act="letter" data-val="b"/)
+  assert.doesNotMatch(out,/data-act="letter" data-val="a"/)
+  assert.equal((out.match(/class="ev-ride"/g)||[]).length,1)
+  assert.ok(!out.includes('https:'))
+  assert.match(taxiPage({...r,taxiRides:[{...taxi,type:'<x>'}]}),/&lt;x&gt;/)
+})
+
+test('Карточки обзора независимы, у каждой свой год и свой переход',()=>{
+  const earlier={...shops[1],year:'2024',title:'Wildberries'}
+  const oldTaxi={...taxi,date:'2025-03-19'}
+  const data={...empty,marketOrders:[earlier,...shops],taxiRides:[oldTaxi]}
+  const summary=highlights(data,{})
+  assert.match(summary,/data-go="taxi"[^>]*>[^]*?Такси за 2025 год[^]*?1\sпоездка/)
+  assert.match(summary,/data-go="orders"[^>]*>[^]*?Заказы за 2026 год[^]*?2\sзаказа/)
+  assert.doesNotMatch(summary,/data-go="everyday"|Wildberries|Ozon/)
+  assert.match(taxiPage(data),/2025/)
+  assert.doesNotMatch(taxiPage(data),/2024|2026|shop-year/)
+  assert.match(ordersPage(data),/Яндекс Маркет/)
+  assert.match(ordersPage(data,{year:'2024'}),/Wildberries/)
+  assert.doesNotMatch(ordersPage(data,{year:'2024'}),/Яндекс Маркет|cab-year/)
+  const reversed=highlights({...empty,taxiRides:rides,marketOrders:[earlier,shops[0]]},{})
+  assert.match(reversed,/Такси за 2026 год/)
+  assert.match(reversed,/Заказы за 2024 год/)
+  const future={...empty,asof:'2027-06-05',taxiRides:[taxi,{...taxi,date:'2027-01-05'}],
+    marketOrders:[shops[1],{...earlier,year:'2027'}]}
+  assert.match(highlights(future,{}),/Такси за 2027 год/)
+  assert.match(highlights(future,{}),/Заказы за 2027 год/)
+  assert.match(ordersPage(future),/Wildberries/)
+  assert.match(taxiPage(future),/data-act="cab-year" data-val="2027" aria-pressed="true"/)
+})
+
+test('Обзор не предлагает пустую страницу или поездку после даты среза',()=>{
+  for(const [fields,taxiLink,orderLink] of [
+    [{},false,false],
+    [{marketOrders:[],taxiRides:[],shopRecords:[]},false,false],
+    [{marketOrders:[shops[0]],taxiRides:[rides[3]]},false,false],
+    [{marketOrders:shops},false,true],
+    [{taxiRides:rides},true,false],
+    [{taxiRides:rides,marketOrders:shops},true,true],
+  ]){
+    const data={...empty,...fields}
+    const html=highlights(data,{})
+    assert.equal(html.includes('data-go="taxi"'),taxiLink)
+    assert.equal(html.includes('data-go="orders"'),orderLink)
+    assert.equal(hasOrders(data),orderLink)
+    assert.doesNotMatch(html,/undefined|NaN|<div class="hx-pair"><\/div>/)
+    assert.equal((html.match(/class="hx-action"/g)||[]).length,Number(taxiLink)+Number(orderLink))
+  }
+})
+
+test('Продажи и чеки открывают историю магазина и не увеличивают число заказов',()=>{
+  const record={title:'Авито',date:'2025-02-02',kind:'sale',amount:12000,currency:'RUB',
+    category:'Покупки',status:'sale',sources:['a']}
+  const data={...empty,shopRecords:[record],sources:{a:{date:record.date}}}
+  assert.deepEqual(shopYears(data),['2025'])
+  assert.equal(hasOrders(data),true)
+  assert.match(highlights(data,{}),/data-go="orders"[^>]*>[^]*?Заказы за 2025 год[^]*?1\sпродажа[^]*?Авито/)
+  assert.match(ordersPage(data),/Авито/)
+  const receipt={...record,kind:'receipt',status:'receipt',title:'ВинЛаб',date:'2026-03-19'}
+  assert.match(highlights({...data,shopRecords:[receipt]},{}),/1\sчек<[^]*?ВинЛаб/)
+  assert.doesNotMatch(highlights({...data,shopRecords:[{...receipt,date:'2027-01-01'}]},{}),/data-go="orders"/)
+  const mix={...data,marketOrders:[{...shops[1],year:'2025'}]}
+  assert.match(highlights(mix,{}),/2\sзаказа/)
+  assert.doesNotMatch(highlights(mix,{}),/3\sзаказа/)
+})
+
+test('Для такси и магазинов отдельные истории. Пустые разделы пропускаются',()=>{
+  const deck=assemble(r)
+  assert.deepEqual(deck.slides,['cover','everyday','shopping','stamp','project'])
+  assert.deepEqual(assemble({...empty,taxiRides:rides}).slides,['cover','everyday','stamp','project'])
+  assert.deepEqual(assemble({...empty,marketOrders:shops}).slides,['cover','shopping','stamp','project'])
+  const state={...newStory(),id:'everyday'}
+  const cab=wrapped(deck,state)
+  assert.match(cab,/data-act="wr-jump" data-val="taxi"/)
+  assert.match(cab,/3 поездки в Яндекс Go/)
+  assert.match(cab,/class="wr-hours"/)
+  assert.doesNotMatch(cab,/wr-shopping|Яндекс Маркет|Ozon/)
+  assert.match(information(deck,state),/С длительностью/)
+  assert.doesNotMatch(information(deck,state),/номером заказа/)
+  state.id='shopping'
+  const stores=wrapped(deck,state)
+  assert.match(stores,/data-act="wr-shopping"/)
+  assert.match(stores,/2\sзаказа на\sЯндекс\sМаркете/)
+  assert.doesNotMatch(stores,/Ozon|уведомлен/i)
+  assert.doesNotMatch(stores,/5 заказов|7 заказов|wr-hours|Яндекс Go/)
+  assert.match(information(deck,state),/номером заказа/)
+  assert.equal(deck.combined.net,0)
+  assert.equal(assemble({...r,mode:'health'}),null)
+})
+
+test('В старой сводке одни уведомления не создают ни раздел, ни слайд',()=>{
+  const months=[2,3,0,0,0,0,0,0,0,0,0,0]
+  const sample={...empty,marketOrders:[{...shops[0],months},{...shops[1],count:0,receipts:0}]}
+  assert.equal(activity(sample),null)
+  assert.equal(assemble(sample),null)
+  assert.equal(hasOrders(sample),false)
+  assert.equal(taxiPage(sample),'')
+  assert.equal(ordersPage(sample),'')
+  assert.ok(!assemble({...sample,taxiRides:rides}).slides.includes('shopping'))
+})
+
+test('Длительность объясняется числом отчётов. Для неполных выборок остаётся нейтральный заголовок',()=>{
+  const taxiRides=Array.from({length:120},(_,i)=>({...taxi,source:'s'+i,minutes:70}))
+  const show=items=>wrapped(assemble({...empty,taxiRides:items}),{...newStory(),id:'everyday'})
+  assert.match(show(taxiRides),/Почти шесть суток в такси/)
+  assert.match(show(taxiRides),/140 ч в пути/)
+  assert.doesNotMatch(show(taxiRides.concat(taxiRides.map(t=>({...t,minutes:0})))),/суток/)
+})
+
+test('На слайде три частых тарифа, в подробностях все распознанные',()=>{
+  const taxiRides=['Эконом','Комфорт','Бизнес','Минивэн'].flatMap((type,i)=>
+    Array.from({length:4-i},(_,j)=>({...taxi,source:i+'-'+j,type})))
+  const d=assemble({...empty,taxiRides})
+  const state={...newStory(),id:'everyday'}
+  const html=wrapped(d,state)
+  assert.match(html,/Частые тарифы/)
+  assert.match(html,/Эконом[\s\S]+Комфорт[\s\S]+Бизнес/)
+  assert.doesNotMatch(html,/Минивэн/)
+  assert.match(information(d,state),/Минивэн/)
+})
+
+test('Афиша показывает первое и последнее события, а жанры считает по show_kind каждого заказа',()=>{
+  const kinds=['Театр','Выставка','Театр','Концерт']
+  const events=['Север','Графика','Сцена','Квартет'].map((title,i)=>({id:String(i),title,date:'2026-03-0'+(i+1),
+    city:'Москва',venue:'Зал',status:'planned',ticket:true,kind:'culture',show_kind:kinds[i],
+    ticket_count:i===1?2:0,sources:['s'+i]}))
+  const sources=Object.fromEntries(events.map((e,i)=>['s'+i,{date:'2026-01-19'}]))
+  const d=assemble({...empty,events:events.reverse(),sources})
+  const state={...newStory(),id:'culture'}
+  const html=wrapped(d,state)
+  assert.equal((html.match(/class="wr-ticket"/g)||[]).length,2)
+  assert.match(html.replace(/<[^>]+>/g,''),/Первое событие[\s\S]+Север[\s\S]+Последнее событие[\s\S]+Квартет/)
+  assert.doesNotMatch(html,/<strong>Графика<\/strong>|<strong>Сцена<\/strong>/)
+  assert.equal((html.match(/data-act="letter"/g)||[]).length,2)
+  assert.match(html,/data-act="letter" data-val="s0"/)
+  assert.match(html,/data-act="letter" data-val="s3"/)
+  assert.match(html,/4 события · 3 жанра/)
+  assert.equal((html.match(/data-act="wr-genre"/g)||[]).length,3)
+  assert.match(html,/data-act="wr-genre" data-val="Театр"/)
+  assert.match(html,/data-act="wr-jump" data-val="film"/)
+  assert.deepEqual(d.culture.categories.map(g=>[g.name,g.count]),[['Театр',2],['Выставка',1],['Концерт',1]])
+  const explanation=information(d,state)
+  assert.match(explanation,/как минимум 5 билетов/)
+  assert.match(explanation,/Графика/)
+  assert.match(explanation,/Сцена/)
+})
+
+test('Один билет без жанра не дублируется и не образует искусственную категорию',()=>{
+  const event={id:'single',title:'Программа вечера',date:'2026-06-07',status:'planned',ticket:true,kind:'culture',sources:['s']}
+  const d=assemble({...empty,events:[event],sources:{s:{date:'2026-05-04'}}})
+  const html=wrapped(d,{...newStory(),id:'culture'})
+  assert.equal((html.match(/class="wr-ticket"/g)||[]).length,1)
+  assert.match(html,/Ваша афиша/)
+  assert.doesNotMatch(html,/Первое событие|Последнее событие|wr-genre|Жанр не указан/)
+})
+
+test('Дата среза есть в объяснении, на слайде — число писем',()=>{
+  const d=assemble({...empty,profile:{complete:true,months:[{month:'2026-04',received:32,sent:1}]}})
+  const s={...newStory(),id:'mail'}
+  assert.match(wrapped(d,s),/32 письма<br>получено/)
+  assert.doesNotMatch(wrapped(d,s),/13 декабря/)
+  assert.match(information(d,s),/13 декабря/)
+})
+
+test('Цена будущего продления ищется по сумме и названию и остаётся в истории',()=>{
+  const plan={id:'a',title:'Mail Space',status:'possible',cycle:'year',history_only:true,renewal_amount:123400,
+    renewal_currency:'RUB',access_until:'2026-01-01',sources:['s']}
+  assert.match(logo(plan.title),/<svg/)
+  for(const query of ['Мэйл','Mail.ru','1234','1 234']){
+    const out=billing({...empty,subscriptions:[plan]},{},{view:'subscriptions',query})
+    assert.match(out,/Доступ до/)
+    assert.match(out,/списание не подтверждено/)
+    assert.doesNotMatch(out,/Списание 1 |Ближайшие 30 дней/)
+  }
+})

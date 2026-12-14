@@ -1,0 +1,44 @@
+name: Проверка сборки
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Проверить распознавание, сохранение и состав .pyz
+        run: python -B -W error::DeprecationWarning -m unittest discover -s tests
+      - name: Собрать приложение и проверить автономный запуск
+        run: |
+          python -B build_pyz.py "$RUNNER_TEMP/mail-lens.pyz"
+          python -I -S -B "$RUNNER_TEMP/mail-lens.pyz" --version
+          python -I -S -B "$RUNNER_TEMP/mail-lens.pyz" --setup
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/*.test.mjs
+      - name: Проверить синтаксис Python и обращения к именам
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: check --select E9,F63,F7,F82
