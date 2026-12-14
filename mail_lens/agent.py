@@ -1,4 +1,4 @@
-"""Однократный разбор через подключение агента. HTTP-сервер не нужен."""
+"""Однократный разбор с готовым подключением или разовым входом через браузер."""
 import os
 import sys
 import webbrowser
@@ -7,6 +7,7 @@ from pathlib import Path
 from .connection import agent_connection
 from .intake import InputError
 from .mailbox import scan
+from .server import prompt_connection
 from .standalone import _private_folder, save_report, write_new_file
 from . import templates
 from .yandex import YandexError, CertificateError, mail_session
@@ -52,7 +53,19 @@ def _choose_output(output: Path | None, audit: bool) -> Path:
     raise FileExistsError
 
 
-def run(texts: int, output: Path | None, *, open_browser: bool, audit_templates: bool = False) -> None:
+def _connection(texts, allow_prompt, choose_account):
+    """Запрашиваем вход только до чтения писем, без повторного сбора при ошибке."""
+    if not choose_account:
+        try:
+            return agent_connection()
+        except InputError:
+            if not allow_prompt:
+                raise
+    return prompt_connection(texts)
+
+
+def run(texts: int, output: Path | None, *, open_browser: bool, audit_templates: bool = False,
+        allow_prompt: bool = False, choose_account: bool = False) -> None:
     """Печатаем только путь к сохранённому отчёту. Содержимое ошибок MCP остаётся локальным."""
     counts = []
     default_folder = output is None
@@ -67,13 +80,14 @@ def run(texts: int, output: Path | None, *, open_browser: bool, audit_templates:
         raise SystemExit(1) from None
     try:
         options = {'template_counts': counts} if audit_templates else {}
-        with mail_session(agent_connection()) as client:
+        with mail_session(_connection(texts, allow_prompt, choose_account)) as client:
             report = scan(client, max_bodies=texts, link=True, unsubscribe=True, **options)
+        del client
     except CertificateError:
         print(CertificateError.message, file=sys.stderr)
         raise SystemExit(1) from None
     except (InputError, YandexError):
-        print('Не удалось получить письма. Проверьте подключение yandex_mail к Яндекс Почте и права чтения. Инструкция доступна по --setup.',
+        print('Не удалось получить письма. Проверьте доступ к Яндекс Почте и права на чтение.',
               file=sys.stderr)
         raise SystemExit(1) from None
     except Exception:

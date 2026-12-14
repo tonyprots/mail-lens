@@ -135,6 +135,6 @@ test('Календарь учитывает только ближайшие 30 �
     {...one,id:'k',amount:9800,next_estimated:false}]},{},{view:'subscriptions'})
   assert.equal((trio.match(/class="bl-unit"/g)||[]).length,3)
   assert.match(trio,/288 ₽<\/p>\s*<div[^>]*><span>Даты из писем · 1<\/span><b>98 ₽[^]*Прогноз · 1<\/span><b>190 ₽/)
-  assert.match(view,/datetime="2027-01-11" aria-hidden="true" class="bl-prediction"/)
+  assert.match(view,/datetime="2027-01-11" aria-label="Прогноз на 11\sянваря 2027">Прогноз на 11\sянваря 2027<\/time>/)
   assert.match(view,/Позже/)
 })

@@ -24,13 +24,29 @@ class PublicGuide(unittest.TestCase):
              patch('webbrowser.open', side_effect=AssertionError), \
              patch('sys.argv', ['mail-lens','--setup']), redirect_stdout(io.StringIO()) as out:
             cli.main()
-        for keyword in ('платная подписка Яндекс 360', 'для бизнеса', 'yandex_mail',
+        for keyword in ('платная подписка Яндекс 360', 'для бизнеса', 'Собрать обзор',
                         'https://yandex.ru/dev/yandex-360/mcp/ru/#access',
                         'https://yandex.ru/dev/yandex-360/mcp/ru/mail#connect',
-                        'https://mcp.360.yandex.net/v1/mail/mcp','Authorization',
-                        'OAuth ', 'YANDEX_MAIL_AUTHORIZATION','Codex','Claude Code',
-                        'https://id.yandex.ru/personal/data-access', '--agent'):
+                        'Открыть инструкцию Яндекса', 'Не отправляйте токен',
+                        'https://id.yandex.ru/personal/data-access'):
             self.assertIn(keyword, out.getvalue())
+        for jargon in ('python3', 'SHA-256', '--setup', 'Authorization', 'config.toml'):
+            self.assertNotIn(jargon, out.getvalue())
+
+    def test_technical_connection_details_are_in_reference(self):
+        manual=(Path(__file__).resolve().parents[1]/'docs/chat.md').read_text(encoding='utf-8')
+        for keyword in ('https://mcp.360.yandex.net/v1/mail/mcp','Authorization',
+                        'OAuth ', 'YANDEX_MAIL_AUTHORIZATION','Codex','Claude Code','--agent'):
+            self.assertIn(keyword, manual)
+
+    def test_quick_start_delegates_the_whole_run(self):
+        readme=(Path(__file__).resolve().parents[1]/'README.md').read_text(encoding='utf-8')
+        start=readme.split('## Быстрый старт',1)[1].split('## ',1)[0]
+        self.assertIn('skills/mail-lens/SKILL.md',start)
+        self.assertIn('собери',start)
+        self.assertIn('Не читай письма',start)
+        for jargon in ('python3', 'SHA-256', '--setup', '--version', 'config.toml'):
+            self.assertNotIn(jargon,start)
 
     def test_setup_cannot_be_combined_with_access(self):
         for other in (['--agent'], ['--claude'], ['--contribute'], ['--texts','0'],
@@ -51,7 +67,10 @@ class PublicGuide(unittest.TestCase):
             with zipfile.ZipFile(p) as z:
                 skill=z.read('skills/mail-lens/SKILL.md').decode()
                 guide=z.read('mail_lens/setup.md').decode()
-                for word in ('--setup','платная подписка Яндекс 360','yandex_mail','mail#connect',
+                for word in ('--start','--choose-account','SHA-256','Почту не подключай',
+                             'Все команды выполняй сам','Не проси открывать терминал',
+                             'Дождись завершения того же процесса','--setup',
+                             'платная подписка Яндекс 360','yandex_mail','mail#connect',
                              'https://mcp.360.yandex.net/v1/mail/mcp'):
                     self.assertIn(word,skill)
             proc=subprocess.run([sys.executable,'-I','-B','-S',str(p),'--setup'],

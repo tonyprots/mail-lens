@@ -122,14 +122,21 @@
 .bl-unit .bl-line {font-size:var(--small);color:var(--dim)}
 .bl-unit .bl-line b {color:var(--ink);font-weight:500}
 .bl-unit .bl-line b:empty {display:none}
-.bl-plan-entry summary strong{overflow-wrap:normal}
-.bl-plan-entry .bl-brand{overflow-wrap:normal;flex-wrap:wrap}
-@container plan (max-width:520px) {
-  .bl-view .bl-plan-entry details:not(.bl-renew)>summary {grid-template-columns:minmax(0,1fr) 18px;gap:8px}
-  .bl-view .bl-plan-entry details:not(.bl-renew)>summary::after {grid-column:2}
-  .bl-view .bl-plan-entry details:not(.bl-renew)>summary strong {grid-row:2;text-align:start;max-width:100%}
+.bl-view.bl-subscriptions {gap:18px}
+.bl-view .bl-plans > .bl-stack:first-child {background:var(--tint);gap:10px}
+.bl-plans .bl-total {font-size:clamp(30px,3.55cqw,38px)}
+.bl-view .bl-plan-tools {justify-content:space-between;gap:12px}
+.bl-plan-tools button span {color:var(--dim);font-weight:400}
+.bl-plan-tools .bl-search {position:relative;display:flex;align-items:center;width:min(100%,320px)}
+.bl-search svg {position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--dim);pointer-events:none}
+.bl-view #plan-search {width:100%;min-height:44px;background:var(--bg);box-shadow:none;padding-inline-start:40px}
+@container billing (max-width:700px) {
+  .bl-plan-tools :is(.bl-switch,.bl-search) {width:100%}
+  .bl-view .bl-plan-tools button {flex:1;min-width:0;padding-inline:2px;flex-wrap:wrap}
 }
-.bl-plans .bl-unit .bl-total {font-size:clamp(25px,3cqw,34px)}
+@container billing (max-width:335px) {
+  .bl-view .bl-plan-tools .bl-switch:has(> :nth-child(3)) button {flex-direction:column;padding-block:6px;gap:2px}
+}
 @container billing (max-width:355px) {
   .bl-view .bl-filters>div {width:100%}
   .bl-filters .hx-select {flex:auto}
@@ -149,7 +156,6 @@
 .bl-view summary small {color:var(--dim);font-size:var(--small);font-weight:400}
 .bl-view .bl-brand {display:flex;align-items:center;gap:10px}
 .bl-brand svg {width:32px;height:32px;flex:none}
-.bl-view #plan-search {width:min(100%,290px);min-height:44px;background:var(--bg);box-shadow:none}
 .bl-confirm {display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
 .bl-confirm button {margin-inline-start:auto}
 .bl-confirm .bl-note {flex-basis:100%}
@@ -157,40 +163,34 @@
 .bl-view .bl-name { display: grid; gap:8px; min-width:0 }
 .bl-view .bl-key { display: grid; grid-template-columns: 12px minmax(0,1fr); gap:8px }
 .bl-key>svg {margin-block-start:15px}
-.bl-key + .bl-key,.bl-renew + .bl-renew,.bl-row + .bl-row {border-block-start:1px solid var(--line);padding-block-start:12px}
-.bl-renew>summary {grid-template-columns:48px minmax(0,1fr) minmax(0,auto) 18px}
-.bl-renew>summary::after {grid-column:4}
-.bl-renew>summary strong {display:grid;gap:8px}
-.bl-renew>summary time {
-  display:grid;
-  justify-items:center;
-  align-content:center;
-  gap:2px;
-  width:48px;
-  min-height:56px;
-  line-height:1.08;
-  color:var(--ink);
-  border-radius:13px;
-  font-size:var(--small);
+.bl-key + .bl-key,.bl-row + .bl-row {border-block-start:1px solid var(--line);padding-block-start:12px}
+.bl-plan-entry {min-width:0;container:plan / inline-size}
+.bl-plan-entry + .bl-plan-entry {border-block-start:1px solid var(--line);padding-block-start:8px}
+.bl-view .bl-plan-entry>details>summary {
+  grid-template-columns:auto minmax(0,1fr) 18px;gap:12px;padding:8px 4px;
 }
-.bl-renew>summary time b {font-size:var(--lead)}
-.bl-plan-entry {
-  display:grid;align-items:start;gap:12px;
-  grid-template-columns:minmax(0,1fr) auto;container: plan / inline-size;
+.bl-view .bl-plan-entry>details>summary::after {grid-column:3}
+.bl-plan-icon {
+  display:grid;place-items:center;width:40px;height:40px;background:var(--control);
+  border-radius:11px;font-size:var(--lead);font-weight:600;
 }
-.bl-plan-entry>details:only-child {grid-column:1/-1}
-.bl-plan-entry+.bl-plan-entry {border-block-start:1px solid var(--line);padding-block-start:12px}
+.bl-plan-icon svg {width:100%;height:100%}
+.bl-plan-info {display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 12px;min-width:0}
+.bl-view .bl-plan-info :is(.bl-name,strong) {display:grid;gap:3px;font-weight:600;line-height:1.25}
+.bl-plan-info .bl-name {flex:1 1 7em}
+.bl-view .bl-plan-info strong {text-align:end;max-width:100%}
+@container plan (max-width:300px) {
+  .bl-view .bl-plan-entry>details>summary {gap:8px;padding-inline:0}
+  .bl-plan-icon {width:34px;height:34px}
+  .bl-plan-info {column-gap:8px}
+  .bl-plan-info .bl-name {flex-basis:6em}
+}
 .bl-view .bl-manage {
   display:inline-flex;align-items:center;justify-content:center;gap:8px;
   text-decoration:none;font-size:var(--small);font-weight:500;
   min-height:44px;padding:10px 14px;color:var(--accent);border-radius:12px;background:var(--tint);
-  margin-block-start:12px;
 }
 .bl-view .bl-manage:is(:hover,:focus-visible) {background:var(--hover);color:var(--accent-hover)}
-@container plan (max-width:640px) {
-  .bl-plan-entry>details {grid-column:1/-1}
-  .bl-view .bl-manage {margin:0 12px;justify-self:start;grid-column:1/-1}
-}
 .bl-view .bl-history {display:grid;gap:12px}
 .bl-history+.bl-history {padding-block-start:16px;border-block-start:1px solid var(--line)}
 .bl-history-grid {display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:8px}
@@ -207,8 +207,6 @@
 @container billing (max-width:303px) {
   .bl-history-grid {grid-template-columns:repeat(4,minmax(0,1fr))}
 }
-.bl-given {background:var(--tint)}
-.bl-prediction {border:1.5px dashed var(--accent)}
 .bl-plot {
   display:grid;
   grid-template-columns:repeat(auto-fit,minmax(44px,1fr));
@@ -274,20 +272,10 @@
   .bl-view summary {grid-template-columns:minmax(0,1fr) 18px;gap:8px}
   .bl-view summary::after {grid-column:2}
   .bl-view summary strong {grid-row:2;text-align:start;max-width:100%}
-  .bl-view .bl-renew>summary {grid-template-columns:48px minmax(0,1fr) 18px;gap:8px 12px}
-  .bl-view .bl-renew>summary::after {grid-column:3;grid-row:1/3}
-  .bl-view .bl-renew>summary time {grid-row:1/3}
-  .bl-view .bl-renew>summary strong {grid-column:2;display:flex;align-items:baseline;flex-wrap:wrap}
   .bl-view details[open]>.bl-stack {padding-inline-start:10px}
   .bl-view .bl-col svg {height:76px}
   .bl-view .bl-line {gap:8px}
   .bl-view .bl-point {font-size:14px;overflow-wrap:normal}
-}
-@container plan (max-width: 420px) {
-  .bl-view .bl-renew>summary {grid-template-columns:48px minmax(0,1fr) 18px;gap:8px 12px}
-  .bl-view .bl-renew>summary::after {grid-column:3;grid-row:1/3}
-  .bl-view .bl-renew>summary time {grid-row:1/3}
-  .bl-view .bl-renew>summary strong {grid-column:2;grid-row:2;display:flex;align-items:baseline;flex-wrap:wrap;text-align:start}
 }
 
 .bl-row {display:grid;grid-template-columns: minmax(0,1fr) minmax(0,2fr);gap:22px;align-items:center}

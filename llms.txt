@@ -14,11 +14,14 @@
 ## Запуск
 
 - [Репозиторий проекта](https://github.com/tonyprots/mail-lens)
-- [Скачать программу и проверить SHA-256](https://github.com/tonyprots/mail-lens/releases/tag/v0.19.3)
+- [Инструкция для агента](https://github.com/tonyprots/mail-lens/blob/main/skills/mail-lens/SKILL.md)
+- [Файлы программы](https://github.com/tonyprots/mail-lens/releases/tag/v0.19.4)
 - [Установка и ручной режим](https://github.com/tonyprots/mail-lens/blob/main/docs/install.md)
 - [Настройка Codex и Claude Code](https://github.com/tonyprots/mail-lens/blob/main/mail_lens/setup.md)
 - [Документация MCP Яндекс Почты](https://yandex.ru/dev/yandex-360/mcp/ru/mail)
 - [Условия доступа Яндекс 360](https://yandex.ru/dev/yandex-360/mcp/ru/#access)
+
+Если просят установить программу и собрать обзор, выполни все шаги на компьютере владельца. Сам скачай и проверь программу, затем один раз запусти её с `--start` и дождись готового файла. Для выбора ящика добавь `--choose-account`. Не проси вводить команды или присылать токен. Не читай письма и отчёт. Если просили только установить, остановись после проверки, до доступа к Почте.
 
 Для запуска нужен Python 3.11 или новее. Для личного ящика нужна платная подписка Яндекс 360 любого тарифа. Для рабочего ящика нужны подписка Яндекс 360 для бизнеса и разрешённый доступ к MCP в организации. Готовый HTML открывается без сети и без сервера.
 

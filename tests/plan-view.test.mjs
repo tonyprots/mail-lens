@@ -9,6 +9,28 @@ const plan={id:'a',title:'Claude',plan_name:'Max',status:'possible',history_only
 const report=subscriptions=>({subscriptions,asof,sources:{s:{date:'2026-11-04',domain:'ivi.ru'}}})
 const render=(subscriptions,query='',scope='')=>billing(report(subscriptions),{},{view:'subscriptions',query,scope})
 
+test('В закрытой строке одна дата и цена, история и управление видны после раскрытия',()=>{
+  const active={...plan,title:'Иви',plan_name:'',status:'active',cycle:'month',next_date:'2026-12-18'}
+  const view=render([active])
+  const [summary,body]=view.split('</summary>')
+  assert.match(summary,/1 списание с 14\sдекабря по 12\sянваря/)
+  assert.match(summary,/datetime="2026-12-18" aria-label="Списание 18\sдекабря 2026">18\sдекабря<\/time>/)
+  assert.match(summary,/73\s\$<small>в месяц/)
+  assert.doesNotMatch(summary,/Продлено|ноября|К отмене|<button/)
+  assert.match(body,/Продлено 4\sноября 2026/)
+  assert.match(body,/data-act="calendar"/)
+  assert.match(body,/class="bl-manage"[^]*К отмене[^]*<\/details>/)
+  assert.doesNotMatch(render([{...active,sources:[]}]),/bl-manage/)
+})
+
+test('Подписка без цены и логотипа сохраняет название, не добавляет сумму и не создаёт разметку',()=>{
+  const view=render([{...plan,title:'<тест>',status:'active',next_date:'2026-12-18',amount:null,renewals:[]}])
+  assert.match(view,/bl-plan-icon" aria-hidden="true">&lt;<\/span>/)
+  assert.match(view,/&lt;тест&gt; · Max/)
+  assert.match(view,/Цена неизвестна/)
+  assert.doesNotMatch(view,/<тест>|0\s₽|1 списание с/)
+})
+
 test('Сервис, тариф, сумма и название компании находятся по частям без склейки разных продуктов',()=>{
   const plans=[plan,{...plan,id:'b',title:'ChatGPT Team',plan_name:''},
     {...plan,id:'c',title:'Эрарта',plan_name:''},{...plan,id:'d',title:'Иви',plan_name:''},

@@ -264,6 +264,7 @@ class App(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     server_version = 'MailLens'
     sys_version = ''
+    body_limit = _LIMIT
     def setup(self):
         super().setup()
         self.connection.settimeout(12)
@@ -315,7 +316,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400)
         try:
             length = int(self.headers.get('Content-Length','0'))
-            limit=65536 if self.path in ('/api/pause','/api/resume') else _LIMIT
+            limit=65536 if self.path in ('/api/pause','/api/resume') else self.body_limit
             if not 0<length<=limit:
                 return self._send(413)
             data = json.loads(self.rfile.read(length))
@@ -354,6 +355,189 @@ def _browser_address(app):
             yield page.as_uri()
         finally:
             app.launch = None
+
+
+_PROMPT_TTL = 600
+_PROMPT_HTML = """<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Подключите Яндекс Почту · Разбор почты</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect y='6' width='48' height='36' rx='8' fill='%23ffcc4d'/%3E%3Cpath d='M1 10Q3 6 8 6h32q5 0 7 4 2 4-2 7L27 32q-3 2-6 0L3 17q-4-3-2-7Z' fill='%23ff6210'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/connect.css">
+<script type="module" src="/connect.mjs"></script>
+</head><body><main>
+<h1>Подключите Яндекс Почту</h1>
+<div id="steps" class="stack" hidden>
+  <p>Для личной почты нужна платная подписка Яндекс 360. Для рабочей — Яндекс 360 для бизнеса. Администратор может отключить доступ.</p>
+  <div class="stack">
+    <h2>1. Получите токен</h2>
+    <p>В инструкции Яндекса нажмите «Получить OAuth-токен». Проверьте адрес почты и права доступа. Скопируйте токен и вернитесь сюда.</p>
+    <a target="_blank" rel="noopener noreferrer" href="https://yandex.ru/dev/yandex-360/mcp/ru/mail#connect">Открыть инструкцию Яндекса</a>
+  </div>
+  <div class="stack">
+    <h2>2. Вставьте токен сюда</h2>
+    <p>Токен может давать право изменять письма. Не отправляйте его в чат и не сохраняйте в браузере.</p>
+    <label>Токен Яндекс Почты
+      <input type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Без слова OAuth">
+    </label>
+    <p class="note" id="scope"></p>
+    <div class="actions">
+      <button class="primary" id="submit">Собрать обзор</button>
+      <button id="cancel">Отмена</button>
+    </div>
+  </div>
+</div>
+<p role="status">Проверяем, что окно открыла программа на вашем компьютере…</p>
+</main></body></html>"""
+
+_PROMPT_CSS = """
+@media(prefers-color-scheme:dark) {
+  :root {color-scheme:dark;--ink:#f4f6fb;--dim:#b3bcca;--bg:#151619;--surface:#222429;
+    --hover:#3a3f49;--accent:#96baff;--accent-hover:#b4d2ff;--focus:#98bdff}
+}
+body {padding:var(--outer);display:grid;min-height:100svh;place-items:center}
+main {width:min(100%,36rem)}
+main>.stack {gap:24px}
+.stack>.stack {gap:12px}
+.stack a {display:flex;align-items:center;min-height:44px;width:fit-content;font-weight:500}
+input {width:100%}
+[role=status]:empty {display:none}
+"""
+
+_PROMPT_JS = """
+const key=location.hash.slice(1)
+history.replaceState(null,'','/')
+const input=document.querySelector('input'),steps=document.querySelector('#steps')
+const submit=document.querySelector('#submit'),cancel=document.querySelector('#cancel')
+const status=document.querySelector('[role=status]')
+const expired='Окно подключения закрыто. Чтобы открыть новое, попросите агента снова запустить разбор.'
+let active=false, timer
+function send(body){
+  // WebKit заменяет Origin на null при no-referrer. Для локального POST
+  // передаём только собственный адрес, уже без ключа запуска.
+  return fetch('/connect',{method:'POST',mode:'same-origin',referrerPolicy:'same-origin',credentials:'omit',redirect:'error',
+    headers:{'X-Lens':key,'Content-Type':'application/json'},body:JSON.stringify(body),keepalive:true})
+}
+function finish(message){
+  active=false
+  clearTimeout(timer)
+  input.value=''
+  steps.hidden=true
+  status.textContent=message
+}
+function stop(){
+  if(active)send({cancel:true}).catch(()=>{})
+  finish('Разбор отменён. Вкладку можно закрыть.')
+}
+async function connect(){
+  if(!active)return
+  const token=input.value.trim()
+  input.value=''
+  if(!/^[a-zA-Z0-9._~+/=-]{20,4096}$/.test(token)){
+    status.textContent='Вставьте токен целиком, без пробелов и слова OAuth.'
+    input.focus()
+    return
+  }
+  active=false
+  submit.disabled=cancel.disabled=true
+  try{
+    const response=await send({token})
+    if(response.ok)return finish('Собираем обзор на вашем компьютере. Эту вкладку можно закрыть.')
+  }catch{}
+  finish(expired)
+}
+async function open(){
+  if(!key)return finish(expired)
+  const response=await send({open:true})
+  if(!response.ok)return finish(expired)
+  const {seconds,texts}=await response.json()
+  document.querySelector('#scope').textContent=(texts
+    ? 'Программа запросит заголовки писем и откроет не больше '+texts+' из тех, что вы уже прочитали.'
+    : 'Программа запросит заголовки. В них могут быть фрагменты писем.')+
+    ' Токен нужен только для этого разбора. Программа его не сохранит.'
+  timer=setTimeout(()=>finish(expired),seconds*1000)
+  submit.onclick=connect
+  input.onkeydown=e=>{if(e.key==='Enter')connect()}
+  cancel.onclick=stop
+  window.addEventListener('pagehide',stop,{once:true})
+  active=true
+  status.textContent=''
+  steps.hidden=false
+}
+open().catch(()=>finish(expired))
+"""
+
+
+class _PromptHandler(Handler):
+    body_limit = 8192
+
+    def do_GET(self):
+        if not self._host():
+            return self._send(403)
+        if self.path == '/style.css':
+            return super().do_GET()
+        pages = {'/': (_PROMPT_HTML, 'text/html'), '/connect.css': (_PROMPT_CSS, 'text/css'),
+                 '/connect.mjs': (_PROMPT_JS, 'text/javascript')}
+        if self.path not in pages:
+            return self._send(404)
+        content, kind = pages[self.path]
+        self._send(200, content.encode(), kind+'; charset=utf-8')
+
+
+class _Prompt(App):
+    """Один ввод в системном браузере. В этом режиме нет доступа к API обзора."""
+    def __init__(self, texts, *, api=YandexMail):
+        super().__init__(api=api)
+        self.RequestHandlerClass = _PromptHandler
+        self.texts = texts
+        self.deadline = time.monotonic() + _PROMPT_TTL
+        self.ready = threading.Event()
+        self.connection = None
+
+    def authorized(self, path, credential):
+        return (path == '/connect' and not self.ready.is_set() and time.monotonic() < self.deadline
+                and hmac.compare_digest(credential, self.secret.encode()))
+
+    def action(self, path, body, credential=None):
+        with self.lock:
+            if not self.authorized(path, credential):
+                raise InputError('Окно подключения закрыто.')
+            self.last = time.monotonic()
+            if body == {'open': True}:
+                return {'seconds': max(0, int(self.deadline - self.last)), 'texts': self.texts}
+            if set(body) == {'token'}:
+                token = body.pop('token')
+                if not isinstance(token, str) or not re.fullmatch(r'[a-zA-Z0-9._~+/=-]{20,4096}', token):
+                    raise InputError('Проверьте токен.')
+                self.connection = self.api(token)
+            elif body != {'cancel': True}:
+                raise InputError('Неизвестное действие.')
+            self.ready.set()
+            return {}
+
+
+def prompt_connection(texts):
+    """Перед обращением к Почте закрываем порт и отдаём клиент вызывающему коду."""
+    with _Prompt(texts) as app, _browser_address(app) as address:
+        worker = threading.Thread(target=app.serve_forever, args=(.1,), daemon=True)
+        worker.start()
+        try:
+            if not webbrowser.open(address):
+                raise SystemExit('Не удалось открыть окно подключения в браузере.')
+            print('В браузере открылось окно «Подключите Яндекс Почту». Введите токен только там.',
+                  file=sys.stderr, flush=True)
+            if not app.ready.wait(max(0, app.deadline - time.monotonic())):
+                raise SystemExit('Время на подключение истекло. Почту не читали.')
+            if app.connection is None:
+                raise SystemExit('Разбор отменён. Почту не читали.')
+            connection, app.connection = app.connection, None
+            return connection
+        except KeyboardInterrupt:
+            raise SystemExit('Разбор остановлен.') from None
+        finally:
+            app.shutdown()
+            worker.join()
 
 
 def start(open_browser=None, *, initial=None, claude_texts=None) -> None:

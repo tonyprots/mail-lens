@@ -49,6 +49,46 @@ class AgentStartTests(unittest.TestCase):
         self.assertEqual(self.stdout.getvalue().splitlines(), [str(self.path)])
         self.open.assert_called_once_with(self.path.as_uri())
 
+    def test_start_reuses_the_connection_without_a_prompt(self):
+        with patch.object(agent, 'prompt_connection') as prompt:
+            self.launch('--start')
+        self.connect.assert_called_once_with()
+        prompt.assert_not_called()
+        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=120, link=True, unsubscribe=True)
+        self.open.assert_called_once_with(self.path.as_uri())
+
+    def test_explicit_choice_skips_the_saved_connection_entirely(self):
+        with patch.object(agent, 'prompt_connection') as prompt:
+            self.launch('--start', '--choose-account')
+        self.connect.assert_not_called()
+        prompt.assert_called_once_with(120)
+        self.scan.assert_called_once_with(prompt.return_value, max_bodies=120, link=True, unsubscribe=True)
+        self.open.assert_called_once_with(self.path.as_uri())
+
+    def test_start_prompts_before_reading_and_keeps_the_requested_limit(self):
+        self.connect.side_effect = InputError(_PRIVATE)
+        with patch.object(agent, 'prompt_connection') as prompt:
+            self.launch('--start', '--texts', '0', '--no-open', '--output', str(self.path))
+        prompt.assert_called_once_with(0)
+        self.connect.assert_called_once_with()
+        self.scan.assert_called_once_with(prompt.return_value, max_bodies=0, link=True, unsubscribe=True)
+        self.save.assert_called_once_with(self.scan.return_value, output=self.path)
+        self.open.assert_not_called()
+
+    def test_start_never_opens_a_prompt_after_a_failed_read(self):
+        with patch.object(agent, 'prompt_connection') as prompt:
+            for error in (InputError(_PRIVATE), YandexError(_PRIVATE)):
+                self.scan.side_effect = error
+                with self.assertRaises(SystemExit):
+                    self.launch('--start')
+            self.connect.side_effect = InputError(_PRIVATE)
+            with self.assertRaises(SystemExit):
+                self.launch('--agent')
+        prompt.assert_not_called()
+        self.assertEqual(self.scan.call_count, 2)
+        self.save.assert_not_called()
+        self.open.assert_not_called()
+
     def test_private_folder_failure_stops_before_reading_any_mail(self):
         for error in (PermissionError, FileExistsError):
             self.stderr.truncate(0)
@@ -78,7 +118,9 @@ class AgentStartTests(unittest.TestCase):
         self.open.assert_not_called()
 
     def test_invalid_options_and_paths_stop_before_connecting(self):
-        for args in (['--agent','--claude'], ['--agent','--texts','501'], ['--agent','--texts','-1'],
+        for args in (['--choose-account'], ['--agent','--choose-account'], ['--setup','--choose-account'],
+                     ['--start','--setup'], ['--start','--agent'], ['--start','--token',_PRIVATE],
+                     ['--agent','--claude'], ['--agent','--texts','501'], ['--agent','--texts','-1'],
                      ['--audit-templates'], ['--claude','--audit-templates'],
                      ['--agent','--token',_PRIVATE], ['--agent','--texts',_PRIVATE],
                      ['--output','a.html'], ['--no-open'], ['--claude','--no-open'],

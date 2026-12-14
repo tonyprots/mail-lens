@@ -60,7 +60,8 @@ function actions(item,report,subscription=false,assign=false,allLetters=false){
   return `<div class="bl-actions">${letters}
     ${button('edit',item.id,subscription?'Сделать пометку':assign?'Указать категорию':'Изменить категорию')}
     ${subscription&&reminder
-      ?button('calendar',item.id,'Добавить в календарь'):''}</div>`
+      ?button('calendar',item.id,'Добавить в календарь'):''}
+    ${subscription?management(item,report):''}</div>`
 }
 
 // Внешние адреса постоянны. Из отчёта берём только название и домен для сверки.
@@ -513,7 +514,7 @@ function plans(report,edits,selection){
   const groups=[['','Все',all],['year','Годовые',all.filter(p=>p.cycle==='year')],
     ['past','История',all.filter(p=>pastPlan(p,report.asof))]].filter(([id,,rows])=>rows.length&&(!id||rows.length<all.length))
   const current=groups.find(([id])=>id===selection.scope)||groups[0]
-  const tabs=groups.map(([id,label,rows])=>`<button data-act="plan-scope" data-val="${id}" aria-pressed="${id===current[0]}">${label} · ${rows.length}</button>`).join('')
+  const tabs=groups.map(([id,label,rows])=>`<button data-act="plan-scope" data-val="${id}" aria-pressed="${id===current[0]}">${label} <span>${rows.length}</span></button>`).join('')
   const tokens=searchText(query.trim()).replace(/(\d)\s+(?=\d{3}\b)/g,'$1').split(/\s+/)
   const rows=current[2].filter(p=>{
     if(!tokens[0])return true
@@ -523,20 +524,29 @@ function plans(report,edits,selection){
     return tokens.every(token=>values.includes(token))
   })
   if(all.length===1&&!query)return `<div id="plan-results">${planResults(report,edits)}</div>`
-  return `<div class="bl-tools">${groups.length>1?`<div class="bl-switch" role="group" aria-label="Подписки">${tabs}</div>`:''}
-    <input id="plan-search" type="search" value="${escapeText(query)}" aria-label="Найти подписку" placeholder="Сервис, тариф или сумма" autocomplete="off"></div>
+  return `<div class="bl-tools bl-plan-tools">${groups.length>1?`<div class="bl-switch" role="group" aria-label="Подписки">${tabs}</div>`:''}
+    <label class="bl-search"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 4.5 4.5" stroke-linecap="round"/></svg>
+    <input id="plan-search" type="search" value="${escapeText(query)}" aria-label="Найти подписку" placeholder="Сервис, тариф или сумма" autocomplete="off"></label></div>
     <div id="plan-results">${rows.length?planResults({...report,subscriptions:rows},edits):note('Подходящих подписок нет. Попробуйте другое название или сумму.')}</div>`
 }
 
+const dayMonth=iso=>date(iso).replace(/ \d{4}$/,'')
 function budget(soon,asof){
   const amounts=groupsBy(soon.filter(o=>Number.isSafeInteger(o.amount)&&currencySymbols.has(o.currency)),o=>o.currency)
+  const title=heading('Ближайшие 30 дней')
+  if(amounts.length===1&&amounts[0][1].length===soon.length&&!soon.some(o=>o.next_estimated)){
+    const end=new Date(Date.parse(asof)+29*86_400_000).toISOString().slice(0,10)
+    const unit={one:'списание',few:'списания',many:'списаний'}[new Intl.PluralRules('ru').select(soon.length)]
+    return stack(title+hero(money(sum(soon),amounts[0][0]))+
+      note(soon.length+' '+unit+' с '+dayMonth(asof)+' по '+dayMonth(end)))
+  }
   const currencies=amounts.map(([code,items])=>{
     const known=items.filter(o=>!o.next_estimated),forecast=items.filter(o=>o.next_estimated)
     const detail=(label,part)=>part.length?row(label+' · '+part.length,part.length===items.length?'':money(sum(part),code)):''
     return `<div class="bl-unit">${hero(money(sum(items),code))}
       ${detail('Даты из писем',known)}${detail('Прогноз',forecast)}</div>`
   }).join('')
-  return stack(heading('Ближайшие 30 дней')+(currencies||hero('Цена неизвестна'))+
+  return stack(title+(currencies||hero('Цена неизвестна'))+
     (soon.some(o=>o.amount==null||!o.currency)?note('Подписки без цены не входят в сумму.'):'')+
     (soon.some(o=>o.next_estimated)?note('Даты и суммы в прогнозе могут измениться.'):'')+
     note('По письмам на '+date(asof)))
@@ -578,19 +588,21 @@ function planResults(report,edits){
     const price=charge.amount==null&&plan.renewal_amount&&!pastPlan(plan,report.asof)?
       'По тарифу · '+money(plan.renewal_amount,plan.renewal_currency):
       charge.amount==null&&plan.activations?.length&&!last?'Нет подтверждения оплаты':money(charge.amount,charge.currency)
-    const entry=detail=>`<div class="bl-plan-entry">${detail}${management(plan,report)}</div>`
-    if(!reminder)return entry(details('plan-'+plan.id,planLabel(plan),price,text,caption,plan.title))
-    const day=Number(plan.next_date.slice(8))
-    const weekday=new Date(plan.next_date).toLocaleDateString('ru-RU',{weekday:'short',timeZone:'UTC'})
+    const icon=logo(plan.title)||escapeText(Array.from(plan.title.trim())[0]||'')
+    const when=reminder&&plan.next_date.slice(0,4)===report.asof.slice(0,4)?dayMonth(plan.next_date):date(plan.next_date)
+    const subtitle=reminder?`<time datetime="${escapeText(plan.next_date)}" aria-label="${escapeText(caption)}">${plan.next_estimated?'Прогноз на ':''}${when}</time>`:escapeText(caption)
     const periods=Array.isArray(plan.confirmations)?plan.confirmations.slice(-3):[]
     const step=n=>periods.length===3&&periods.slice(1).every((a,i)=>Date.parse(a)-Date.parse(periods[i])===n*86400000)
     const cycle=step(90)?'за 90 дней':step(30)?'за 30 дней':({month:'в месяц',year:'в год',week:'в неделю',quarter:'в квартал',halfyear:'за полгода'}[plan.cycle]||'')
-    return entry(`<details data-id="bl-plan-${escapeText(plan.id)}" class="bl-renew">
-      <summary>
-        <time datetime="${escapeText(plan.next_date)}" aria-hidden="true" class="${plan.next_estimated?'bl-prediction':'bl-given'}">${weekday}<b>${day}</b></time>
-        <span class="bl-name">${planTitle(plan.title,planLabel(plan))}<small>${escapeText(caption)}</small>${renewal?`<small>${renewal}</small>`:''}</span>
-        <strong>${escapeText(price)}${cycle&&plan.amount?`<small>${escapeText(cycle)}</small>`:''}</strong>
-      </summary>${stack(text)}</details>`)
+    const period=reminder&&cycle&&plan.amount!=null?cycle:''
+    const name=period?[plan.title,plan.plan_name].filter(Boolean).join(' · '):planLabel(plan)
+    return `<div class="bl-plan-entry"><details data-id="bl-plan-${escapeText(plan.id)}">
+      <summary><span class="bl-plan-icon" aria-hidden="true">${icon}</span>
+        <span class="bl-plan-info">
+          <span class="bl-name">${escapeText(name)}${subtitle?`<small>${subtitle}</small>`:''}</span>
+          <strong>${escapeText(price)}${period?`<small>${escapeText(period)}</small>`:''}</strong>
+        </span>
+      </summary>${stack((reminder?note(renewal):'')+text)}</details></div>`
   }
   const scheduledSoon=new Set(soon)
   const past=all.filter(o=>pastPlan(o,report.asof)&&o.status!=='cancelled').sort((a,b)=>
@@ -612,9 +624,10 @@ function planResults(report,edits){
     (past.length?group(heading('Прошлые подписки')+note('В почте сохранились подтверждения. Новых списаний по этим письмам не прогнозируем.')+past.map(line).join('')):'')+
     (closed.length===all.length?group(heading('Отменённые подписки')+closed.map(line).join('')):
       closed.length?details('ended','Отменённые подписки',String(closed.length),closed.map(line).join('')):'')+
-    (all.some(p=>management(p,report))?note('Кнопка «К отмене» открывает настройки сервиса. Чтобы отключить автопродление, подтвердите отмену там.'):'')+coverage
+    (all.some(p=>management(p,report))?note('Раскройте подписку и нажмите «К отмене», если такая кнопка есть. Подтвердите отмену на сайте сервиса.'):'')+coverage
 }
 
 export function billing(report,edits={},selection={}){
-  return `<div class="bl-view">${selection.view==='subscriptions'?plans(report,edits,selection):spending(report,edits,selection)}</div>`
+  return selection.view==='subscriptions'?`<div class="bl-view bl-subscriptions">${plans(report,edits,selection)}</div>`:
+    `<div class="bl-view">${spending(report,edits,selection)}</div>`
 }

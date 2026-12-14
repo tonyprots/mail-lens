@@ -82,9 +82,11 @@ class FakeMail:
 
 
 class Loopback(unittest.TestCase):
+    app_class = server.App
+
     def setUp(self):
         self.fake = FakeMail()
-        self.app = server.App(api=self.fake)
+        self.app = self.app_class(api=self.fake)
         self.thread = threading.Thread(target=self.app.serve_forever,
                                        kwargs={"poll_interval": .01}, daemon=True)
         self.thread.start()
@@ -149,6 +151,69 @@ class Loopback(unittest.TestCase):
     def finish(self, job):
         self.wait_done(job)
         return self.api("status", {"job": job})
+
+
+class TestConnect(Loopback):
+    @staticmethod
+    def app_class(*, api):
+        return server._Prompt(120, api=api)
+
+    def test_only_the_local_connection_form_is_available(self):
+        status, headers, data = self.request('/', method='GET')
+        self.assertEqual(status, 200)
+        self.assertIn(b'type="password"', data)
+        self.assertIn(b'https://yandex.ru/dev/yandex-360/mcp/ru/mail#connect', data)
+        self.assertIn('no-store', headers['Cache-Control'])
+        self.assertIn("connect-src 'self'", headers['Content-Security-Policy'])
+        for name in ('style.css', 'connect.css', 'connect.mjs'):
+            self.assertEqual(self.request('/'+name, method='GET')[0], 200)
+        self.assertEqual(self.request('/app.mjs', method='GET')[0], 404)
+        self.assertEqual(self.request('/api/start', _SPEC)[0], 403)
+        status, _, info = self.request('/connect', {'open': True})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(info)['texts'], 120)
+        self.assertFalse(self.app.ready.is_set())
+        self.assertEqual(self.fake.opened, 0)
+
+    def test_clicking_twice_accepts_at_most_one_token(self):
+        def submit(_):
+            return self.request('/connect', {'token': _TOKEN})[0]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = sorted(pool.map(submit, [0, 1]))
+        self.assertEqual(statuses[0], 200)
+        self.assertIn(statuses[1], (400, 403))
+        self.assertEqual(self.fake.opened, 1)
+        self.assertIs(self.app.connection, self.fake)
+        self.assertEqual(self.request('/connect', {'open': True})[0], 403)
+
+    def test_cancel_rejects_late_submit_and_no_other_site_can_approve(self):
+        accepted = {'token': _TOKEN}
+        for changes in ({'Host': 'localhost'}, {'Origin': 'https://example.invalid'}, {'X-Lens': None}):
+            self.assertEqual(self.request('/connect', accepted, changes=changes)[0], 403)
+        self.assertEqual(self.request('/connect', {'token': 'OAuth '+_TOKEN})[0], 400)
+        self.assertEqual(self.request('/connect', {'cancel': True})[0], 200)
+        self.assertEqual(self.request('/connect', accepted)[0], 403)
+        self.assertTrue(self.app.ready.is_set())
+        self.assertIsNone(self.app.connection)
+        self.assertEqual(self.fake.opened, 0)
+
+    def test_expired_prompt_late_submit_is_rejected(self):
+        self.app.deadline = 0
+        self.assertEqual(self.request('/connect', {'token': _TOKEN})[0], 403)
+        self.assertIsNone(self.app.connection)
+
+    def test_session_url_and_errors_remain_private_and_listener_stops(self):
+        for opened in (False, True):
+            output = io.StringIO()
+            with patch.object(server.webbrowser, 'open', return_value=opened) as browser, \
+                    patch.object(server, '_PROMPT_TTL', 0), self.assertRaises(SystemExit) as failure, \
+                    redirect_stderr(output), redirect_stdout(output):
+                server.prompt_connection(0)
+            browser.assert_called_once()
+            message = output.getvalue()+str(failure.exception)
+            self.assertNotIn(browser.call_args.args[0], message)
+            self.assertNotIn('127.0.0.1', message)
+            self.assertNotIn(_TOKEN, message)
 
 
 class TestAccess(Loopback):
