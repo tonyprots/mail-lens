@@ -15,7 +15,7 @@
 
 - [Репозиторий проекта](https://github.com/tonyprots/mail-lens)
 - [Инструкция для агента](https://github.com/tonyprots/mail-lens/blob/main/skills/mail-lens/SKILL.md)
-- [Файлы программы](https://github.com/tonyprots/mail-lens/releases/tag/v0.21.1)
+- [Файлы программы](https://github.com/tonyprots/mail-lens/releases/tag/v0.21.2)
 - [Установка и ручной режим](https://github.com/tonyprots/mail-lens/blob/main/docs/install.md)
 - [Как подключить Яндекс Почту](https://github.com/tonyprots/mail-lens/blob/main/mail_lens/setup.md)
 - [Документация MCP Яндекс Почты](https://yandex.ru/dev/yandex-360/mcp/ru/mail)
