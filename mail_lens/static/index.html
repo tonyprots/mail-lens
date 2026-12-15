@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="/hub.css">
 <link rel="stylesheet" href="/wrapped.css">
 <link rel="stylesheet" href="/everyday.css">
-<script type="module" src="/app.mjs"></script>
+<script type="module" src="/boot.mjs"></script>
 </head>
 <body>
 <a class="skip" href="#reader">К содержанию</a>
@@ -46,7 +46,7 @@
 </nav>
 <main id="reader" tabindex="-1">
 <h1>Разбор почты</h1>
-<p>Открываем личную сводку…</p>
+<p id="loading" role="status">Открываем окно. Если оно не загрузится, обновите страницу.</p>
 <noscript>Для работы приложения включите JavaScript в браузере.</noscript>
 </main></div>
 <dialog aria-labelledby="modal-heading"></dialog><div role="status" id="notice" hidden></div>

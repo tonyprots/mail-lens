@@ -109,8 +109,8 @@ class OpenTests(unittest.TestCase):
 
 
 class CommandLineTests(unittest.TestCase):
-    def test_default_and_explicit_limits(self):
-        for args, limit in (([], None), (['--claude'], 0), (['--claude', '--texts', '0'], 0),
+    def test_manual_interface_and_explicit_claude_limits(self):
+        for args, limit in ((['--manual'], None), (['--claude'], 0), (['--claude', '--texts', '0'], 0),
                             (['--claude', '--texts', '100'], 100), (['--claude', '--texts', '50001'], 50001)):
             with self.subTest(args=args), patch.object(cli, 'start') as start, \
                     patch('sys.argv', ['mail-lens', *args]):

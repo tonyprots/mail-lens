@@ -24,7 +24,7 @@ let billMonth=''
 const embedded = $('#snapshot')
 let key = embedded ? '' : location.hash.slice(1)
 if(!embedded)history.replaceState(null,'','/')
-let restorable=false,lastPing=0
+let restorable=false,lastPing=0,viewTicket='',recovering=false,pendingView=''
 const handoffSlot='mail-lens.refresh'
 const randomCode=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')
 function takeHandoff(){
@@ -75,13 +75,31 @@ const empty = text => `<div class="panel"><h2 class="heading">${text}</h2><p>П�
 class UserError extends Error {}
 async function api(action,payload={}){
   if(embedded)throw new UserError('Чтобы обновить данные, попросите агента собрать новый обзор.')
-  const res=await fetch('/api/'+action,{method:'POST',headers:{'X-Lens':key,'Content-Type':'application/json'},
-    body:JSON.stringify(payload),credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'})
-  if(res.status===413) throw new UserError('Общий размер файлов превышает 16 МБ. Загрузите их по частям.')
-  if(res.status===403) throw new UserError('Запустите приложение заново, чтобы открыть новый сеанс.')
-  const data=await res.json()
-  if(!res.ok) throw new UserError(data.error || 'Проверьте параметры разбора.')
-  return data
+  const timed=['open','status','start','ack','resume','recover'].includes(action)
+  const controller=timed?new AbortController():null
+  const timer=timed?setTimeout(()=>controller.abort(),25000):null
+  try{
+    const res=await fetch('/api/'+action,{method:'POST',headers:{'X-Lens':key,'Content-Type':'application/json'},
+      body:JSON.stringify(payload),credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'same-origin',
+      signal:controller?.signal})
+    if(res.status===413) throw new UserError('Общий размер файлов превышает 16 МБ. Загрузите их по частям.')
+    if(res.status===403) throw new UserError('Запустите приложение заново, чтобы открыть новый сеанс.')
+    const data=await res.json()
+    if(!res.ok) throw new UserError(data.error || 'Проверьте параметры разбора.')
+    return data
+  }finally{clearTimeout(timer)}
+}
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+async function retryRequest(action,payload,stamp){
+  const access=key
+  for(let n=0;;n++){
+    if(key!==access || (stamp!=null&&stamp!==generation))throw new UserError('Разбор остановлен.')
+    try{return await api(action,payload)}catch(error){
+      if(error instanceof UserError)throw error
+      if(n>=3)throw new UserError('Нет связи с программой на этом компьютере. Проверьте, что она открыта.')
+      await wait(300*2**n)
+    }
+  }
 }
 function notice(text){
   clearTimeout(toastTimer)
@@ -98,6 +116,8 @@ function failure(err){
   spot.scrollIntoView({block:'nearest'})
 }
 function closeModal(){
+  if(pendingView)api('discard',{job:pendingView}).catch(()=>{})
+  pendingView=''
   modalAction=null
   modal.close()
   modal.replaceChildren()
@@ -133,13 +153,15 @@ function idleReset(){
   lastActivity=Date.now()
   if(restorable&&lastActivity-lastPing>=300000){
     lastPing=lastActivity
-    api('ping').catch(()=>{})
+    api('ping',{job:viewTicket}).catch(()=>{})
   }
   clearTimeout(idle)
   idle=setTimeout(()=>job?idleReset():wipe('Время ожидания истекло. Данные убраны из окна.'),report?.mode==='health'||mode==='health'?300000:1200000)
 }
 function resetContents(){
   restorable=false
+  viewTicket=''
+  recovering=false
   generation++
   closeModal()
   deck=null
@@ -162,14 +184,21 @@ function resetContents(){
   $('#notice').hidden=true
 }
 function wipe(msg){
-  if(job) api('cancel').catch(()=>{})
+  if(job) api('cancel',job==='starting'?{}:{job}).catch(()=>{})
+  if(viewTicket) api('discard',{job:viewTicket}).catch(()=>{})
   resetContents()
   navigate('access')
   if(msg) notice(msg)
 }
-function install(r,decisions={},live=false,verify=validate){
+function install(r,decisions={},live=false,verify=validate,ticket=''){
   verify(r,decisions)
+  if(viewTicket)api('discard',{job:viewTicket}).catch(()=>{})
   resetContents()
+  if(ticket){
+    viewTicket=ticket
+    restorable=true
+    lastPing=Date.now()
+  }
   const firstView=live&&[true,'stamp'].includes(r.showWrapped)&&eligible(r,decisions)?'wrapped':'year'
   if(firstView==='wrapped'&&r.showWrapped==='stamp')story.id='stamp'
   delete r.showWrapped
@@ -192,19 +221,21 @@ function install(r,decisions={},live=false,verify=validate){
   idleReset()
   navigate(r.mode==='health'?'health':firstView)
 }
-function replace(r,decisions={},restored=false,live=false){
+function replace(r,decisions={},restored=false,live=false,ticket=''){
   const verify=live?validateCollected:validate
-  try{verify(r,decisions)}catch{throw new UserError('Формат сводки не поддерживается. Предыдущий обзор сохранён.')}
-  if(!report || (report.demo && !modified)) return install(r,decisions,live,verify)
+  try{verify(r,decisions)}catch{throw new UserError('Не удалось открыть обзор. Данные не прошли проверку.'+(report?' Прежний обзор остался в окне.':''))}
+  if(!report || (report.demo && !modified)) return install(r,decisions,live,verify,ticket)
   const allow=!restored && !r.demo && !report.demo && report.mode===r.mode
   const delta=allow?compare(report,r,edits):null
   const data=allow?`<p>Новых записей — ${delta.added}, изменилось — ${delta.changed}, вне новой выборки — ${delta.removed}.</p>
     <label class="check"><input type="checkbox" id="carry">Это тот же ящик. Перенести пометки для неизменившихся записей (${Object.keys(delta.edits).length})</label>`:''
   ask('Заменить текущую сводку?',`<p>В окне останется только новый разбор. ${modified?'Есть несохранённые правки. ':''}Если нужна копия, вернитесь назад и сохраните её.</p>`+data,'Заменить',()=>{
     const carry=$('#carry')?.checked
-    install(r,carry?delta.edits:decisions,live,verify)
+    pendingView=''
+    install(r,carry?delta.edits:decisions,live,verify,ticket)
     modified=Boolean(carry && Object.keys(edits).length)
   })
+  pendingView=ticket
 }
 function download(data,name,type){
   const url=URL.createObjectURL(new Blob([data],{type}))
@@ -474,7 +505,8 @@ function privacy(){
     ['Запросов поиска',c.queries],['Страниц',c.pages],['Строк выдачи',c.examined],['Запросов текста',c.body_requests],
     ['Писем без отметки о прочтении',c.unread_skipped],['Рекламных тем без чтения',c.promo_skipped],['Ошибок чтения',c.read_errors],['Отсеяно по режиму',c.health_skipped]]
     .filter(([,n])=>n!=null).map(([name,value])=>`<div class="row"><span>${name}</span><b>${formatter.format(value)}</b></div>`).join(''):''
-  const storage=restorable?'Вкладка может восстановить сводку, если перезагрузка займёт меньше 30 секунд. Сводка хранится на этом Mac в зашифрованном виде. Ключ лежит в той же закрытой папке. Очистка окна оставит эту копию на диске. Перед закрытием сохраните пометки отдельно.':
+  const storage=viewTicket?'Обзор хранится в памяти программы на этом компьютере. Если обновить вкладку, на восстановление есть 30 секунд. Перед закрытием сохраните нужные пометки.':
+    restorable?'Вкладка может восстановить сводку, если перезагрузка займёт меньше 30 секунд. Сводка хранится на этом Mac в зашифрованном виде. Ключ лежит в той же закрытой папке. Очистка окна оставит эту копию на диске. Перед закрытием сохраните пометки отдельно.':
     'Сводка и пометки живут в памяти окна. Закрытие или перезагрузка страницы завершит просмотр.'
   return header(storage)+
     actions((report?btn('save','Сохранить копию','','primary'):'')+btn('restore','Открыть копию')+(historyStack.length?btn('undo','Отменить правку'):''))
@@ -657,7 +689,9 @@ function query(){
 }
 async function collect(payload,existing=''){
   const stamp=++generation
-  job='starting'
+  recovering=Boolean(existing)||payload.mode==='general'
+  job=existing||(recovering?randomCode():'starting')
+  if(recovering)payload.ticket=job
   main.innerHTML=`<h1>Собираем обзор почты</h1>
     <div class="stack"><p role="status" id="progress">Подключаемся к Яндекс Почте…</p>
     <progress id="scan-meter" aria-label="Заголовки писем" hidden></progress></div>
@@ -665,19 +699,40 @@ async function collect(payload,existing=''){
     ${actions(btn('stop','Остановить'))}`
   window.scrollTo(0,0)
   try{
-    const started=existing?{job:existing}:await api('start',payload)
+    const started=existing?{job:existing}:recovering?await retryRequest('start',payload,stamp):await api('start',payload)
     payload.token=''
     if(stamp!==generation) return
     job=started.job
+    if(viewTicket){viewTicket='';restorable=false}
+    let disconnected=0
     while(stamp===generation){
-      await new Promise(resolve=>setTimeout(resolve,650))
+      await wait(disconnected?2500:650)
       if(stamp!==generation) return
-      const result=await api('status',{job})
+      let result
+      try{
+        result=await api('status',{job})
+        disconnected=0
+      }catch(err){
+        if(stamp!==generation)return
+        if(err instanceof UserError)throw err
+        if(!recovering)throw err
+        disconnected=disconnected||Date.now()
+        if(Date.now()-disconnected>=1800000)throw new UserError('Не удалось восстановить связь. Откройте программу заново.')
+        $('#progress').textContent='Связь с программой прервалась. Пробуем подключиться снова…'
+        continue
+      }
       if(stamp!==generation) return
       if(result.state==='done'){
+        const ticket=recovering?job:''
         job=''
+        recovering=false
         if(report)navigate('access')
-        replace(result.report,{},false,true)
+        try{replace(result.report,{},false,true,ticket)}
+        catch(error){
+          if(ticket)api('discard',{job:ticket}).catch(()=>{})
+          throw error
+        }
+        if(ticket)retryRequest('ack',{job:ticket,keep:true}).catch(()=>{})
         return
       }
       if(result.state!=='running') throw new UserError(result.message||'Разбор остановлен.')
@@ -698,7 +753,9 @@ async function collect(payload,existing=''){
     }
   }catch(err){
     if(stamp!==generation) return
+    if(job&&recovering)api('cancel',{job}).catch(()=>{})
     job=''
+    recovering=false
     navigate('access')
     failure(err)
   }finally{payload.token=''}
@@ -979,11 +1036,14 @@ async function handle(button){
       try{await checkMail()}finally{button.disabled=false}
       return
     }
-    case 'stop':
+    case 'stop':{
       generation++
       button.disabled=true
-      try{await api('cancel')}finally{job='';navigate('access')}
+      const cancel=recovering?{job}:{}
+      recovering=false
+      try{await api('cancel',cancel)}finally{job='';navigate('access')}
       return notice('Разбор остановлен. Уже отправленный запрос может завершиться.')
+    }
     case 'basis':basis=val;return render(true)
     case 'shift':{
       const plot=$('.db-plot')
@@ -1227,21 +1287,24 @@ document.addEventListener('visibilitychange',()=>{
 })
 for(const event of ['pointerdown','keydown','input','wheel']) document.addEventListener(event,()=>{if(key)idleReset()},{passive:true})
 function pauseForReload(){
-  if(!restorable||!key||report?.mode!=='general'||job||Date.now()-lastActivity>=1200000)return
+  if(!key)return
+  if(job?!recovering:(!restorable||report?.mode!=='general'||Date.now()-lastActivity>=1200000))return
   const code=randomCode()
-  const state={current,story,year,billMonth,currency,basis,selection,journey,show,streams,edits,modified,
+  const state=job?{}:{current,story,year,billMonth,currency,basis,selection,journey,show,streams,edits,modified,
     dark:document.documentElement.dataset.theme==='dark',scroll:scrollY,
     expanded:[...main.querySelectorAll('details[open][data-id]')].map(e=>e.dataset.id)}
-  let body=JSON.stringify({code,state})
-  if(new Blob([body]).size>60000)body=JSON.stringify({code,state:{current,story,discarded:true}})
+  const ticket=job||viewTicket
+  let body=JSON.stringify({code,state,job:ticket})
+  if(new Blob([body]).size>60000)body=JSON.stringify({code,job:ticket,state:{current,story,discarded:true}})
   try{sessionStorage.setItem(handoffSlot,code)}catch{return}
   fetch('/api/pause',{method:'POST',headers:{'X-Lens':key,'Content-Type':'application/json'},
-    body,keepalive:true,credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'}).catch(()=>{})
+    body,keepalive:true,credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'same-origin'}).catch(()=>{})
+  return true
 }
 window.addEventListener('pagehide',()=>{
   if(embedded)return
-  pauseForReload()
-  if(job)fetch('/api/cancel',{method:'POST',headers:{'X-Lens':key,'Content-Type':'application/json'},body:'{}',keepalive:true}).catch(()=>{})
+  const paused=pauseForReload()
+  if(job&&!paused)fetch('/api/cancel',{method:'POST',headers:{'X-Lens':key,'Content-Type':'application/json'},body:'{}',keepalive:true,referrerPolicy:'same-origin'}).catch(()=>{})
   clearTimeout(idle)
   resetContents()
   endScreen()
@@ -1250,7 +1313,19 @@ async function reopen(){
   const next=randomCode()
   key=reloadCode
   try{
-    const data=await api('resume',{next})
+    let data
+    for(let n=0;;n++){
+      try{data=await api('resume',{next});break}
+      catch(err){
+        if(!(err instanceof UserError)){
+          key=next
+          try{return await retryRequest('recover',{})}
+          catch{key=reloadCode}
+        }
+        if(n>=3)throw err
+        await wait(100*2**n)
+      }
+    }
     key=next
     return data
   }catch(e){key='';throw e}
@@ -1300,9 +1375,10 @@ async function startWindow(){
   }
   if(!key&&!reloadCode)return endScreen()
   if(!key)main.innerHTML='<p role="status">Открываю сводку с этого компьютера…</p>'
-  const data=key?await api('open'):await reopen()
+  const data=key?await retryRequest('open',{ticket:randomCode()}):await reopen()
   if(data.report){
-    install(data.report,data.state?.edits||{},true)
+    install(data.report,data.state?.edits||{},true,data.view?validateCollected:validate)
+    viewTicket=data.view||''
     restorable=data.restore===true
     lastPing=Date.now()
     hasLibrary=data.hasLibrary===true

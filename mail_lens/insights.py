@@ -45,6 +45,7 @@ def decorate(data,rows,*,link=False):
     asof=date.fromisoformat(data['asof'])
     seen=set()
     streams=defaultdict(list)
+    stream_titles={}
     safe=Counter()
     trips=Counter()
     aliases={}
@@ -82,7 +83,11 @@ def decorate(data,rows,*,link=False):
         if re.match('^(?:re:|fw:|fwd:|ответ:)',subject,re.I):continue
         if kind or _BULK.match(local) or title in _REGULAR:
             clean='Уведомление REG.RU' if registrar.is_reg(domain) else safe_title(subject)
-            streams[sender,title,domain].append((day,mid,clean,kind,age,row.get('is_read')))
+            # Адрес задаёт и группу, и её id. Берём последнее проверенное имя,
+            # даже если у более свежего выпуска осталось только поле с адресом.
+            if sender not in stream_titles or (hint and day>stream_titles[sender][0]):
+                stream_titles[sender]=(day if hint else '',title)
+            streams[sender].append((day,mid,clean,kind,age,row.get('is_read')))
     for records in [profile.get('senders',[]),profile.get('services',[]),profile.get('latest_services',[])]:
         for record in records:
             record['title']=title_for(record['domain'],record['title'],aliases.get(record['domain'],''))
@@ -96,11 +101,13 @@ def decorate(data,rows,*,link=False):
             event['provider']=title_for(name,name,aliases.get(name,''))
     data['travelHints']=[dict(year=y,kind=k,count=n) for (y,k),n in sorted(trips.items())]
     records=[]
-    for (sender,title,domain),items in streams.items():
+    for sender,items in streams.items():
         if len(items)<2:continue
         items.sort(reverse=True,key=lambda x:x[0])
         if not any(x[3] for x in items) and len({x[0] for x in items})<3:continue
         if items[0][4]>=365:continue
+        title=stream_titles[sender][1]
+        domain=sender.partition('@')[2]
         last30=[x for x in items if x[4]<30]
         per_day=Counter(x[4] for x in last30)
         refs=[]

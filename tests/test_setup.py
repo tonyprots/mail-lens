@@ -27,7 +27,7 @@ class PublicGuide(unittest.TestCase):
         for keyword in ('платная подписка Яндекс 360', 'для бизнеса', 'Собрать обзор',
                         'https://yandex.ru/dev/yandex-360/mcp/ru/#access',
                         'https://yandex.ru/dev/yandex-360/mcp/ru/mail#connect',
-                        'Открыть инструкцию Яндекса', 'Не отправляйте токен',
+                        'Как получить токен', 'Не отправляйте токен',
                         'https://id.yandex.ru/personal/data-access'):
             self.assertIn(keyword, out.getvalue())
         for jargon in ('python3', 'SHA-256', '--setup', 'Authorization', 'config.toml'):

@@ -171,10 +171,16 @@ class TestConnect(Loopback):
         status, headers, data = self.request('/', method='GET')
         self.assertEqual(status, 200)
         self.assertIn(b'type="password"', data)
+        self.assertEqual(data.count(b'<input '), 1)
+        self.assertIn(b'autocomplete="off"', data)
+        self.assertNotIn(b'type="file"', data)
+        self.assertNotIn(b'<select', data)
+        self.assertIn('Как получить токен'.encode(), data)
+        self.assertIn('Собрать обзор'.encode(), data)
         self.assertIn(b'https://yandex.ru/dev/yandex-360/mcp/ru/mail#connect', data)
         self.assertIn('no-store', headers['Cache-Control'])
         self.assertIn("connect-src 'self'", headers['Content-Security-Policy'])
-        for name in ('style.css', 'connect.css', 'connect.mjs'):
+        for name in ('style.css', 'connect.css', 'boot.mjs', 'connect.mjs'):
             self.assertEqual(self.request('/'+name, method='GET')[0], 200)
         self.assertEqual(self.request('/app.mjs', method='GET')[0], 404)
         self.assertEqual(self.request('/api/start', _SPEC)[0], 403)
@@ -361,6 +367,105 @@ class TestAccess(Loopback):
 
 
 class TestJobs(Loopback):
+    def resume(self, job):
+        old=self.app.secret
+        code=server.secrets.token_hex(32)
+        next_key=server.secrets.token_hex(32)
+        self.api('pause',dict(code=code,job=job,state={'current':'year'}))
+        self.assertEqual(self.request('/api/status',{'job':job},changes={'X-Lens':old})[0],403)
+        auth={'X-Lens':code}
+        self.assertEqual(self.request('/api/status',{'job':job},changes=auth)[0],403)
+        status,_,data=self.request('/api/resume',{'next':next_key},changes=auth)
+        self.assertEqual(status,200)
+        self.assertEqual(self.request('/api/resume',{'next':next_key},changes=auth)[0],403)
+        self.assertEqual(self.request('/api/recover',changes=auth)[0],403)
+        self.assertEqual(self.request('/api/recover',changes={'X-Lens':old})[0],403)
+        self.assertEqual(self.api('recover'),json.loads(data))
+        return json.loads(data)
+
+    def test_reload_and_lost_replies_do_not_repeat_mail_requests(self):
+        self.fake.release.clear()
+        ticket=server.secrets.token_hex(32)
+        job=self.begin(ticket=ticket)
+        self.assertEqual(job,ticket)
+        self.assertTrue(self.fake.entered.wait(2))
+        self.assertEqual(self.begin(ticket=ticket),job)
+        with self.app.lock:self.app.job.last-=91
+        self.app.service_actions()
+        self.assertEqual(self.resume(job),{'job':job})
+        self.assertEqual(self.api('status',{'job':job})['state'],'running')
+        self.fake.release.set()
+        result=self.finish(job)
+        self.assertEqual(result['state'],'done')
+        with self.app.lock:self.app.job.last-=91
+        self.assertEqual(self.api('status',{'job':job}),result)
+        self.api('ack',{'job':'different','keep':True})
+        self.assertEqual(self.api('status',{'job':job}),result)
+        for _ in range(2):self.api('ack',{'job':job,'keep':True})
+        self.assertIsNone(self.app.job)
+        self.assertEqual(self.api('open'),{})
+        self.assertIn('error',self.api('status',{'job':job},400))
+        self.assertIn('error',self.api('pause',dict(code='a'*64,job='foreign',state={}),400))
+        resumed=self.resume(job)
+        self.assertEqual(resumed['report'],result['report'])
+        self.assertEqual(resumed['view'],job)
+        self.assertEqual(self.fake.opened,1)
+        with self.app.lock:
+            self.app.resumed=(time.monotonic()-1,*self.app.resumed[1:])
+        self.assertIn('error',self.api('recover',{},400))
+        self.api('discard',{'job':job})
+        self.assertIsNone(self.app.view)
+        self.assertIn('error',self.api('pause',dict(code='b'*64,job=job,state={}),400))
+
+    def test_abandoned_reload_stops_collection_and_invalidates_the_code(self):
+        self.fake.release.clear()
+        job=self.begin(ticket='a'*64)
+        self.assertTrue(self.fake.entered.wait(2))
+        self.api('pause',dict(job=job,code='b'*64,state={}))
+        with self.app.lock:
+            self.app.handoff=(time.monotonic()-1,*self.app.handoff[1:])
+        self.app.service_actions()
+        self.assertIsNone(self.app.job)
+        self.assertIsNone(self.app.handoff)
+        self.fake.release.set()
+        self.assertTrue(self.fake.cancelled.wait(2))
+        self.assertEqual(self.request('/api/resume',{'next':'c'*64},changes={'X-Lens':'b'*64})[0],403)
+
+    def test_cancel_before_start_and_after_delivery_prevents_late_retries(self):
+        first='a'*64
+        self.api('cancel',{'job':first})
+        self.assertIn('error',self.api('start',dict(_SPEC,ticket=first),400))
+        job=self.begin(ticket='b'*64)
+        self.finish(job)
+        self.api('ack',{'job':job,'keep':True})
+        self.api('cancel',{'job':first})
+        self.assertIsNotNone(self.app.view)
+        self.api('cancel',{'job':job})
+        self.assertIsNone(self.app.view)
+        self.assertIn('error',self.api('start',dict(_SPEC,ticket=job),400))
+        self.assertEqual(self.fake.opened,1)
+
+    def test_expired_or_replaced_view_cannot_be_restored(self):
+        for i in range(2):
+            job=self.begin(ticket=server.secrets.token_hex(32))
+            self.finish(job)
+            self.api('ack',{'job':job,'keep':True})
+            if i:
+                self.finish(self.begin())
+            else:
+                with self.app.lock:self.app.view.last-=server._VIEW_TTL+1
+            self.assertIn('error',self.api('pause',dict(code='b'*64,job=job,state={}),400))
+            self.assertIsNone(self.app.view)
+
+    def test_health_never_allows_replay_even_with_a_ticket(self):
+        job=self.begin(mode='health',ticket='a'*64)
+        self.assertNotEqual(job,'a'*64)
+        self.assertIn('error',self.api('pause',dict(code='b'*64,job=job,state={}),400))
+        self.assertEqual(self.finish(job)['state'],'done')
+        self.api('ack',{'job':job,'keep':True})
+        self.assertIsNone(self.app.view)
+        self.assertIn('error',self.api('status',{'job':job},400))
+
     def test_whole_history_is_the_only_scope_that_accepts_explicit_null(self):
         history = dict(mode='general', token=_TOKEN, history=True)
         with patch.object(server, 'scan', return_value={}) as scan:

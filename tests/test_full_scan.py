@@ -108,6 +108,31 @@ class FullScanTests(unittest.TestCase):
         self.assertEqual(result['coverage']['body_requests'],65)
         self.assertCountEqual(result['optOut'].values(),urls)
 
+    def test_one_list_per_address_when_display_name_changes_or_disappears(self):
+        address='news@freshmail.example'
+        url='https://freshmail.example/unsubscribe/example'
+        # Имя в последнем выпуске пропало. Порядок выдачи не задаёт название рассылки.
+        rows=[
+            header(30000,'2026-11-08','Дайджест недели',dict(email=address,name='FRESHMAIL')),
+            header(30001,'2026-11-09','Дайджест недели',dict(email=address,name='FRESHMAIL')),
+            header(30002,'2026-12-12','Дайджест недели',address),
+            header(30003,'2026-12-13','Дайджест недели',dict(email=address,name='FreshMail')),
+            header(30004,'2026-12-14','Дайджест недели',dict(email=address,name='FreshMail')),
+            header(30005,DAY,'Дайджест недели',address,read=False),
+            header(30006,DAY,'Дайджест недели','other@freshmail.example'),
+        ]
+        api=Inbox(rows,{'30001':'Старый выпуск','30002':'Без ссылки','30004':f'[Отписаться]({url})'})
+        result=api.scan(None)
+        self.assertEqual(len(result['lists']),1)
+        stream,=result['lists']
+        self.assertEqual(stream['title'],'FreshMail')
+        self.assertEqual((stream['count'],stream['recent'],stream['previous'],stream['unread']),(6,4,2,1))
+        self.assertEqual((stream['first'],stream['last']),('2026-11-08',DAY))
+        self.assertEqual(stream['daily'],[0]*26+[1]*4)
+        self.assertEqual([result['mailLinks'][ref] for ref in stream['sources']],['30005','30004','30003'])
+        self.assertEqual(api.read,['30004'])
+        self.assertEqual(result['optOut'],{stream['id']:url})
+
     def test_zero_skips_all_texts_and_large_explicit_limit_is_accepted(self):
         rows=[header(31000,OLD),header(31001,DAY),
               header(31002,DAY,'Дайджест за декабрь','news@topic.example'),

@@ -41,6 +41,29 @@ class AgentStartTests(unittest.TestCase):
         with patch('sys.argv', ['mail-lens', *args]):
             cli.main()
 
+    def test_opening_the_file_only_prompts_for_a_token_before_collecting(self):
+        def input_token(texts):
+            self.scan.assert_not_called()
+            self.connect.assert_not_called()
+            self.open.assert_not_called()
+            return client
+        client = self.connect.return_value
+        with patch.object(agent, 'prompt_connection', side_effect=input_token) as prompt:
+            self.launch()
+        prompt.assert_called_once_with(None)
+        self.connect.assert_not_called()
+        self.scan.assert_called_once_with(client, max_bodies=None, link=True, unsubscribe=True)
+        self.save.assert_called_once_with(self.scan.return_value, output=self.path)
+        self.open.assert_called_once_with(self.path.as_uri())
+
+    def test_cancel_from_the_file_never_falls_back_to_saved_access_or_import(self):
+        with patch.object(agent, 'prompt_connection', side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.launch()
+        self.connect.assert_not_called()
+        self.scan.assert_not_called()
+        self.open.assert_not_called()
+        self.save.assert_not_called()
+
     def test_default_scans_once_then_opens_the_saved_file(self):
         self.launch('--agent')
         self.connect.assert_called_once_with()
@@ -119,6 +142,8 @@ class AgentStartTests(unittest.TestCase):
 
     def test_invalid_options_and_paths_stop_before_connecting(self):
         for args in (['--choose-account'], ['--agent','--choose-account'], ['--setup','--choose-account'],
+                     ['--manual','--start'], ['--manual','--agent'], ['--manual','--claude'],
+                     ['--manual','--texts','0'], ['--manual','--no-open'], ['--manual','--choose-account'],
                      ['--start','--setup'], ['--start','--agent'], ['--start','--token',_PRIVATE],
                      ['--agent','--claude'], ['--start','--texts','1.5'], ['--agent','--texts','-1'],
                      ['--audit-templates'], ['--claude','--audit-templates'],

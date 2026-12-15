@@ -86,6 +86,27 @@ class FolderTests(unittest.TestCase):
 
 
 class PagingTests(unittest.TestCase):
+    def test_numeric_continuation_can_switch_to_has_more(self):
+        for field in ('offset','page'):
+            for kind in ('integer','string'):
+                with self.subTest(field=field,kind=kind):
+                    api = Mailbox([
+                        {'items':[message(END)], 'next_'+field:'2'},
+                        {'items':[message(END,2)], 'has_more':True},
+                        {'items':[message(END,3)], 'has_more':False},
+                    ])
+                    api.schemas[_LIST].fields[field] = (0,(field,),{'type':kind})
+                    steps = list(pages(api, INBOX, END))
+                    self.assertEqual(len(steps), 3)
+                    self.assertEqual([args[field] for _,args in api.calls[1:]],
+                                     [2,3] if kind=='integer' else ['2','3'])
+
+    def test_no_arithmetic_on_an_opaque_continuation(self):
+        api = Mailbox([{'items':[message(END)], 'has_more':True}])
+        api.schemas[_LIST].fields['page'] = (0,('page',),STRING)
+        with self.assertRaises(YandexError):
+            list(pages(api, INBOX, END, resume={'page':'opaque'}))
+
     def test_cursor_on_its_own_after_first_page_and_on_resume(self):
         api = Mailbox([
             {'items':[message(END)], 'next_cursor':'next-A'},

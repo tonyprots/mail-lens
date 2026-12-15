@@ -62,6 +62,10 @@ class _TextUnavailable(YandexError):
     """Локальный отказ инструмента чтения для одного выбранного сообщения."""
 
 
+class _ResponseTooLarge(YandexError):
+    """Лимит ответа одинаков для списка писем и одного текста."""
+
+
 def _tool_error(result, *, body=False):
     # Некоторые отказы сервер передаёт внутри результата инструмента, а не в JSON-RPC.
     # Не возвращаем и не журналируем ни тексты, ни поля ошибок.
@@ -71,7 +75,7 @@ def _tool_error(result, *, body=False):
     if re.search(r"\b(?:401|403)\b|auth|token|permission|forbidden|access.denied|"
                  r"subscription|\bдоступ|\bправ[ао]|авторизац|токен|подписк", details):
         raise YandexError("Почта отклонила доступ. Проверьте аккаунт, подписку и токен.")
-    if re.search(r"\b(?:400|422|3260[0123])\b|schema|argument|params|invalid.input|"
+    if re.search(r"\b(?:400|422|3260[0123]|32700)\b|schema|protocol|argument|params|invalid.input|"
                  r"validation|missing.required|unsupported.tool|method.not.found|"
                  r"параметр|аргумент|схем|формат запроса", details):
         raise YandexError(_SCHEMA)
@@ -81,7 +85,9 @@ def _tool_error(result, *, body=False):
                  r"service.unavailable|transport|сеть|сетев|таймаут|соединен|ошибка сервера|"
                  r"(?:сервер|сервис) (?:временно )?недоступен", details):
         raise TemporaryError(_TEMPORARY)
-    if body:
+    if body and re.search(r"\b(?:message(?: body)? (?:is )?(?:not found|unavailable|too large)|"
+                          r"(?:письмо|сообщение) (?:не найдено|недоступно|слишком большое)|"
+                          r"текст (?:письма|сообщения) недоступен)\b", details.replace("_", " ")):
         raise _TextUnavailable("Текст выбранного сообщения недоступен.")
     raise YandexError("Почта отклонила операцию. Проверьте права и версию MCP.")
 
@@ -113,7 +119,9 @@ def _read_response(response, request_id, sock, deadline):
     _validate(mime in ("application/json", "text/event-stream"))
     _validate(response.getheader("Content-Encoding", "identity") == "identity")
     if response.length is not None:
-        _validate(0 <= response.length <= _MAX_RESPONSE, _LIMIT)
+        _validate(response.length >= 0)
+        if response.length > _MAX_RESPONSE:
+            raise _ResponseTooLarge(_LIMIT)
     buf = bytearray()
     size = 0
     data = []
@@ -124,7 +132,8 @@ def _read_response(response, request_id, sock, deadline):
             _set_timeout(sock, deadline)
             chunk = response.read1(min(65536, _MAX_RESPONSE + 1 - size))
         size += len(chunk)
-        _validate(size <= _MAX_RESPONSE, _LIMIT)
+        if size > _MAX_RESPONSE:
+            raise _ResponseTooLarge(_LIMIT)
         buf.extend(chunk)
         if mime == "application/json":
             if not chunk:
@@ -248,6 +257,13 @@ def _field(obj, *names, default=None):
     return default
 
 
+def _integer(value):
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 32:
+        return int(value)
+    _validate(type(value) is int)
+    return value
+
+
 def _type(schema):
     if not isinstance(schema, dict):
         return "unknown"
@@ -336,9 +352,7 @@ class _Schema:
                 if _key(path[-1]) in ("minreceivedat", "maxreceivedat") or spec.get("format") == "date-time":
                     value += "T00:00:00+03:00" if role == "start" else "T23:59:59+03:00"
             if kind in ("integer", "number"):
-                if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 32:
-                    value = int(value)
-                _validate(type(value) is int)
+                value = _integer(value)
                 lo, hi = spec.get("minimum", value), spec.get("maximum", value)
                 _validate(type(lo) in (int, float) and type(hi) in (int, float) and lo <= value <= hi)
             elif kind == "string":
@@ -380,8 +394,10 @@ def _unpack(result, *, body=False):
     for _ in range(3):
         if not isinstance(value, dict):
             break
-        if error := _field(value, "error", "errors"):
-            _tool_error(error)
+        if _field(value, "error", "errors"):
+            # Учитываем и статус рядом с ошибкой. До проверки ID письмо пропускать нельзя.
+            local = body and not any(_key(k) in ("messageid", "mid", "id") for k in value)
+            _tool_error(value, body=local)
         inner = _field(value, "result", "data")
         if inner is None:
             break
@@ -483,17 +499,20 @@ def _single_item(value, mid):
 
 def _body(value, mid, *, item=None):
     bodies = []
+    names = ("html", "htmlbody", "bodyhtml", "body", "text", "content", "message", "plain", "textbody")
     for _ in range(6):
         if not isinstance(value, dict):
             break
         value = _single_item(value, mid)
+        fields = {_key(k): v for k, v in value.items() if isinstance(k, str)}
+        parts = [fields[name] for name in names if name in fields and fields[name] is not None]
+        if not parts:
+            # Явный null у текста одного проверенного письма отличается от неизвестной схемы.
+            _validate("message" not in fields and any(name in fields for name in names))
+            raise _TextUnavailable("Текст выбранного сообщения недоступен.")
         if item is not None:
-            for name in ('html', 'html_body', 'body_html', 'body', 'text', 'content', 'plain', 'text_body'):
-                part = _field(value, name)
-                if isinstance(part, str):
-                    bodies.append(part)
-        value = _field(value, "html", "html_body", "body_html", "body", "text", "content",
-                       "message", "plain", "text_body")
+            bodies.extend(fields[name] for name in names if name != "message" and isinstance(fields.get(name), str))
+        value = parts[0]
     _validate(isinstance(value, str))
     try:
         visible = text_only(value.encode("utf-8", "replace").decode())[:32000]
@@ -524,6 +543,8 @@ def _page(data, schema, state, count, processed, requested):
         if token not in (None, ""):
             _validate(key in schema.fields and (type(token) is int or
                       (isinstance(token, str) and len(token) <= 4096)))
+            if key != "cursor" and _type(schema.spec(key)) in ("integer", "number"):
+                token = _integer(token)
             return {key: token}, False
     if more is None and any(_key(k) in ("nextcursor", "nextpagetoken", "continuationtoken")
                              for k in meta):
@@ -531,10 +552,10 @@ def _page(data, schema, state, count, processed, requested):
     if more is False or not count:
         return None, more is True
     if more is True or (requested and count == requested):
-        if "offset" in schema.fields:
-            return {"offset": state.get("offset", 0) + count}, False
-        if "page" in state:
-            return {"page": state["page"] + 1}, False
+        if "offset" in schema.fields or "page" in state:
+            key = "offset" if "offset" in schema.fields else "page"
+            value = _integer(state.get(key, 0)) + (count if key == "offset" else 1)
+            return {key: str(value) if _type(schema.spec(key)) == "string" else value}, False
         return None, True
     return None, not requested or count >= requested
 
@@ -571,8 +592,13 @@ class YandexMail:
                    "Accept": "application/json, text/event-stream", "Accept-Encoding": "identity"}
         if self._version:
             headers["MCP-Protocol-Version"] = self._version
+        reading = method == "tools/call" and params["name"] == _READ
         try:
             response = self._transport(payload, headers)
+        except _ResponseTooLarge:
+            if reading:
+                raise _TextUnavailable(_LIMIT) from None
+            raise
         except ssl.SSLCertVerificationError:
             raise CertificateError() from None
         except ssl.SSLError:
@@ -588,7 +614,11 @@ class YandexMail:
         _validate(isinstance(response, dict) and response.get("jsonrpc") == "2.0" and
                   type(response.get("id")) is int and response["id"] == payload["id"])
         if "error" in response:
-            _tool_error(response["error"])
+            error = response["error"]
+            code = error.get("code") if isinstance(error, dict) else None
+            local = (reading and "result" not in response and type(code) is int
+                     and (code == 404 or -32099 <= code <= -32000))
+            _tool_error(error, body=local)
         _validate(isinstance(response.get("result"), dict))
         return response["result"]
 
@@ -770,6 +800,7 @@ class YandexMail:
                     stats["body_requests"] += 1
                     try:
                         raw = request(_READ, args)
+                        item["text"] = _body(raw, mid, item=item if not allow_health else None)
                     except _TextUnavailable:
                         stats["read_errors"] += 1
                         stats["partial"] = True
@@ -777,7 +808,6 @@ class YandexMail:
                         if consecutive_errors >= 3:
                             stats["reading_stopped"] = stats["body_limited"] = True
                     else:
-                        item["text"] = _body(raw, mid, item=item if not allow_health else None)
                         consecutive_errors = 0
                     if not allow_health and is_health(item):
                         stats["health_skipped"] += 1

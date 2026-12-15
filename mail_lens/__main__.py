@@ -12,7 +12,7 @@ def _text_count(value):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog='mail-lens', description='Личная аналитика Яндекс Почты на этом компьютере',
+    parser = argparse.ArgumentParser(prog='mail-lens', description='Без параметров откроется окно для ввода токена Яндекс Почты.',
                                      allow_abbrev=False, add_help=False, exit_on_error=False)
     parser.add_argument('-h','--help',action='help',help='Показать справку')
     parser.add_argument('--version',action='version',version=__version__,help='Показать версию')
@@ -20,6 +20,7 @@ def main():
     source.add_argument('--setup',action='store_true',
                         help='Показать инструкцию по подключению MCP Яндекс Почты без сети. Для личного ящика нужна платная подписка Яндекс 360.')
     source.add_argument('--start',action='store_true',help='Собрать обзор. Если Почта ещё не подключена, открыть окно для входа.')
+    source.add_argument('--manual',action='store_true',help='Открыть расширенный режим для импорта файлов, выбора периода или отдельного разбора здоровья.')
     source.add_argument('--agent',action='store_true',help='Собрать HTML-обзор через yandex_mail в Codex или Claude Code без окна входа')
     parser.add_argument('--choose-account',action='store_true',help='Выбрать ящик в браузере без проверки готовых подключений (только с --start)')
     source.add_argument('--claude',action='store_true',help='Открыть обзор через подключение yandex_mail в Claude Code')
@@ -59,7 +60,11 @@ def main():
             except ValueError:
                 parser.error('Такого шаблона нет. Запустите --contribute для списка вариантов.')
             return
-        return start(claude_texts=(args.texts or 0) if args.claude else None)
+        if args.manual or args.claude:
+            return start(claude_texts=(args.texts or 0) if args.claude else None)
+    # Без параметров разрешён только разовый вход. Сохранённое подключение
+    # проверяем лишь при явном --start или --agent.
+    direct = not standalone
     from . import agent
     from .intake import InputError
     try:
@@ -67,7 +72,8 @@ def main():
     except InputError as error:
         parser.error(str(error))
     agent.run(args.texts, output, open_browser=not args.no_open,
-              audit_templates=args.audit_templates, allow_prompt=args.start, choose_account=args.choose_account)
+              audit_templates=args.audit_templates, allow_prompt=direct or args.start,
+              choose_account=direct or args.choose_account)
 
 
 if __name__ == '__main__':

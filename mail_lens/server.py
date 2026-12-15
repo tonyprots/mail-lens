@@ -25,6 +25,7 @@ from .sample import demo
 from .yandex import YandexMail, YandexError, mail_session
 
 _ASSETS = {
+    'boot.mjs':'text/javascript; charset=utf-8',
     'everyday.mjs':'text/javascript; charset=utf-8','everyday.css':'text/css; charset=utf-8',
     **{f'{name}.{ext}':mime for name in ['journeys','billing','shows','hub','wrapped'] for ext,mime in [
         ('mjs','text/javascript; charset=utf-8'), ('css','text/css; charset=utf-8')]},
@@ -37,6 +38,7 @@ _ASSETS = {
 }
 _LIMIT = 24 * 1024 * 1024
 _IDLE = 30 * 60
+_VIEW_TTL = 20 * 60
 _RESUME_TTL = 30
 _CODE = re.compile(r'[a-f0-9]{64}')
 
@@ -71,15 +73,17 @@ def _prepare(req, api):
 
 
 class Job:
-    """Результат выдаётся один раз. После остановки он недоступен даже до завершения запроса."""
-    def __init__(self):
-        self.id = secrets.token_hex(16)
+    """Общий обзор с кодом вкладки доступен до подтверждения доставки или истечения сеанса."""
+    def __init__(self, ticket=None):
+        self.recover = isinstance(ticket,str) and bool(_CODE.fullmatch(ticket))
+        self.id = ticket if self.recover else secrets.token_hex(16)
+        self.timeout = _IDLE if self.recover else 90
         self.stop = threading.Event()
         self.status = {'state':'running', 'coverage':{}}
         self.last = time.monotonic()
 
     def update(self, coverage):
-        if self.stop.is_set() or time.monotonic()-self.last > 90:
+        if self.stop.is_set() or time.monotonic()-self.last > self.timeout:
             raise Stopped()
         self.status = {'state':'running','coverage':coverage}
 
@@ -121,7 +125,7 @@ class Job:
         except (InputError,YandexError) as err:
             self.status = {'state':'error','message':str(err)}
         except Exception:
-            self.status = {'state':'error','message':'Не удалось разобрать ответ. Прежняя сводка сохранена в окне.'}
+            self.status = {'state':'error','message':'Не удалось обработать полученные письма. Обзор не готов.'}
         finally:
             req.clear()
             if self.stop.is_set():
@@ -137,11 +141,14 @@ class App(ThreadingHTTPServer):
         self.origin = 'http://127.0.0.1:' + str(self.server_port)
         self.secret = secrets.token_urlsafe(32)
         self.job = None
+        self.view = None
+        self.used_tickets = set()
         self.lock = threading.Lock()
         self.api = api
         self.initial = initial
         self.restore = restore if initial and initial.get('mode')=='general' else None
         self.handoff = None
+        self.resumed = None
         self.launch = None
         self.library = library
         self.claude_texts = claude_texts
@@ -158,15 +165,28 @@ class App(ThreadingHTTPServer):
                 cleanup()
                 self.launch = None
         with self.lock:
-            if self.handoff and time.monotonic()>=self.handoff[0]:
-                self.handoff = None
-            if self.job and time.monotonic()-self.job.last>90:
-                self._forget()
+            self._expire()
             if time.monotonic()-self.last>_IDLE:
+                self._forget()
                 self.last = time.monotonic()
                 threading.Thread(target=self.shutdown,daemon=True).start()
 
+    def _expire(self):
+        now = time.monotonic()
+        if self.resumed and now>=self.resumed[0]:
+            self.resumed=None
+        if self.handoff and now>=self.handoff[0]:
+            self._forget()
+        if self.job and now-self.job.last>self.job.timeout:
+            self._forget()
+        if self.view and now-self.view.last>_VIEW_TTL:
+            self.view = None
+            self.resumed = None
+
     def _forget(self):
+        self.handoff = None
+        self.resumed = None
+        self.view = None
         if self.job:
             self.job.stop.set()
             self.job = None
@@ -178,43 +198,84 @@ class App(ThreadingHTTPServer):
                             and hmac.compare_digest(credential,self.handoff[1]))
             return hmac.compare_digest(credential,self.secret.encode())
 
+    def _restore_live(self, ticket, state):
+        live = self.job or self.view
+        if not live or live.id!=ticket:
+            raise InputError('Срок хранения обзора истёк.')
+        live.last=self.last
+        if self.job:return {'job':ticket}
+        return dict(report=live.status['report'],restore=True,view=ticket,state=state)
+
     def action(self, path, body, credential=None):
         if path=='/api/pause':
             code=body.get('code')
             state=body.get('state')
             with self.lock:
-                if (not self.restore or self.initial is not None or self.job or self.handoff
+                self._expire()
+                live = self.job or self.view
+                if (self.initial is not None or self.handoff
+                    or (live and (not live.recover or body.get('job')!=live.id))
+                    or (not live and (not self.restore or body.get('job')))
                     or not isinstance(code,str) or not _CODE.fullmatch(code)
-                    or not isinstance(state,dict) or not hmac.compare_digest(credential,self.secret.encode())):
+                    or not isinstance(state,dict) or not hmac.compare_digest(credential,self.secret.encode())
+                    or code.encode()==credential):
                     raise InputError('Не удалось подготовить обновление вкладки.')
-                self.handoff=(time.monotonic()+_RESUME_TTL,code.encode(),state)
+                self.last=time.monotonic()
+                if live:live.last=self.last
+                self.resumed=None
+                self.handoff=(self.last+_RESUME_TTL,code.encode(),state,live.id if live else None)
                 self.secret=secrets.token_urlsafe(32)
             return {}
         if path=='/api/resume':
             fresh=body.get('next')
             with self.lock:
                 # Повторно проверяем под блокировкой при одновременных запросах.
-                if (not self.handoff or time.monotonic()>=self.handoff[0] or not self.restore
+                self._expire()
+                if (not self.handoff
                     or not hmac.compare_digest(credential,self.handoff[1])
                     or not isinstance(fresh,str) or not _CODE.fullmatch(fresh) or fresh.encode()==credential):
                     raise InputError('Код обновления недействителен.')
-                state=self.handoff[2]
+                deadline,_,state,ticket=self.handoff
                 self.handoff=None
                 self.secret=fresh
                 self.last=time.monotonic()
+                if ticket:
+                    # Ответ мог потеряться уже после смены ключа. Повтор разрешён
+                    # лишь с новым ключом и до исходного срока восстановления.
+                    self.resumed=(deadline,ticket,state)
+                    return self._restore_live(ticket,state)
             result=self.restore()
             if result.get('mode')!='general':
                 raise InputError('Откройте сводку заново.')
             return dict(report=result,restore=True,state=state,hasLibrary=bool(self.library))
-        self.last = time.monotonic()
-        if path=='/api/ping':
-            return {}
+        with self.lock:
+            if credential is not None and not hmac.compare_digest(credential,self.secret.encode()):
+                raise InputError('Вкладка уже обновилась.')
+            self._expire()
+            self.last = time.monotonic()
+            if path=='/api/recover':
+                if not self.resumed or credential is None:
+                    raise InputError('Срок восстановления вкладки истёк.')
+                return self._restore_live(*self.resumed[1:])
+            if path=='/api/ping':
+                if self.view and self.view.id==body.get('job'):self.view.last=self.last
+                return {}
+            if path=='/api/discard':
+                if self.resumed and self.resumed[1]==body.get('job'):self.resumed=None
+                if self.view and self.view.id==body.get('job'):self.view=None
+                if self.job and self.job.id==body.get('job') and self.job.status['state']=='done':
+                    self.job=None
+                return {}
         if path=='/api/library':
             if not self.library or body.get('open') is not True:
                 raise InputError('Для этого ящика выберите медицинские письма отдельно.')
             return self.library()
         if path=='/api/open':
             with self.lock:
+                if credential is not None and not hmac.compare_digest(credential,self.secret.encode()):
+                    raise InputError('Вкладка уже обновилась.')
+                if self.job and self.job.recover and self.job.id==body.get('ticket'):
+                    return {'job':self.job.id}
                 if self.initial is not None:
                     result,self.initial=self.initial,None
                     return {'report':result,**({'hasLibrary':True} if self.library else {}),
@@ -222,7 +283,8 @@ class App(ThreadingHTTPServer):
                 if self.claude_texts is not None and not self.job:
                     count,self.claude_texts=self.claude_texts,None
                     req={'mode':'general','history':True,'bodies':count}
-                    self.job=Job()
+                    self.job=Job(body.get('ticket'))
+                    if self.job.recover:self.used_tickets.add(self.job.id)
                     threading.Thread(target=self.job.run,args=(req,self.api),
                                      kwargs={'from_claude':True},daemon=True).start()
                     return {'job':self.job.id}
@@ -241,10 +303,21 @@ class App(ThreadingHTTPServer):
                 names = list(client.inspect())
                 return {'names': names, 'folders': client.folders() if body.get('folders') is True else []}
         with self.lock:
+            if credential is not None and not hmac.compare_digest(credential,self.secret.encode()):
+                raise InputError('Вкладка уже обновилась.')
             if path=='/api/start':
                 if self.job:
+                    if self.job.recover and self.job.id==body.get('ticket'):
+                        return {'job':self.job.id}
                     raise InputError('Предыдущий разбор ещё не завершён.')
-                self.job = Job()
+                pending = Job(body.get('ticket') if body.get('mode')=='general' else None)
+                if pending.recover:
+                    if pending.id in self.used_tickets:
+                        raise InputError('Этот разбор уже завершён или отменён.')
+                    self.used_tickets.add(pending.id)
+                self.view=None
+                self.resumed=None
+                self.job=pending
                 threading.Thread(target=self.job.run,args=(body,self.api),daemon=True).start()
                 return {'job':self.job.id}
             if path=='/api/close':
@@ -252,16 +325,30 @@ class App(ThreadingHTTPServer):
                 threading.Thread(target=self.shutdown,daemon=True).start()
                 return {'closed':True}
             if path=='/api/cancel':
+                ticket=body.get('job')
+                if isinstance(ticket,str) and _CODE.fullmatch(ticket):
+                    self.used_tickets.add(ticket)
+                if self.view and self.view.id==ticket:
+                    self.view=None
+                    self.resumed=None
+                if ticket and (not self.job or self.job.id!=ticket):
+                    return {'state':'stopped'}
                 self._forget()
                 return {'state':'stopped'}
+            if path=='/api/ack':
+                if (self.job and self.job.recover and self.job.id==body.get('job')
+                        and self.job.status['state']=='done'):
+                    if body.get('keep') is True and self.job.status['report'].get('mode')=='general':
+                        self.view=self.job
+                        self.view.last=time.monotonic()
+                    self.job=None
+                return {}
             if path=='/api/status':
-                if self.job and time.monotonic()-self.job.last>90:
-                    self._forget()
                 if not self.job or self.job.id != body.get('job'):
                     raise InputError('Результат больше недоступен. Запустите разбор снова.')
                 self.job.last=time.monotonic()
                 value = self.job.status
-                if value['state']!='running':
+                if value['state']!='running' and not (self.job.recover and value['state']=='done'):
                     self.job = None
                 return value
         raise InputError('Неизвестное действие.')
@@ -371,44 +458,70 @@ _PROMPT_HTML = """<!doctype html>
 <title>Подключите Яндекс Почту · Разбор почты</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect y='6' width='48' height='36' rx='8' fill='%23ffcc4d'/%3E%3Cpath d='M1 10Q3 6 8 6h32q5 0 7 4 2 4-2 7L27 32q-3 2-6 0L3 17q-4-3-2-7Z' fill='%23ff6210'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/connect.css">
-<script type="module" src="/connect.mjs"></script>
+<script type="module" src="/boot.mjs"></script>
 </head><body><main>
-<h1>Подключите Яндекс Почту</h1>
+<h1><svg aria-hidden="true" width="40" height="40" viewBox="0 0 48 48">
+  <rect y="6" width="48" height="36" rx="8" fill="#ffcc4d"/>
+  <path d="M1 10Q3 6 8 6h32q5 0 7 4 2 4-2 7L27 32q-3 2-6 0L3 17q-4-3-2-7Z" fill="#ff6210"/>
+</svg>Подключите Яндекс Почту</h1>
 <div id="steps" class="stack" hidden>
-  <p>Для личной почты нужна платная подписка Яндекс 360. Для рабочей — Яндекс 360 для бизнеса. Администратор может отключить доступ.</p>
-  <div class="stack">
-    <h2>1. Получите токен</h2>
-    <p>В инструкции Яндекса нажмите «Получить OAuth-токен». Проверьте адрес почты и права доступа. Скопируйте токен и вернитесь сюда.</p>
-    <a target="_blank" rel="noopener noreferrer" href="https://yandex.ru/dev/yandex-360/mcp/ru/mail#connect">Открыть инструкцию Яндекса</a>
-  </div>
-  <div class="stack">
-    <h2>2. Вставьте токен сюда</h2>
-    <p>Токен может давать право изменять письма. Не отправляйте его в чат и не сохраняйте в браузере.</p>
-    <label>Токен Яндекс Почты
-      <input type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Без слова OAuth">
-    </label>
-    <p class="note" id="scope"></p>
-    <div class="actions">
-      <button class="primary" id="submit">Собрать обзор</button>
-      <button id="cancel">Отмена</button>
+  <div class="field">
+    <div class="row">
+      <label for="token">Токен Яндекс Почты</label>
+      <a target="_blank" rel="noopener noreferrer" href="https://yandex.ru/dev/yandex-360/mcp/ru/mail#connect">Как получить токен</a>
     </div>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"
+           required placeholder="Вставьте токен" aria-describedby="hint error">
+    <p id="error" role="alert"></p>
+    <p id="hint" class="note">Не отправляйте токен в чат. Программа его не сохранит.</p>
   </div>
+  <div class="actions">
+    <button class="primary" id="submit">Собрать обзор</button>
+    <button class="plain" id="cancel">Отмена</button>
+  </div>
+  <details class="note">
+    <summary>Какие данные получит программа</summary>
+    <p id="scope"></p>
+    <p>Для личной почты нужна платная подписка Яндекс 360. Для рабочей — Яндекс 360 для бизнеса и доступ от администратора.</p>
+    <p>Перед выдачей токена проверьте ящик и права доступа. Токен может разрешать изменение писем. Программа использует его только для чтения.</p>
+  </details>
 </div>
-<p role="status">Проверяем, что окно открыла программа на вашем компьютере…</p>
+<p role="status">Открываем окно подключения. Если оно не загрузится, обновите страницу.</p>
 </main></body></html>"""
 
 _PROMPT_CSS = """
 @media(prefers-color-scheme:dark) {
   :root {color-scheme:dark;--ink:#f4f6fb;--dim:#b3bcca;--bg:#151619;--surface:#222429;
-    --hover:#3a3f49;--accent:#96baff;--accent-hover:#b4d2ff;--focus:#98bdff}
+    --hover:#3a3f49;--accent:#96baff;--accent-hover:#b4d2ff;--focus:#98bdff;--warning:#ffa594}
 }
-body {padding:var(--outer);display:grid;min-height:100svh;place-items:center}
-main {width:min(100%,36rem)}
-main>.stack {gap:24px}
-.stack>.stack {gap:12px}
-.stack a {display:flex;align-items:center;min-height:44px;width:fit-content;font-weight:500}
-input {width:100%}
-[role=status]:empty {display:none}
+body {padding:var(--outer);display:grid;grid-template-columns:minmax(0,1fr);min-height:100svh;place-items:center}
+main {width:min(100%,31rem);gap:16px;padding:clamp(20px,5vw,32px);border-radius:24px}
+h1 {display:flex;align-items:center;gap:12px;font-size:clamp(22px,5vw,26px)}
+.field {display:grid;gap:8px}
+.row {gap:8px 12px;font-size:var(--small)}
+label {color:var(--ink);font-weight:600}
+a {display:inline-flex;align-items:center;min-height:44px;font-weight:500}
+input {width:100%;min-height:48px;--edge:#747d8d}
+input:focus-visible {outline:2px solid var(--ink);outline-offset:-2px}
+input::placeholder {color:var(--dim);opacity:1}
+input[aria-invalid=true] {--edge:var(--warning)}
+input[aria-invalid=true]:focus-visible {outline-color:var(--warning)}
+#error {color:var(--warning);font-size:var(--small)}
+[role=status]:empty,#error:empty {display:none}
+.actions {flex-wrap:nowrap;gap:12px}
+button {font-size:var(--body);min-height:48px}
+#submit {flex:1;background:#ffdc60;color:#191a1d}
+#submit:disabled {opacity:.72}
+summary {font-weight:400}
+details p+p {margin-top:12px}
+@media(hover:hover) {
+  #submit:not(:disabled):hover {background:#ffd331}
+  a:hover {color:var(--accent-hover)}
+}
+@media(max-width:380px) {
+  .actions {gap:8px}
+  button {padding-inline:8px;font-size:var(--small)}
+}
 """
 
 _PROMPT_JS = """
@@ -417,7 +530,8 @@ history.replaceState(null,'','/')
 const input=document.querySelector('input'),steps=document.querySelector('#steps')
 const submit=document.querySelector('#submit'),cancel=document.querySelector('#cancel')
 const status=document.querySelector('[role=status]')
-const expired='Окно подключения закрыто. Чтобы открыть новое, попросите агента снова запустить разбор.'
+const error=document.querySelector('#error')
+const expired='Окно подключения закрыто. Чтобы подключить Почту, запустите разбор снова.'
 let active=false, timer
 function send(body){
   // WebKit заменяет Origin на null при no-referrer. Для локального POST
@@ -433,7 +547,8 @@ function finish(message){
   status.textContent=message
 }
 function stop(){
-  if(active)send({cancel:true}).catch(()=>{})
+  if(!active)return
+  send({cancel:true}).catch(()=>{})
   finish('Разбор отменён. Вкладку можно закрыть.')
 }
 async function connect(){
@@ -441,12 +556,14 @@ async function connect(){
   const token=input.value.trim()
   input.value=''
   if(!/^[a-zA-Z0-9._~+/=-]{20,4096}$/.test(token)){
-    status.textContent='Вставьте токен целиком, без пробелов и слова OAuth.'
+    error.textContent=token?'Вставьте токен целиком, без пробелов и слова OAuth.':'Вставьте токен Яндекс Почты.'
+    input.setAttribute('aria-invalid','true')
     input.focus()
     return
   }
   active=false
-  submit.disabled=cancel.disabled=true
+  input.disabled=submit.disabled=cancel.disabled=true
+  submit.textContent='Подключаем…'
   try{
     const response=await send({token})
     if(response.ok)return finish('Собираем обзор на вашем компьютере. Эту вкладку можно закрыть.')
@@ -459,17 +576,20 @@ async function open(){
   if(!response.ok)return finish(expired)
   const {seconds,texts}=await response.json()
   let scope='Программа запросит только заголовки. В них могут быть фрагменты писем.'
-  if(texts===null)scope='Программа разберёт все подходящие письма от сервисов и по одному выпуску каждой рассылки. Откроет только уже прочитанные письма. Чтобы продолжить после сбоя, она может временно сохранить их тексты в зашифрованном виде на этом компьютере.'
+  if(texts===null)scope='Программа проверит заголовки за все годы. Откроет только прочитанные письма от сервисов и по одному прочитанному выпуску каждой рассылки. Чтобы продолжить после сбоя, она может временно сохранить тексты на этом компьютере в зашифрованном виде.'
   else if(texts>0)scope='Программа запросит заголовки. Из писем от сервисов и выпусков рассылок, которые вы уже прочитали, откроет не больше '+texts+'.'
-  document.querySelector('#scope').textContent=scope+' Токен нужен только на время разбора. Программа его не сохранит.'
+  document.querySelector('#scope').textContent=scope
   timer=setTimeout(()=>finish(expired),seconds*1000)
   submit.onclick=connect
+  input.oninput=()=>{error.textContent='';input.removeAttribute('aria-invalid')}
   input.onkeydown=e=>{if(e.key==='Enter')connect()}
   cancel.onclick=stop
+  window.addEventListener('keydown',e=>{if(e.key==='Escape')stop()})
   window.addEventListener('pagehide',stop,{once:true})
   active=true
   status.textContent=''
   steps.hidden=false
+  if(matchMedia('(pointer:fine)').matches)input.focus()
 }
 open().catch(()=>finish(expired))
 """
@@ -481,7 +601,7 @@ class _PromptHandler(Handler):
     def do_GET(self):
         if not self._host():
             return self._send(403)
-        if self.path == '/style.css':
+        if self.path in ('/style.css','/boot.mjs'):
             return super().do_GET()
         pages = {'/': (_PROMPT_HTML, 'text/html'), '/connect.css': (_PROMPT_CSS, 'text/css'),
                  '/connect.mjs': (_PROMPT_JS, 'text/javascript')}

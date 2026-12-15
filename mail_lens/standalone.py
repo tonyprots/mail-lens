@@ -175,7 +175,7 @@ def render_html(report: dict) -> str:
         raise ValueError('Не удалось установить политику безопасности страницы.')
     template = re.sub(r'<link rel="stylesheet" href="/(\w+\.css)">',
                       lambda m: '<style>' + _asset(m[1]) + '</style>', template)
-    entry = '<script type="module" src="/app.mjs"></script>'
+    entry = '<script type="module" src="/boot.mjs"></script>'
     if entry not in template or 'rel="stylesheet"' in template:
         raise ValueError('Проверьте ресурсы страницы.')
     return template.replace(entry, f'<script type="application/json" id="snapshot">{data}</script>\n'

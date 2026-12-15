@@ -319,7 +319,8 @@ class TestYandex(unittest.TestCase):
     def test_read_requires_single_body_and_matching_explicit_message_id(self):
         tools = [tool(SEARCH, subject_query=TEXT, **RANGE), tool(READ, message_id=TEXT)]
         row = {**SAMPLE, "is_read": True}
-        for items in ([{"body": "<p>Кино</p>"}], [{"message_id": "10", "body": "<p>Кино</p>"}]):
+        for items in ([{"body": "<p>Кино</p>"}], [{"message_id": "10", "body": "<p>Кино</p>"}],
+                      [{"message_id":"10", "html":None, "text_body":"Кино"}]):
             fake = Fake(tools, [structured({"items": [row]}),
                                 structured({"items": items, "request_id": "unrelated"})])
             self.assertEqual(run(fake, max_bodies=1)["messages"][0]["text"], "Кино")
@@ -344,6 +345,41 @@ class TestYandex(unittest.TestCase):
         self.assertEqual(coverage["read_errors"], 4)
         self.assertTrue(coverage["reading_stopped"] and coverage["partial"])
         self.assertEqual({p["body_requests"] for p in reports}, set(range(6)))
+
+    def test_skip_only_explicitly_missing_message_and_keep_reading(self):
+        rows = [dict(SAMPLE, messageId=n, isRead=True) for n in (10, 11)]
+        for reply in (structured({"error": "message not found"}),
+                      structured({"error": {"code": "MESSAGE_NOT_FOUND"}}),
+                      structured({"message_id": "10", "body": None}),
+                      {"rpc_error": {"code": -32000, "message": "Письмо не найдено"}}):
+            with self.subTest(reply=reply):
+                fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, id=INT)],
+                            [structured(rows), reply, content("Билет")])
+
+                def transport(payload, headers):
+                    response = fake(payload, headers)
+                    if response and response["result"] is reply and "rpc_error" in reply:
+                        return {"jsonrpc":"2.0", "id":payload["id"], "error":reply["rpc_error"]}
+                    return response
+
+                result = run(transport, max_bodies=2)
+                self.assertEqual([m["text"] for m in result["messages"]], ["", "Билет"])
+                self.assertEqual(result["coverage"]["read_errors"], 1)
+                self.assertTrue(result["coverage"]["partial"])
+                self.assertFalse(result["coverage"]["reading_stopped"])
+
+    def test_missing_body_does_not_override_id_access_or_protocol_errors(self):
+        for reply in ({"message_id":"99", "body":None}, {"unexpected":None},
+                      {"message":None}, {"html":None, "message":{"id":"99", "text":"Билет"}},
+                      {"message_id":"99", "error":"message not found"},
+                      {"status":403, "error":"message not found"},
+                      {"body":[]}, {"error":"unexpected response"},
+                      {"error":"403 message not found"}, {"error":"429 message not found"},
+                      {"error":"invalid arguments: message not found"}):
+            fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, id=INT)],
+                        [structured([dict(SAMPLE, isRead=True)]), structured(reply)])
+            with self.subTest(reply=reply), self.assertRaises(YandexError):
+                run(fake, max_bodies=1)
 
     def test_progress_can_cancel_before_first_read(self):
         fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, message_id=TEXT)],
@@ -440,6 +476,27 @@ class Response(io.BytesIO):
 
 
 class TestHTTP(unittest.TestCase):
+    @patch("mail_lens.yandex.http.client.HTTPSConnection")
+    def test_oversized_read_skips_one_message_with_or_without_length(self, connection):
+        for advertised in (True, False):
+            with self.subTest(advertised=advertised):
+                def answer(n, data):
+                    return Response(json.dumps(rpc({"id":n}, data)).encode())
+
+                large = Response(b" " * (_MAX_RESPONSE + 1))
+                if not advertised:
+                    large.length = None
+                rows = [dict(SAMPLE, messageId=n, isRead=True) for n in (10,11)]
+                connection.return_value.getresponse.side_effect = [
+                    answer(1, {"protocolVersion":"2025-11-25"}), Response(b"", status=202),
+                    answer(2, {"tools":[tool(SEARCH, text=TEXT, **RANGE), tool(READ, id=INT)]}),
+                    answer(3, structured(rows)), large, answer(5, content("Билет"))]
+                result = run(None, max_bodies=2)
+                self.assertEqual([m["text"] for m in result["messages"]], ["", "Билет"])
+                self.assertEqual(result["coverage"]["read_errors"], 1)
+                self.assertTrue(result["coverage"]["partial"])
+                self.assertFalse(result["coverage"]["reading_stopped"])
+
     def test_deadline_limits_the_last_socket_read(self):
         response = Response(b'{}')
         sock = Mock()
