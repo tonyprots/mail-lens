@@ -252,7 +252,7 @@ _RULES = [(title,cat,re.compile(rule)) for title,cat,rule in _RULES]
 
 
 def before_promo(text):
-    return re.split(r'\b(?:рекомендуем|реклама|получите скидку|отписаться|промокод)\b',text,1,flags=re.I)[0]
+    return re.split(r'\b(?:рекомендуем|реклама|получите скидку|отписаться|промокод)\b',text,maxsplit=1,flags=re.I)[0]
 
 
 def receipt_content(text):

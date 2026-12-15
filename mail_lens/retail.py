@@ -237,7 +237,7 @@ def _entity_hints(fields):
     """Полное совпадение юрлица до суммы или конца поля. ИП и ФИО не используются."""
     for field in fields:
         for token in _LEGAL.split(field)[1:]:
-            value=re.split(r'\b(?:на сумму|(?:на|от) (?=\d)|(?:за |по )?заказ[ау]?(?= *[№#\d])|инн|итого|адрес|огрн)\b|[\d,;]',token,1)[0]
+            value=re.split(r'\b(?:на сумму|(?:на|от) (?=\d)|(?:за |по )?заказ[ау]?(?= *[№#\d])|инн|итого|адрес|огрн)\b|[\d,;]',token,maxsplit=1)[0]
             name=' '.join(re.findall(r'[а-яa-z]+',value)).removesuffix(' и')
             if name in _LEGAL_ENTITIES:yield _LEGAL_ENTITIES[name]
 
