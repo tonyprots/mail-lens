@@ -42,9 +42,15 @@ class PublicGuide(unittest.TestCase):
     def test_quick_start_delegates_the_whole_run(self):
         readme=(Path(__file__).resolve().parents[1]/'README.md').read_text(encoding='utf-8')
         start=readme.split('## Быстрый старт',1)[1].split('## ',1)[0]
-        self.assertIn('skills/mail-lens/SKILL.md',start)
-        self.assertIn('собери',start)
-        self.assertIn('Не читай письма',start)
+        intro,block=start.split('```text',1)
+        prompt=block.split('```',1)[0]
+        for name in ('ChatGPT','Codex','Claude Code'):
+            self.assertIn(name,intro)
+        # Запрос иногда копируют в обычный чат без пояснений из README.
+        for step in ('Codex','Claude Code','на моём компьютере','skills/mail-lens/SKILL.md',
+                     'собери','проверь','Дождись','присылать файлы или токен'):
+            self.assertIn(step,prompt)
+        self.assertNotRegex(prompt.lower(),r'не\s+читай\b')
         for jargon in ('python3', 'SHA-256', '--setup', '--version', 'config.toml'):
             self.assertNotIn(jargon,start)
 
@@ -67,7 +73,8 @@ class PublicGuide(unittest.TestCase):
             with zipfile.ZipFile(p) as z:
                 skill=z.read('skills/mail-lens/SKILL.md').decode()
                 guide=z.read('mail_lens/setup.md').decode()
-                for word in ('--start','--choose-account','SHA-256','Почту не подключай',
+                for word in ('ChatGPT','Codex','Claude Code','#быстрый-старт',
+                             '--start','--choose-account','SHA-256','Почту не подключай',
                              'Все команды выполняй сам','Не проси открывать терминал',
                              'Дождись завершения того же процесса','--setup',
                              'платная подписка Яндекс 360','yandex_mail','mail#connect',
