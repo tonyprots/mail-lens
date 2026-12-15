@@ -1,6 +1,6 @@
 // Сведения из почты вставляем только как текст. Цены хранятся в сотых долях валюты.
 import {titleOf,timeOf} from './shows.mjs'
-import {logo} from './brands.mjs'
+import {brandMark} from './brands.mjs'
 import {inRubles} from './exchange.mjs'
 import {ozonReceiptRows} from './everyday.mjs'
 import {categoryOf, counted, effective, groupsBy, sum, currencySymbols} from './model.mjs'
@@ -178,7 +178,7 @@ function categoryFilter(value){
   const combined=Array.isArray(value)
   const names=new Set((combined?value:[value]).filter(s=>typeof s==='string'&&s.trim()).map(categoryName))
   if(!names.size)return null
-  return {names,combined,title:combined?'Остальные расходы':[...names][0]}
+  return {names,combined,title:combined?'Выбранные категории':[...names][0]}
 }
 
 const plurals=new Intl.PluralRules('ru')
@@ -187,6 +187,9 @@ const countChecks=n=>count(n,'чек','чека','чеков')
 
 function unclassified(report,items,unit){
   if(!items.length)return ''
+  const headers=items.filter(item=>item.sources?.length&&item.sources.every(s=>report.sources?.[s]?.body===false)).length
+  const detail=headers===items.length?'Видны только темы писем. ':
+    headers?`Для ${headers} из ${items.length} чеков видны только темы писем. `:''
   const entries=items.sort((a,b)=>b.date.localeCompare(a.date)).map(item=>{
     const title=item.title&&item.title!=='Сервис'?item.title:'Кассовый чек'
     return `<div class="bl-incomplete">
@@ -195,7 +198,7 @@ function unclassified(report,items,unit){
       ${purchaseInfo(item,report)}${actions(item,report,false,true)}</div>`
   }).join('')
   return details('incomplete','Чеки без категории',money(sum(items),unit),
-    note('Эти суммы входят в общий итог. Откройте письмо и укажите категорию, чтобы покупка попала на диаграмму.')+
+    note(detail+'Эти суммы входят в общие расходы. Укажите категорию, чтобы увидеть покупку на диаграмме.')+
     entries,countChecks(items.length))
 }
 
@@ -385,7 +388,7 @@ function spending(report,edits,selection){
     (purchases.length>1?row('Медианный чек',money(typical,unit)):'')
   const returnsOnly=!purchases.length&&all.every(o=>o.amount<=0)
   const head=returnsOnly?stack(note('Вернулось за выбранный период')+hero(money(-sum(refunds),unit))+excluded):
-    stack(`<div aria-live="polite" class="bl-stack">${note(name+' · '+(refunds.length?'С учётом возвратов':'Потрачено по чекам'))}
+    stack(`<div aria-live="polite" class="bl-stack">${note(name)}
     ${hero(money(sum(rows),unit))}</div>`+breakdown+
     note(rows.some(o=>o.originalCurrency)?'Оплаты и возвраты из писем пересчитаны по курсу ЦБ на дату каждой операции. Курс банка мог отличаться.':'Учтены только оплаты и возвраты из писем. Другие траты в сумму не входят.')+
     excluded+
@@ -420,7 +423,7 @@ function timeline(plan,asof){
   }).join('')}</div>`
 }
 
-const planTitle=(brand,label)=>`<span class="bl-brand">${logo(brand)}${escapeText(label)}</span>`
+const planTitle=(brand,label)=>`<span class="bl-brand">${brandMark(brand)}${escapeText(label)}</span>`
 const planLabel=p=>[p.title,p.plan_name,p.cycle==='year'?'Годовая подписка':
   p.cycle==='halfyear'&&!/полгод|полугод|6 мес/i.test(p.plan_name||'')?'На полгода':''].filter(Boolean).join(' · ')
 const renewalList=plan=>(plan.renewals||[]).slice().sort((a,b)=>a.date.localeCompare(b.date))
@@ -588,7 +591,7 @@ function planResults(report,edits){
     const price=charge.amount==null&&plan.renewal_amount&&!pastPlan(plan,report.asof)?
       'По тарифу · '+money(plan.renewal_amount,plan.renewal_currency):
       charge.amount==null&&plan.activations?.length&&!last?'Нет подтверждения оплаты':money(charge.amount,charge.currency)
-    const icon=logo(plan.title)||escapeText(Array.from(plan.title.trim())[0]||'')
+    const icon=brandMark(plan.title)
     const when=reminder&&plan.next_date.slice(0,4)===report.asof.slice(0,4)?dayMonth(plan.next_date):date(plan.next_date)
     const subtitle=reminder?`<time datetime="${escapeText(plan.next_date)}" aria-label="${escapeText(caption)}">${plan.next_estimated?'Прогноз на ':''}${when}</time>`:escapeText(caption)
     const periods=Array.isArray(plan.confirmations)?plan.confirmations.slice(-3):[]

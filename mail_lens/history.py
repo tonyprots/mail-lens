@@ -87,7 +87,7 @@ def totals(folders):
                 unread=total(incoming, 'unread'), folders=len(folders))
 
 
-def pages(api, folder, end, *, start='1997-01-01', resume=None, limit=100):
+def pages(api, folder, end, on_header=None, *, start='1997-01-01', resume=None, limit=100):
     schema=api._schema(_LIST)
     size=min(limit,schema.spec('limit').get('maximum',100))
     state=resume or {}
@@ -117,6 +117,8 @@ def pages(api, folder, end, *, start='1997-01-01', resume=None, limit=100):
                 row['is_read']=_was_read(item)
             row['sent']=folder['kind']=='sent'
             row['attachment']=_has_attachment(item)
+            if on_header and not row['sent']:
+                on_header(row,_field(item,'message','metadata',default=item))
             rows.append(row)
         yield rows, state, bool(unknown or len(raw)!=len(rows))
         if not state or unknown:

@@ -21,13 +21,51 @@ test('График показывает только подтверждённы�
   d.operations[5].status='pending'
   d.operations.push(d.operations[0])
   const html=ordersPage(d)
-  assert.match(html,/Чеки без номера заказа по месяцам/)
+  assert.match(html,/Оплаты по месяцам/)
+  assert.doesNotMatch(html,/без номера заказа/i)
   assert.match(html,/2\sоплаты/)
   assert.match(html,/янв 1, фев 1, мар 0, апр 0, май 0, июн 0/)
   assert.doesNotMatch(html,/Заказы по месяцам/)
   assert.doesNotMatch(ordersPage(d,{},{0:{mark:'hide'}}),/ev-receipt-trend/)
   assert.doesNotMatch(ordersPage({...d,operations:[]}),/ev-receipt-trend/)
   assert.doesNotMatch(ordersPage(data(['advance','settled','refund'])),/ev-receipt-trend/)
+})
+
+test('Итог по магазинам разделяет оплату, аванс и возврат, доли считаются по чистым тратам',()=>{
+  const d=data(['receipt','receipt','advance','refund'])
+  d.shopRecords[1].title='Самокат'
+  const html=ordersPage(d)
+  assert.match(html,/279\s₽/)
+  assert.match(html,/186\s₽/)
+  assert.match(html,/Вернулось/)
+  assert.match(html,/В том числе аванс/)
+  assert.equal((html.match(/50\s%/g)||[]).length,2)
+  const shop=ordersPage(d,{shop:'Самокат'})
+  assert.doesNotMatch(shop,/Вернулось|Предоплата|50\s%/)
+  const refund=ordersPage(data(['refund']))
+  assert.match(refund,/Вернулось/)
+  assert.match(refund,/Вернулось по чекам<\/h2><strong>93\s₽/)
+  assert.doesNotMatch(refund,/NaN|Infinity|%<\/small>/)
+})
+
+test('Небольшая покупка не округляется до нуля, остальные магазины не получают все сто процентов',()=>{
+  const d=data(['receipt','receipt'])
+  d.shopRecords[1].title='Самокат'
+  d.shopRecords[1].amount=d.operations[1].amount=25
+  const html=ordersPage(d)
+  assert.match(html,/&lt;1\s%/)
+  assert.match(html,/&gt;99\s%/)
+  assert.doesNotMatch(html,/>100\s%/)
+})
+
+test('Несколько платежей одного заказа требуют независимых подтверждений',()=>{
+  const d=data(['receipt','receipt'])
+  d.shopRecords=[{...d.shopRecords[0],kind:'order',status:'paid',sources:['0','1'],amount:null,currency:''}]
+  assert.doesNotMatch(ordersPage(d),/186\s₽/)
+  d.operations[1].amount=7100
+  assert.match(ordersPage(d),/164\s₽/)
+  d.operations[1].sources=['0']
+  assert.doesNotMatch(ordersPage(d),/164\s₽/)
 })
 test('Уведомления о получении без номера отделены от продаж и неизвестной роли',()=>{
   const d=data(['sale','collected','dispatch'])

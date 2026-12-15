@@ -1,5 +1,5 @@
 // Считаем поездки и заказы отдельно от фискальных чеков.
-import {logo} from './brands.mjs'
+import {brandMark as storeLogo} from './brands.mjs'
 import {cityArt} from './art.mjs'
 import {groupsBy,counted,categoryOf} from './model.mjs'
 import {inRubles} from './exchange.mjs'
@@ -14,7 +14,7 @@ const distance=km=>km<1?n(Math.round(km*1000))+' м':n(km)+' км'
 const monthNames='Январь Февраль Март Апрель Май Июнь Июль Август Сентябрь Октябрь Ноябрь Декабрь'.split(' ')
 const short='янв фев мар апр май июн июл авг сен окт ноя дек'.split(' ')
 const nights=['Ночью','Утром','Днём','Вечером']
-const money=v=>(v/100).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽'
+const money=v=>(v/100).toLocaleString('ru-RU',{minimumFractionDigits:v%100?2:0,maximumFractionDigits:2})+' ₽'
 const sum=(list,field)=>list.reduce((v,r)=>v+r[field],0)
 export const duration=mins=>[mins>=60?Math.floor(mins/60)+' ч':'',mins%60?mins%60+' мин':''].filter(Boolean).join(' ')
 const group=(list,key)=>groupsBy(list,key).map(([title,g])=>({title,count:g.length})).sort((a,b)=>b.count-a.count)
@@ -116,7 +116,7 @@ export function shopRows(shops,chart=false,report){
   return shops.filter(s=>s.count>0).map(s=>{
     const month=chart&&oneMonth(s)
     const label=month?`<small>${month}</small>`:''
-    return `<div class="ev-shop-wrap"><div class="ev-shop">${logo(s.title)}<strong>${esc(s.title)}</strong><span>${orders(s.count)}${label}</span></div>
+    return `<div class="ev-shop-wrap"><div class="ev-shop">${storeLogo(s.title)}<strong>${esc(s.title)}</strong><span>${orders(s.count)}${label}</span></div>
       ${chart?shopMonths(s):''}${s.title==='Ozon'?orderLetters(report,s.year):''}</div>`
   }).join('')
 }
@@ -291,7 +291,7 @@ const statusNames={ordered:'Заказ оформлен',ready:'Готов к в
   seller_new:'Поступил заказ',seller_sent:'Вы отправили заказ',seller_ready:'Заказ в пункте выдачи у покупателя',
   seller_payout:'Можно получить оплату',seller_return:'Товар вернулся к вам',buyer_return:'Вы вернули заказ',
   seller_cancelled:'Покупатель отменил заказ'}
-const storeLogo=title=>logo(title)||`<span class="ev-monogram" aria-hidden="true">${esc(title.slice(0,1))}</span>`
+
 function shopEntry(o,r){
   const refs=o.sources.filter(src=>r.sources?.[src])
   const more=refs.length>1
@@ -319,17 +319,56 @@ function packageArt(){
     <path d="M282 6q0 17 17 18-17 1-17 17-2-16-18-17 16-2 18-18" fill="#ff5b24"/></svg>`
 }
 function receiptTrend(payments){
-  const series={title:'Чеки без номера заказа',count:payments.length,months:buckets(payments,12,o=>Number(o.date.slice(5,7))-1)}
+  const series={title:'Оплаты по чекам',count:payments.length,months:buckets(payments,12,o=>Number(o.date.slice(5,7))-1)}
   if(!hasTrend(series))return ''
-  return `<section class="ev-box ev-receipt-trend"><div class="row"><h2>Чеки без номера заказа по месяцам</h2>
+  return `<section class="ev-box ev-receipt-trend"><div class="row"><h2>Оплаты по месяцам</h2>
     <strong>${num(payments.length,'оплата','оплаты','оплат')}</strong></div>
     ${shopMonths(series,'подтверждённые оплаты')}
-    <small>Здесь только оплаты по чекам. Предоплату, её зачёт и возвраты не учитываем.</small></section>`
+    <small>Без авансов, возвратов и оплат, учтённых в заказах.</small></section>`
+}
+// У одного заказа может быть несколько платежей. Одинаковые суммы в двух
+// письмах могут быть повтором подтверждения или зачётом аванса.
+function splitPayments(operations,store){
+  const pending=new Map(),valid=new Set()
+  for(const op of operations){
+    if(op.amount<=0)continue
+    for(const src of op.sources){
+      const entry=store.get(src)
+      if(entry?.kind!=='order'||entry.amount!==null)continue
+      if(!pending.has(entry))pending.set(entry,new Map())
+      pending.get(entry).set(op.id,op)
+    }
+  }
+  for(const [entry,byId] of pending){
+    const ops=[...byId.values()]
+    if(ops.length<2||new Set(ops.map(o=>o.currency)).size!==1||new Set(ops.map(o=>o.amount)).size!==ops.length)continue
+    const refs=ops.flatMap(o=>o.sources.filter(s=>store.get(s)===entry))
+    if(new Set(refs).size===refs.length)valid.add(entry)
+  }
+  return valid
+}
+// Только названия групп и типов из словаря. Произвольный текст из старых файлов
+// не должен оказаться в истории, которую можно сохранить как картинку.
+const publicGoods=new Set([
+  'Молочные продукты','Овощи и фрукты','Выпечка','Мясо и рыба','Напитки','Бакалея','Сладости','Вино',
+  'Товары для дома','Готовая еда','Замороженные продукты','Бытовая техника','Электроника','Конструкторы',
+  'Украшения','Книги','Настольные игры','Одежда и обувь','Парфюмерия','Макияж','Уход за волосами',
+  'Уход за кожей','Наушники','Смартфон','Ноутбук','Планшет','Монитор','Телевизор','Электронная книга',
+  'Холодильник','Стиральная машина','Микроволновая печь','Кофемашина','Пылесос'
+])
+function purchaseDetail(op,store,split){
+  const refs=op.sources.filter(s=>store.get(s)?.title===op.title)
+  const records=[...new Set(refs.map(s=>store.get(s)))]
+  const descriptions=new Set(records.map(e=>e.summary).filter(Boolean))
+  const summary=descriptions.size===1&&!records.some(e=>split.has(e))?[...descriptions][0]:''
+  const goods=summary.split(', ')
+  const source=refs.find(s=>store.get(s).kind==='receipt')||refs[0]
+  return {date:op.date,source,goods:goods.every(s=>publicGoods.has(s))?goods:[]}
 }
 // В суммы попадает только подтверждённая операция. Цена корзины хранится отдельно.
 export function shopSpending(r,year=r.asof.slice(0,4),edits={},active=''){
   const store=new Map(),paid=new Map(),returned=new Set()
-  let checkout=null,largest=null
+  let checkout=null,largest=null,detail=null
   for(const entry of r.shopRecords||[]){
     if(entry.date>r.asof||!['order','receipt','return'].includes(entry.kind))continue
     if(entry.kind==='order'&&!entry.amount&&entry.checkoutRUB>(checkout?.amount||0)&&
@@ -345,13 +384,14 @@ export function shopSpending(r,year=r.asof.slice(0,4),edits={},active=''){
   const plans=new Set((r.subscriptions||[]).flatMap(s=>s.sources||[]))
   const confirmed=counted({operations:r.operations||[]},edits).filter(op=>op.amount&&op.currency&&op.date<=r.asof&&
     op.category!=='Подписки'&&categoryOf(op,edits)!=='Подписки'&&!op.sources.some(src=>plans.has(src)))
+  const split=splitPayments(confirmed,store)
   for(const op of confirmed){
     if(op.refund_of)returned.add(op.refund_of)
     if(paid.has(op.id))continue
     const records=op.sources.map(s=>store.get(s)).filter(Boolean)
     const title=records[0]?.title
     if(!title||records.some(e=>e.title!==title||e.status==='settled'||
-      e.amount!==undefined&&(e.amount!==op.amount||e.currency!==op.currency)))continue
+      e.amount!==undefined&&!(op.amount>0&&split.has(e))&&(e.amount!==op.amount||e.currency!==op.currency)))continue
     paid.set(op.id,{...op,title,advance:records.some(e=>e.status==='advance'),
       receipt:records.every(e=>e.kind==='receipt'&&e.status==='receipt')})
   }
@@ -366,25 +406,49 @@ export function shopSpending(r,year=r.asof.slice(0,4),edits={},active=''){
   const receipts=selected.filter(o=>o.receipt&&o.amount>0).map(o=>({date:o.date}))
   const {items,converted,missing}=inRubles(selected)
   for(const op of items){
-    if(op.amount>(largest?.amount||0)&&!op.advance&&!returned.has(op.id))largest={title:op.title,amount:op.amount}
+    // Предоплата — реальное списание. Зачёт уже исключён при сопоставлении с чеком.
+    if(op.amount>(largest?.amount||0)&&!returned.has(op.id)){
+      largest={title:op.title,amount:op.amount,...(op.advance?{advance:true}:{})}
+      detail=purchaseDetail(op,store,split)
+    }
   }
   const groups=groupsBy(items,o=>o.title).map(([title,ops])=>({title,amount:sum(ops,'amount'),count:ops.length,
     advance:sum(ops.filter(o=>o.advance),'amount'),refund:Math.abs(sum(ops.filter(o=>o.amount<0),'amount'))}))
     .sort((a,b)=>b.amount-a.amount)
-  return {groups,largest,checkout,total:sum(items,'amount'),receipts,converted,missing:missing.length}
+  return {groups,largest,detail,checkout,total:sum(items,'amount'),receipts,converted,missing:missing.length}
 }
 
+function merchantRows(groups,total){
+  const shares=total>0&&groups.every(g=>g.amount>=0)
+  return `<div class="ev-ranking">${groups.map(g=>{
+    const pct=shares?100*g.amount/total:0
+    const share=shares?(pct>0&&pct<1?'&lt;1':pct>99&&pct<100?'&gt;99':n(Math.round(pct)))+' %':''
+    const meter=shares?`<svg aria-hidden="true" viewBox="0 0 100 6" preserveAspectRatio="none">
+      <rect width="100" height="6" fill="var(--control)"/><rect width="${pct}" height="6" fill="currentColor"/></svg>`:''
+    return `<button class="ev-merchant" data-act="shop-filter" data-val="${esc(g.title)}">
+      ${storeLogo(g.title)}<span class="ev-seller"><b>${esc(g.title)}</b><small>${num(g.count,'операция','операции','операций')}</small></span>
+      <span class="ev-share">${meter}${share?`<small>${share}</small>`:''}</span><b>${money(g.amount)}</b></button>`
+  }).join('')}</div>`
+}
 function storePayments(r,year,edits,active){
-  const {groups,total,receipts,converted,missing}=shopSpending(r,year,edits,active)
+  const {groups,total,receipts,converted,missing,largest}=shopSpending(r,year,edits,active)
   const trend=receiptTrend(receipts)
   if(!groups.length)return trend
   const advance=sum(groups,'advance')
-  const note=[advance?'В том числе предоплата '+money(advance)+'.':'',
-    converted?'Валюту пересчитали по курсу ЦБ на дату платежа.':'',missing?'Платежи без курса в сумму не входят.':''].filter(Boolean).join(' ')
-  const heading=groups.every(g=>g.amount===-g.refund)?'Возвраты по чекам':groups.some(g=>g.refund)?'С учётом возвратов':'Оплачено по чекам'
-  const rows=groups.length>1&&!active?groups.map(o=>`<button class="ev-merchant" data-act="shop-filter" data-val="${esc(o.title)}">
-      ${storeLogo(o.title)}<span>${esc(o.title)}<small>${o.count===1&&o.advance?'Предоплата':num(o.count,'операция','операции','операций')}</small></span><b>${money(o.amount)}</b></button>`).join(''):''
-  return `<section class="ev-box ev-payments"><div class="row"><h2>${heading}</h2><strong>${money(total)}</strong></div>${rows}
+  const refund=sum(groups,'refund'),gross=total+refund
+  const note=[converted?'Валюту пересчитали по курсу ЦБ на дату платежа.':'',missing?'Платежи без курса в сумму не входят.':''].filter(Boolean).join(' ')
+  const heading=!gross?'Вернулось по чекам':total<0?'Возвраты превысили траты на':'Расходы по чекам'
+  const fact=(label,amount)=>`<div><dt>${label}</dt><dd>${money(amount)}</dd></div>`
+  const facts=[
+    refund&&gross&&fact('Оплачено',gross),
+    advance&&fact('В том числе аванс',advance),
+    refund&&gross&&fact('Вернулось',refund),
+    largest&&largest.amount<gross&&fact(largest.advance?'Крупнейшая предоплата':'Крупнейшая оплата',largest.amount)
+  ].filter(Boolean).join('')
+  const rows=groups.length>1&&!active?merchantRows(groups,total):''
+  return `<section class="ev-box ev-payments"><div class="ev-balance">
+    <div class="ev-net"><h2>${heading}</h2><strong>${money(Math.abs(total))}</strong></div>
+    ${facts?`<dl>${facts}</dl>`:''}${rows}</div>
     ${note?`<small>${note}</small>`:''}</section>`+trend
 }
 
@@ -441,7 +505,7 @@ function marketplace(rows,r,year,focus){
   const chart=avitoYears(r,year)
   const open=chart&&!focus?'<button data-act="avito-compare">Сравнить по годам</button>':''
   return `<section class="ev-box ev-avito">
-    <div class="row"><h2>${logo('Авито')}Авито · ${year}</h2>${open}</div>
+    <div class="row"><h2>${storeLogo('Авито')}Авито · ${year}</h2>${open}</div>
     ${focus?chart:''}
     ${groups?'<div class="ev-grid">'+groups+'</div>':''}
     ${groups?'<small>Для каждого этапа считаем дни, когда приходили подтверждения. В один день могло быть несколько сделок.</small>':''}
@@ -473,16 +537,16 @@ export function ordersPage(r,state={},edits={}){
   const limit=Math.max(12,Number(state.limit)||12)
   const tabs=periodTabs(years,year,'shop','Год')
   const filter=stores.length<2?'':`<div class="actions ev-filter" role="group" aria-label="Магазины">${['',...stores].map(shop=>
-    `<button data-act="shop-filter" data-val="${esc(shop)}" aria-pressed="${shop===active}">${shop?logo(shop):''}${esc(shop||'Все магазины')}</button>`).join('')}</div>`
+    `<button data-act="shop-filter" data-val="${esc(shop)}" aria-pressed="${shop===active}">${shop?storeLogo(shop):''}${esc(shop||'Все магазины')}</button>`).join('')}</div>`
   const collected=stageDays(avito.filter(o=>o.status==='collected'))
-  const facts=[total&&orders(total),checks&&num(checks,'чек','чека','чеков')+(total?' без номера заказа':''),
+  const facts=[total&&orders(total),checks&&num(checks,'чек','чека','чеков'),
     returns&&num(returns,'возврат','возврата','возвратов'),sales&&!total&&(sales===1?'1 день с продажей':num(sales,'день','дня','дней')+' с продажами'),
     collected&&!total&&num(collected,'день','дня','дней')+' с получением заказа',
     !total&&!sales&&!collected&&unknown.length&&num(unknown.length,'уведомление','уведомления','уведомлений'),
     !total&&notices&&num(notices,'письмо','письма','писем')+' с документами'].filter(Boolean)
   const heading=active||(stores.length===1?stores[0]:total?'Покупки':'Магазины')
   const [headline,...others]=facts
-  const subtitle=[!total&&checks?'Без номера заказа':'',!others.length&&shops.length===1&&oneMonth(shops[0]),...others].filter(Boolean).join(' · ')
+  const subtitle=[!others.length&&shops.length===1&&oneMonth(shops[0]),...others].filter(Boolean).join(' · ')
   const stats=headline&&!(focused&&avito.length&&!total&&!checks&&!returns)?`<section class="ev-purchases"><div><h2>${esc(heading)} · ${year}</h2><strong>${headline}</strong>${subtitle?`<p>${subtitle}</p>`:''}</div>${packageArt()}</section>`:''
   const hasTimeline=shops.some(o=>o.title==='Ozon'&&r.ozonOrders?.some(g=>g.date.startsWith(year+'-')&&g.date<=r.asof))
   const breakdown=shops.length>1||shops.some(hasTrend)||hasTimeline

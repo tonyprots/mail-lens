@@ -15,6 +15,12 @@ _PROTECT=re.compile('парол|секрет|одноразов|авториза
 _TRAVEL=re.compile('посадочн|маршрутн.{0,6}квитанц|электронн.{1,5}билет|ваучер|подтвержден.{0,8}брон|забронировал|ваш рейс|travel itinerary|check.in for your flight|booking confirmation',re.I)
 _RECEIPT=re.compile(r'(?:^|\.)(?:ofd\.ru|ofd\.yandex\.ru|ofd-ya\.ru|ofd-1\.ru|1-ofd\.ru|ofdata\.ru|ofddata\.ru|ofdplatforma\.ru|ofd-market\.ru|platformaofd\.ru|taxcom\.ru|atol\.(?:ru|online)|ofd\w*\.ru|online-kassa\.ru|cloudpayments\.ru|yookassa\.ru|stripe\.com|robokassa\.\w+)$',re.I)
 
+def protected_subject(subject):
+    if newsletters.travel_offer(subject):
+        subject=re.sub(r'\b(?:авиа)?билет\w*', '', subject, flags=re.I)
+    return bool(_PROTECT.search(subject))
+
+
 def title_for(domain,default='',hint=''):
     known=_classify(domain,'')
     if known and known[2]!='Другие сервисы':return known[0]
@@ -77,10 +83,10 @@ def decorate(data,rows,*,link=False):
         title=title_for(brand[1],brand[0],hint)
         if brand[2]=='Поездки' and _TRAVEL.search(subject) and not newsletters.is_promo(subject):
             trips[day[:4],'Билеты и брони']+=1
-        if mid in protected or kind=='Служебное' or _PROTECT.search(subject) or _RECEIPT.search(domain):
+        if mid in protected or kind=='Служебное' or protected_subject(subject) or _RECEIPT.search(domain):
             safe[sender]+=1
             continue
-        if re.match('^(?:re:|fw:|fwd:|ответ:)',subject,re.I):continue
+        if re.match(r'^(?:re|fw|fwd|ответ|пересл)\s*:',subject,re.I):continue
         if kind or _BULK.match(local) or title in _REGULAR:
             clean='Уведомление REG.RU' if registrar.is_reg(domain) else safe_title(subject)
             # Адрес задаёт и группу, и её id. Берём последнее проверенное имя,
@@ -111,7 +117,12 @@ def decorate(data,rows,*,link=False):
         last30=[x for x in items if x[4]<30]
         per_day=Counter(x[4] for x in last30)
         refs=[]
-        for stamp,mid,subject,_,age,_ in items[:3]:
+        examples=items[:3]
+        # У новых выпусков может ещё не быть ни одного прочитанного экземпляра.
+        if link and not any(i[5] is True and i[1] in links for i in examples):
+            older=next((i for i in items[3:] if i[5] is True and i[1] in links),None)
+            if older:examples.append(older)
+        for stamp,mid,subject,_,age,_ in examples:
             refs.append(mid)
             data['sources'].setdefault(mid,dict(subject=subject,domain=domain,date=stamp,body=False))
         records.append(dict(id=key('list',sender),title=title,kind=Counter(i[3] or 'Рассылка' for i in items).most_common(1)[0][0],

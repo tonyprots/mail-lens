@@ -264,14 +264,23 @@ def read(message: dict) -> list[Observation]:
     provider=default_kind in MODES|{'hotel'} or vendor in _DOMAINS['']
     order = next(order_references(text), "")
     action = _action(subject, body)
+    route = None
     if vendor == 'rzd.ru':
-        from .rail import reference
+        from .rail import reference,refund_notice,subject_route
         order = reference(text) or order
+        route = subject_route(subject)
+        if action=='planned' and refund_notice(subject):
+            action='cancelled'
     replaces_route = False
     if provider:
         order = order or international.reference(text[:5000])
         if action == 'planned':
             action = international.adjustment(subject, body) or action
+    if route and not international.reject(subject):
+        # Возврат часто содержит исходные дату, станции и расписание билета.
+        if action=='cancelled' or not body:
+            a,b,day,end,clock=route
+            return [Observation(message['id'],ref,vendor,order,'train',action,f'{a} → {b}',day,end,b,a,clock)]
     if action == "changed":
         sections = re.split(r"(?im)^(?:новые данные|новый маршрут|new (?:itinerary|details))\s*[:—-]?\s*", body)
         if len(sections) == 2 and re.search(r"(?im)^(?:старые данные|прежний маршрут|old (?:itinerary|details))\b", sections[0]):
@@ -320,6 +329,8 @@ def read(message: dict) -> list[Observation]:
     if not kind and _field(text, _END) and re.search("check-out|регистрация отъезда|выезд", text, re.I):
         kind = "hotel"
     evidence = _PROOF.search(text[:2000]) or order or (default_kind and _RECEIPT.search(subject))
+    if route:
+        evidence=True
     if travel and international.proof(text[:1600]):evidence=True
     if default_kind=='train' and re.search(r'\b(?:your (?:sncb |nmbs )?(?:purchase|travel documents|rail journey)|'
             r'purchase confirmation|покупка (?:электронных )?проездных документов|информация о заказе|'
@@ -362,6 +373,7 @@ def read(message: dict) -> list[Observation]:
                 if not any(re.search(r'\b[A-Z]{3,4}\b|→|—',line) for line in confirmed) and action=='planned':
                     action='review'
         legs=routes(text, kind, ref, vendor, (day, end, clock))
+        if route and kind=='train' and not legs:legs=[route]
         for origin, city, start, finish, time in distinct_legs(legs):
             title = f"{origin} → {city}" if origin and city else ""
             items.append(Observation(*base, kind, action, title, start, finish, city, origin, time,

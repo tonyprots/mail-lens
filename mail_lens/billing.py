@@ -13,7 +13,7 @@ from .finance.ledger import operations
 from .finance.renewals import history, receipt_description
 from .finance.subscriptions import _BILL, _CANCEL, _CYCLES, _FOOTER, _NEWS, _PLAN, _guess_cycle, _when, renewal_terms
 from .finance import plan_changes, taxi
-from .finance.receipts import line_items, settled_by_advance, wallet_payment
+from .finance.receipts import avito_payment, booking_category, line_items, settled_by_advance, wallet_payment
 from .intake import key, normalize
 from .profile import _classify, _ROLE
 
@@ -85,10 +85,60 @@ _EVENT={'hotel':'Проживание','flight':'Дорога','train':'Доро
 _KUPITRIP = re.compile(r'\b(?:kupi[\s._-]*trip|купи[\s._-]*трип)\b',re.I)
 
 
-def _merchant(host,words):
+def receipt_hint(domain,subject,text=''):
+    """Проверяем только известные названия и типы покупок. Сумма не доказывает связь."""
+    host=domain.strip().casefold()
+    subject=subject[:480]
+    text=text[:48000]
+    if (_IGNORE.search(subject) or newsletters.is_promo(subject)
+            or health.is_health(dict(sender='billing@'+host,subject=subject,text=text))):
+        return '',''
+    head=retail._words(subject)
+    if reservation:=booking_category(host,head):
+        return _RECEIPT_LABELS[reservation],reservation
+    intermediary=bool(memberships._PROCESSOR.search(host) or retail._CASHBOX.search(host))
+    seller=''
+    site=''
+    if intermediary:
+        if retail._NEG.search(head) or re.search(r'\b(?:подарок|бонус\w*) за чек\b',head):return '',''
+        if retail._SITE_RECEIPT.fullmatch(head):
+            site=retail.receipt_site(head,text)
+            if not site:return '',''
+            if _classify(site,'')[0]=='Авито':return avito_payment(subject,text)
+        if retail.has_receipt(host,subject,text):
+            names,entities,seller=retail.seller_details(head,text)
+            if len(names|{name for name,_ in entities})>1 or len(entities)>1:return '',''
+            if entities:
+                entity=entities.pop()
+                return avito_payment(subject,text) if entity[0]=='Авито' else entity
+            if names and (shop:=retail.receipt_shop(host,subject,text)):
+                return shop,retail.expense_category(shop)
+    if not (_CANDIDATE.search(subject) or _ENGLISH_PAYMENT.search(subject)
+            or retail.has_receipt(host,subject,text)):return '',''
+    if (item:=line_items(subject+'\n'+text))[1]:
+        return item
+    from .culture import provider
+    venue,kind=provider(site or host)
+    if venue:
+        return venue+' · Билеты',kind if kind in ('Кино','Экскурсии','Театр') else 'Культура'
+    if site or not intermediary:
+        name,_,group=_classify(site or host,'') or ('','','')
+        if name in _CATEGORIES and not (site and _CATEGORIES[name]=='Подписки'):return name,_CATEGORIES[name]
+        if group in ('Еда','Покупки') and name in retail.RECEIPT_SELLERS:return name,retail.expense_category(name)
+        return '',''
+    if re.search(r'\b(?:тикетс ?клауд|ticketscloud)\b',seller):
+        return 'Ticketscloud · Билеты','Культура'
+    hints={(name,cat) for name,cat,rule in _RULES if name and cat and cat!='Подписки'
+           and name not in retail._NAMES and rule.search(seller)}
+    return hints.pop() if len(hints)==1 else ('','')
+
+
+def _merchant(host,words,subject='',text=''):
     """Название берём из справочника. Не раскрываем произвольный текст продавца."""
     if _KUPITRIP.search(host):
         return 'Услуги KupiTrip','Услуги'
+    if reservation:=booking_category(host,subject):
+        return _RECEIPT_LABELS[reservation],reservation
     digital,category=memberships.digital_item(host,words)
     if digital:return digital,memberships.expense_category(digital,category)
     product=memberships.receipt_plan(host,words) or memberships.product(words)
@@ -106,10 +156,6 @@ def _merchant(host,words):
     service=receipt_description(_FOOTER.split(words[:2200],1)[0]) if _RECEIPT_HOST.search(host) or 'кассовый чек' in words[:300] else ''
     if service:
         return ('Epic Growth' if service=='Подписка Epic+' else service),'Подписки'
-    if 'кассовый чек' in words or re.search(r'\bбсо\b',words):
-        title,category=line_items(words)
-        if category and (_RECEIPT_HOST.search(host) or 'ofd' in host):
-            return title,category
     from .culture import provider
     venue,_=provider(host)
     if venue and re.search(r'\b(?:покупка билетов|электронные билеты|ваши билеты)\b',words[:800]):
@@ -119,16 +165,19 @@ def _merchant(host,words):
     known=brand and brand[2]!='Другие сервисы' and not intermediary
     if known and brand[0] not in ('Яндекс Пэй','ЮMoney','PayPal','Google','Apple'):
         name=brand[0]
+        if name=='Авито' and _CANDIDATE.search(subject):
+            return avito_payment(subject,text)
         if name=='СберЗвук' and memberships.subscription_notice(words):
             return 'Звук','Подписки'
         cat=_CATEGORIES.get(name,brand[2] if brand[2] in ('Поездки','Еда','Покупки','Дом и связь') else '')
         return name,cat
+    if intermediary:
+        name,cat=receipt_hint(host,subject,text)
+        return name or 'Кассовый чек',cat
     clean=re.split(r'вы получили|управлять рассылкой|принимаем к оплате|способ оплаты|оператор фискальных данных',words)[0][:2200]
     for name,cat,rule in _RULES:
         if rule.search(clean+' '+host):
             return name,cat
-    if intermediary:
-        return 'Кассовый чек',''
     return (brand[0] if brand else ''),''
 
 
@@ -165,7 +214,7 @@ def _evidence(rows,report):
                 ride_sources[src]=dict(date=row['date'],domain=host,subject='Отчёт о поездке',body=bool(row['text']))
             continue
         item=extract(row)
-        name,cat=(store,retail.category(store)) if store else _merchant(host,item.words)
+        name,cat=(store,retail.expense_category(store,item.category)) if store else _merchant(host,item.words,row['subject'],row['text'])
         result[row['id']]=(item,host,name,cat,row['subject'],bool(row['text']))
     if rides:
         report['taxiRides']=list(taxi.unique_rides(rides.values()))
@@ -179,7 +228,7 @@ def _evidence(rows,report):
         if not old or not old['domain'] or _IGNORE.search(old['subject']): continue
         row=dict(id=src,date=old['date'],sender='info@'+old['domain'],subject=old['subject'])
         item=extract(row)
-        name,cat=_merchant(old['domain'],item.words)
+        name,cat=_merchant(old['domain'],item.words,old['subject'])
         result[src]=(item,old['domain'],name,cat,old['subject'],old['body'])
     return result
 
@@ -333,9 +382,6 @@ def _ledger(report,data):
     ledger[:]=[op for op in ledger if not (op['status']=='review' and op['amount']<0
         and not op['refund_of'] and any(re.search(r'за (?:первую )?покупку|кешбэк|кэшбэк|бонус|при покупке|вознаграждени',data[src][0].words[:230])
             for src in op['sources'] if src in data))]
-    by_id={o['id']:o for o in ledger}
-    for op in ledger:
-        if op['refund_of'] in by_id:op['category']=by_id[op['refund_of']]['category']
     ledger.sort(key=lambda o:(o['date'],o['id']),reverse=True)
 
 
@@ -426,6 +472,7 @@ def _plans(report,data):
                     bool(_when(item,_BILL)),item.day.isoformat()==op['date'],body)
         duplicates.update(set(sources)-{max(sources,key=rank)})
     for source,(item,host,name,cat,subject,body) in data.items():
+        if item.reservation:continue
         words=_FOOTER.split(item.words[:2200],1)[0]
         if memberships.one_time(words) or source in duplicates or memberships.digital_item(host,words)[0]:continue
         if not name or name=='Кассовый чек' or _NOISE.fullmatch(name) or _NEWS.search(words[:240]):continue
@@ -648,6 +695,87 @@ def _plans(report,data):
     return sorted(plans,key=lambda p:(p['next_date'] or '9999',p['title'],p['id']))
 
 
+_UNKNOWN={'','Без категории','Нужно уточнить покупку','Продавец не определён'}
+_JOURNEY={'flight','train','transport','hotel'}
+
+
+def inherit_refunds(report):
+    """Сверенные возвраты следуют за исходной покупкой даже после разбора билетов."""
+    paid={op['id']:op for op in report.get('operations',())
+          if op['amount']>0 and op['status']=='confirmed'}
+    for op in report.get('operations',()):
+        payment=paid.get(op.get('refund_of'))
+        if not payment or op['amount']>=0 or payment['currency']!=op['currency']:continue
+        if op.get('event') and op['event']!=payment.get('event'):continue
+        if payment.get('event'):
+            op.update(event=payment['event'],event_date=payment.get('event_date',''))
+        if payment['category'] not in _UNKNOWN:
+            op.update(category=payment['category'],title=payment['title'])
+
+
+def _journey_sources(report):
+    result={src:_EVENT[event['kind']] for event in report.get('events',())
+            if event['kind'] in _JOURNEY for src in event['sources']}
+    relevant={s for plan in report.get('subscriptions',()) for s in plan.get('sources',())}
+    relevant.update(s for op in report.get('operations',()) if op['category']=='Подписки' for s in op['sources'])
+    sources=report.get('sources',{})
+    for src in relevant:
+        if src in result:continue
+        row=sources.get(src,{})
+        if cat:=booking_category(row.get('domain',''),row.get('subject','')):
+            result[src]=cat
+    return result
+
+
+def _remove_reservations(report,journeys):
+    plans=report.get('subscriptions',[])
+    plans[:]=[p for p in plans if p.get('title','').strip().casefold()!='booking.com'
+              and not (p.get('sources') and all(s in journeys for s in p['sources']))]
+
+
+def reclassify(report):
+    """Уточнить готовую сводку без писем. Сопоставляем только по ключам источников."""
+    if report.get('mode')!='general':return report
+    journeys=_journey_sources(report)
+    _remove_reservations(report,journeys)
+    sources=report.get('sources',{})
+    shops=defaultdict(set)
+    for shop in report.get('shopRecords',()):
+        if shop['kind'] not in ('order','receipt','return'):continue
+        for src in shop['sources']:
+            shops[src].add((shop['title'],retail.expense_category(shop['title'],shop['category'])))
+    events=defaultdict(set)
+    dates={}
+    for event in report.get('events',()):
+        if event['kind'] not in _EVENT or event['status'] not in ('planned','changed'):continue
+        dates[event['id']]=event['date']
+        for src in event['sources']:
+            events[src].add(event['id'])
+    for op in report.get('operations',()):
+        if op.get('event'):continue
+        refs=op.get('sources',())
+        travel={journeys[src] for src in refs if src in journeys}
+        if op['category'] not in _UNKNOWN and not (travel and op['category']=='Подписки'):continue
+        matches={ident for src in refs for ident in events.get(src,())}
+        if matches:
+            if len(matches)==1:
+                ident=matches.pop()
+                op.update(event=ident,event_date=dates[ident])
+            continue
+        hints={hint for src in refs for hint in shops.get(src,())}
+        if not hints:
+            hints={receipt_hint(sources[src]['domain'],sources[src]['subject']) for src in refs if src in sources}
+            hints.discard(('',''))
+        if len(hints)==1:
+            op['title'],op['category']=hints.pop()
+        elif not hints and len(travel)==1:
+            cat=travel.pop()
+            op.update(title=_RECEIPT_LABELS[cat],category=cat)
+    if 'events' in report and 'operations' in report:describe_operations(report)
+    inherit_refunds(report)
+    return report
+
+
 def enhance(report,rows):
     """Дополнить только обычную сводку. Исходные адреса и тексты не сохраняются."""
     if report.get('mode')!='general':return report
@@ -657,7 +785,10 @@ def enhance(report,rows):
     from .finance import matching
     matching.link_receipts(report,rows)
     describe_operations(report)
+    inherit_refunds(report)
     report['subscriptions']=_plans(report,data)
     from .finance import registrar
-    return registrar.enhance(report,rows)
+    registrar.enhance(report,rows)
+    _remove_reservations(report,_journey_sources(report))
+    return report
 

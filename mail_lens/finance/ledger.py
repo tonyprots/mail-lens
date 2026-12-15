@@ -12,6 +12,8 @@ from .extract import Evidence
 
 
 def _conflict(a: Evidence, b: Evidence) -> bool:
+    if a.order_seller and b.order_seller and a.order_seller!=b.order_seller:
+        return True
     if a.invoice and b.invoice and a.invoice!=b.invoice:
         return True
     if a.fiscal and b.fiscal:
@@ -120,6 +122,7 @@ def operations(rows: list[Evidence], today: date) -> list[dict]:
     groups = _group(ordered)
     results = []
     paid = defaultdict(list)
+    sellers = {}
     by_day = {}
     for group in groups:
         row = group[0]
@@ -134,6 +137,7 @@ def operations(rows: list[Evidence], today: date) -> list[dict]:
             continue
         by_day[day_key] = row
         if row.amount > 0 and operation['order']:
+            sellers[operation['id']]={r.order_seller for r in group if r.order_seller}
             for vendor in {r.vendor for r in group}:
                 paid[vendor, operation['order'], row.currency].append(operation)
 
@@ -144,6 +148,9 @@ def operations(rows: list[Evidence], today: date) -> list[dict]:
             continue
         choices = {p['id']: p for vendor in {r.vendor for r in group}
                    for p in paid[vendor, operation['order'], row.currency] if p['date'] <= operation['date']}
+        # Один оператор кассы рассылает чеки разных магазинов с пересекающимися номерами.
+        if row.order_seller:
+            choices={i:p for i,p in choices.items() if not sellers[i] or sellers[i]=={row.order_seller}}
         if len(choices) != 1:
             continue
         original = next(iter(choices.values()))

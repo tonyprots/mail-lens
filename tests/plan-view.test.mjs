@@ -25,7 +25,7 @@ test('В закрытой строке одна дата и цена, истор
 
 test('Подписка без цены и логотипа сохраняет название, не добавляет сумму и не создаёт разметку',()=>{
   const view=render([{...plan,title:'<тест>',status:'active',next_date:'2026-12-18',amount:null,renewals:[]}])
-  assert.match(view,/bl-plan-icon" aria-hidden="true">&lt;<\/span>/)
+  assert.match(view,/bl-plan-icon" aria-hidden="true"><svg [^]*?>Т<\/text>/)
   assert.match(view,/&lt;тест&gt; · Max/)
   assert.match(view,/Цена неизвестна/)
   assert.doesNotMatch(view,/<тест>|0\s₽|1 списание с/)

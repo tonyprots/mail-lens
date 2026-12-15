@@ -8,7 +8,7 @@ from hashlib import sha256
 
 from .read import LABELS, MODES, Observation, read
 from .postcards import refine
-from .international import city_key
+from .international import city_key, property_name
 
 
 def _key(prefix: str, *parts: str) -> str:
@@ -18,6 +18,19 @@ def _key(prefix: str, *parts: str) -> str:
 def _signature(o: Observation) -> tuple:
     if o.day and o.city and o.title and (o.end if o.kind == "hotel" else o.time):
         return o.vendor, o.kind, o.title.casefold(), o.city.casefold(), o.day, o.time, o.end
+    return ()
+
+
+def _cancellation_key(item: dict) -> tuple:
+    """Без номера нужны точные даты проживания или обе станции и время отправления."""
+    if not item["date"]:
+        return ()
+    if item["kind"] == "hotel" and item["end"] > item["date"]:
+        name = property_name(item["title"])
+        if name and name != LABELS["hotel"] and not name.startswith("Проживание"):
+            return "hotel", name.casefold(), item["date"], item["end"]
+    if item["kind"] == "train" and item["origin"] and item["city"] and item["time"]:
+        return "train", city_key(item["origin"]), city_key(item["city"]), item["date"], item["time"]
     return ()
 
 
@@ -91,7 +104,7 @@ def _events(observations: list[Observation]) -> list[dict]:
         # В разметке сохраняем лишь отпечаток. Он связывается и с текстовой отменой.
         return o.order[1:] if o.order.startswith('#') else key('reservation', o.order.casefold())
 
-    orders, known = defaultdict(list), defaultdict(list)
+    orders, known, reservations = defaultdict(list), defaultdict(list), defaultdict(list)
     events, receipts = [], []
     revisions = {}
     seen = set()
@@ -108,7 +121,17 @@ def _events(observations: list[Observation]) -> list[dict]:
         if o.kind in MODES and o.origin and not (o.replaces_route and len(matches) == 1):
             matches = [it for it in matches if not it["origin"] or (it["origin"], it["city"]) == (o.origin, o.city)]
         sig = _signature(o)
-        if not matches and sig and o.vendor:
+        if not matches and o.action == "cancelled" and o.vendor and o.kind in {"hotel", "train"}:
+            criteria = _cancellation_key(_new(o))
+            if criteria:
+                # Противоречащие друг другу брони и отмены не связываем.
+                candidates = [it for it in reservations[o.vendor, criteria]
+                              if (not it["order"] or not o.order) and _cancellation_key(it) == criteria
+                              and (not o.city or not it["city"] or city_key(o.city) == city_key(it["city"]))
+                              and (not o.end or not it["end"] or o.end == it["end"])]
+                if len(candidates) == 1:
+                    matches = candidates
+        elif not matches and sig and o.vendor:
             matches = [it for it in known[sig] if not it["order"] or not o.order]
         if len(matches) > 1:
             if o.action != "planned":
@@ -138,6 +161,10 @@ def _events(observations: list[Observation]) -> list[dict]:
             group.append(item)
         if sig and item not in known[sig]:
             known[sig].append(item)
+        if o.vendor and item["status"] != "cancelled" and (criteria := _cancellation_key(item)):
+            reserved = reservations[o.vendor, criteria]
+            if item not in reserved:
+                reserved.append(item)
     for o in receipts:
         matches = orders.get((o.vendor, order_key(o)), [])
         if len(matches) == 1:
@@ -154,11 +181,36 @@ def _trip(anchor: dict, items: list[dict], city: str, end: str) -> dict:
     }
 
 
+def _legs(active):
+    """Сначала один участок на маршрут, затем связка с отелем и обратным билетом."""
+    groups=defaultdict(list)
+    for item in active:
+        if item['kind'] not in MODES:continue
+        a,b=city_key(item['origin']),city_key(item['city'])
+        if a!=b:groups[item['kind'],item['date'],a,b].append(item)
+    legs=[]
+    companions={}
+    for rows in groups.values():
+        times={row['time'] for row in rows if row['time']}
+        ends={row['end'] for row in rows if row['end']}
+        partitions=defaultdict(list)
+        for row in rows:
+            # При нескольких рейсах в день без времени не выбираем один наугад.
+            stamp=row['time'] if len(times)>1 else ''
+            end=row['end'] if len(ends)>1 else ''
+            partitions[stamp,end].append(row)
+        for same in partitions.values():
+            lead=max(same,key=lambda e:(bool(e['end']),bool(e['time'])))
+            legs.append(lead)
+            if len(same)>1:companions[lead['id']]=[r for r in same if r is not lead]
+    return sorted(legs,key=lambda e:(e['date'],e['time'],e['id'])),companions
+
+
 def _trips(events: list[dict]) -> list[dict]:
     """Совпадают место и интервал. Никаких предположений о доме и факте визита."""
     active = [e for e in events if e["status"] in ("planned", "changed")]
     stays = [e for e in active if e["kind"] == "hotel"]
-    legs = [e for e in active if e["kind"] in MODES and e["origin"] != e["city"]]
+    legs,companions = _legs(active)
     incoming, outgoing, links = defaultdict(list), defaultdict(list), defaultdict(list)
     for hotel in stays:
         incoming[city_key(hotel["city"]), hotel["date"]].append(hotel)
@@ -200,29 +252,16 @@ def _trips(events: list[dict]) -> list[dict]:
                 options[0].append(activity)
     trips = []
     for anchor, members, _, _ in anchors:
+        # Каждый пассажир сохраняет собственные источники, пометки и операции.
+        others=[record for it in members for record in companions.get(it['id'],())]
+        members.extend(others)
         end = max((it["end"] or it["date"] for it in members), default="")
         if len(members) == 1 and not anchor["end"]:
             end = ""
-        trips.append(_trip(anchor, members, anchor["city"], end))
-    # Билеты могут принадлежать разным пассажирам. Сводим их только на уровне
-    # маршрута, оставляя исходные события, их пометки и операции независимыми.
-    by_id = {e["id"]:e for e in active}
-    shown, journeys = [], {}
-    for trip in trips:
-        first = by_id[trip["events"][0]]
-        if len(trip["events"]) != 1 or first["kind"] not in MODES:
-            shown.append(trip)
-            continue
-        journey = tuple(first[field] for field in ("kind","date","end","origin","city","time"))
-        same = journeys.get(journey)
-        if same is None:
-            journeys[journey] = trip
-            shown.append(trip)
-        else:
-            same["events"].extend(trip["events"])
-            same["sources"] = list(dict.fromkeys(same["sources"] + trip["sources"]))
-            same["shared_route"] = True
-    return sorted(shown, key=lambda t: (t["date"], t["id"]))
+        trip=_trip(anchor, members, anchor["city"], end)
+        if others:trip['shared_route']=True
+        trips.append(trip)
+    return sorted(trips, key=lambda t: (t["date"], t["id"]))
 
 
 def analyze(messages: list[dict]) -> dict:

@@ -242,6 +242,55 @@ class BodyTests(unittest.TestCase):
 
 
 class EndToEndTests(unittest.TestCase):
+    def test_operator_receipts_with_same_heading_need_independent_evidence(self):
+        head='Чек + (1) подарок. ООО «Кех Екоммерц», 150 ₽'
+        rows=[mail(90201+i,head,'checks@checks.pofd.ru',day=f'2026-03-0{i+1}',is_read=i<2)
+              for i in range(3)]
+        api=Fixture(folders=[dict(name='inbox',id=1,messages_count=3)],pages={'1':dict(items=rows)},
+                    texts={'90201':{'html':'<div hidden>Чек</div>','text':'1. Доставка 1 шт.\nИтого 150 ₽'},
+                           '90202':{'html':'','plain':'Назначение платежа: Продвижение объявления\nИтого 150 ₽'}})
+        report=mailbox.scan(api,today=DAY,max_bodies=None,pause=lambda _:None)
+        self.assertCountEqual([args['message_id'] for name,args in api.calls if name==_READ],['90201','90202'])
+        self.assertEqual(report['coverage']['bodies'],2)
+        self.assertCountEqual([op['category'] for op in report['operations']],
+                              ['Доставка','Реклама','Платежи на Авито'])
+        self.assertFalse(report.get('marketOrders'))
+        self.assertEqual(sum(op['amount'] for op in report['operations']),45000)
+
+    def test_unread_header_opt_out_requires_no_message_read(self):
+        url='https://post.example/unsubscribe/weekly'
+        def scan(link,enabled,target,limit=None):
+            items=[mail(90201+i,'Новости недели. Дайджест','news@post.example',is_read=False,
+                        headers={'List-Unsubscribe':'<'+target+'>'}) for i in range(3)]
+            items.append(mail(90210,'Заказ № 312 оплачен','news@post.example',is_read=False,
+                              headers={'List-Unsubscribe':'<https://post.example/unsubscribe/private>'}))
+            api=Fixture(folders=[dict(name='inbox',id=1,messages_count=len(items))],pages={'1':dict(items=items)})
+            result=mailbox.scan(api,today=DAY,max_bodies=limit,link=link,unsubscribe=enabled,pause=lambda _:None)
+            self.assertNotIn(_READ,[name for name,args in api.calls])
+            self.assertEqual(result['profile']['unread'],4)
+            self.assertNotIn('private',json.dumps(result))
+            return result
+        report=scan(True,True,url)
+        self.assertEqual(report.get('optOut'),{report['lists'][0]['id']:url})
+        self.assertEqual(report['coverage']['body_requests'],0)
+        self.assertEqual(report['coverage']['newsletter_headers'],1)
+        self.assertEqual(json.dumps(report).count(url),1)
+        for args in ((False,True,url),(True,False,url),(True,True,url,0),(True,True,'https://other.example/unsubscribe')):
+            result=scan(*args)
+            self.assertNotIn('optOut',result)
+            self.assertNotIn('/unsubscribe/',json.dumps(result))
+
+    def test_header_does_not_cross_duplicate_ids_or_trigger_body_read(self):
+        items=[mail(90201+i,'Новости недели. Дайджест','news@post.example') for i in range(3)]
+        items.append(mail(90201,'Новости недели. Дайджест','alerts@post.example',
+                          list_unsubscribe='<https://post.example/unsubscribe/other>'))
+        items[1]['message_headers']=[{'name':'List-Unsubscribe','value':'<https://post.example/unsubscribe/right>'}]
+        api=Fixture(folders=[dict(name='inbox',id=1,messages_count=4)],pages={'1':dict(items=items)})
+        result=mailbox.scan(api,today=DAY,max_bodies=None,link=True,unsubscribe=True,pause=lambda _:None)
+        self.assertNotIn(_READ,[name for name,args in api.calls])
+        self.assertEqual(result['optOut'],{result['lists'][0]['id']:'https://post.example/unsubscribe/right'})
+        self.assertNotIn('/unsubscribe/other',json.dumps(result))
+
     def test_priority_search_only_if_it_can_change_selection(self):
         class SearchFixture(Fixture):
             _tools={mailbox._SEARCH:True}

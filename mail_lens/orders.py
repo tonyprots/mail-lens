@@ -6,6 +6,7 @@ from datetime import date
 import re
 from typing import NamedTuple
 from . import retail
+from .finance.receipts import before_promo
 from .life.schema_org import facts as structured_facts, Purchase
 from .health import is_health
 from .intake import key, text_only
@@ -16,7 +17,7 @@ from .memberships import product, subscription_notice
 
 _MARKETS=({'Лабиринт'} | set(_BRANDS['Покупки']) | set(_BRANDS['Еда'])) - {
     'Яндекс Доставка','Почта России','СДЭК','Boxberry','Пакет от X5','Ярмарка Мастеров'}
-_CATALOGUE=_MARKETS | {'Магазин ВКонтакте','crpo.su'}
+_CATALOGUE=_MARKETS | retail.RECEIPT_SELLERS | {'Магазин ВКонтакте','crpo.su'}
 # Не выхватывать целую часть цены, дату, кусок длинного номера или номер чека.
 _END=r'(?![\w/]|[.,-]\d|\s*(?:₽|%|[$€]|руб|р\.|RUB\b|USD\b|EUR\b|балл|бонус)|\s+\d{3}\b)'
 _NUMBER=re.compile(
@@ -183,6 +184,8 @@ def _notice(row,shop):
     receipt=bool(_RECEIPT.search(subject)) or retail.has_receipt(address(row['sender']).partition('@')[2],subject,body)
     ref=row.get('ozon_ref')
     order=row.get('ozon_order','')
+    if receipt and not ref and not order:
+        body=before_promo(body)
     if shop not in _CATALOGUE:
         if _OTHER.search(body) or ref or order:return None
         stages=_new_stage(subject) | _new_stage(body[:800])
@@ -286,7 +289,7 @@ def _fact(shop,notice,day):
     if not (cancelled or receipt or ready or checkout or specific or _POSITIVE.search(subject+' '+body[:450])
             or _NUMBER.search(subject) or (shop=='Авито' and _NUMBER.search(body))):return None
     ids=_ids(subject,shop,True)
-    if not ids or checkout or specific:ids.update(_ids(body,shop,receipt or 'заказ' in subject.lower()))
+    if not ids or receipt or checkout or specific:ids.update(_ids(body,shop,receipt or 'заказ' in subject.lower()))
     if len(ids)!=1:return None
     return dict(title=shop,code=key('purchase',shop,ids.pop()),date=day,cancelled=cancelled)
 
@@ -422,3 +425,5 @@ def attach(report,rows,extra=None,*,details=None,link=False):
                  key=lambda o:-o['count'])
     report.update(marketOrders=totals,shopping=shops[:12],order_count=sum(o['count'] for o in shops))
     retail.add_records(report,records,confirmed,link=link)
+    from .billing import inherit_refunds
+    inherit_refunds(report)

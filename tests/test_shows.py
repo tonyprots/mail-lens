@@ -14,6 +14,28 @@ def make(*rows):
 
 
 class Shows(unittest.TestCase):
+    def test_registration_subject_supplies_missing_event_name(self):
+        registration=mail('Регистрация на мероприятие Летний форум 2026',
+            'Выставка\nДата мероприятия: 23.04.2026\nНачало: 18:00',sender='orders@timepad.ru')
+        event,=make(registration)['events']
+        self.assertEqual((event['title'],event['show_kind']),('Летний форум 2026','Форумы'))
+        self.assertTrue(event['specific'])
+        for suffix in ('успешно завершена','открыта','ещё не подтверждена','Код 123456','Посетитель Иванов',
+                       'подтверждена','заканчивается сегодня','отменена','https://event.example'):
+            self.assertFalse(shows.registration_title('Регистрация на мероприятие '+suffix))
+
+    def test_same_booking_completes_date_without_counting_a_second_show(self):
+        subject='Ваши билеты. Заказ № 12500'
+        title=mail(subject,'Мероприятие: Волны')
+        date=mail(subject,'Дата мероприятия: 23.04.2026\nНачало: 18:00',id='date')
+        event,=make(title,date)['events']
+        self.assertEqual((event['title'],event['date'],event['time'],event['status']),('Волны','2026-04-23','18:00','planned'))
+        self.assertEqual(len(event['sources']),2)
+        other=mail(subject,'Дата мероприятия: 24.04.2026\nНачало: 19:00',id='other')
+        ambiguous=make(title,date,other)['events']
+        self.assertFalse(any(e['specific'] and e['date'] for e in ambiguous))
+        self.assertEqual(len(make(title,dict(date,subject='Ваши билеты. Заказ № 12501'))['events']),2)
+
     def test_place_fields(self):
         for raw,city,venue in [('Москва, Столярный переулок, д. 4','Москва',''),
                                ('Клуб, Санкт-Петербург, Большой проспект, 7','Санкт-Петербург','Клуб'),

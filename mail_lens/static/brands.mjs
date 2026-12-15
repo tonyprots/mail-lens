@@ -1,4 +1,4 @@
-// Локальные значки для названий из справочника. Данные письма не попадают в SVG.
+// Локальные значки. Для остальных сервисов строим монограмму из одной-двух букв или цифр.
 const tile=(color,shape)=>
   `<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" viewBox="0 0 48 48" fill="#fff"><rect width="48" height="48" rx="12" fill="${color}"/>${shape}</svg>`
 
@@ -6,6 +6,18 @@ const word=(bg,text,size=18,ink='#fff')=>tile(bg,
   `<text x="24" y="${24+size*.35}" fill="${ink}" color="${ink}" text-anchor="middle" font-family="Arial,sans-serif" font-size="${size}" font-weight="800" letter-spacing="-.6">${text}</text>`)
 const ozon=tile('#004edb','<g transform="rotate(-10 24 24)" stroke="#fff" stroke-width="2.1" fill="none" stroke-linejoin="round"><circle cx="9.5" cy="24" r="4.3"/><path d="M16 20h6l-6 8h6"/><ellipse cx="29" cy="24" rx="4.8" ry="3.9"/><path d="M36.5 28v-8l6 8v-8"/></g>')
 const icons=new Map([
+  ['aviasales',word('#006de2','av',25)],
+  ['booking.com',word('#003b95','B.',27)],
+  ['s7 airlines',word('#c4ec43','S7',23,'#213414')],
+  ['lime',word('#70ed38','Li',24,'#132b14')],
+  ['bolt',word('#006849','Bolt',17)],
+  ['билайн',tile('#ffcf00','<path fill="#171717" d="M12 12a17 17 0 0 1 24 0zm-4 6h32a17 17 0 0 1 0 12H8a17 17 0 0 1 0-12zm4 18h24a17 17 0 0 1-24 0Z"/>')],
+  ['альфа-банк',tile('#e92418','<path d="M12 38v-4h24v4zm2-8 7-20h6l7 20h-5l-1-4h-8l-1 4zm7-8h6l-3-9Z" fill-rule="evenodd"/>')],
+  ['сбер',tile('#098747','<path fill="none" stroke="#fff" stroke-width="4" d="M38 20a14 14 0 1 1-7-8M16 20l8 6 16-14"/>')],
+  ['первый офд',word('#104794','1',28)],
+  ['офд.ру',word('#17375f','ОФД',15)],
+  ['яндекс афиша',word('#fc5028','А',27)],
+  ['яндекс почта',tile('#ffcf00','<path d="M6 13h36v22H6Z"/><path fill="none" stroke="#ffc000" stroke-width="3" d="m6 13 18 13 18-13"/>')],
   ['chatgpt',tile('#181818',
     '<g fill="none" stroke="#fff" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round">'+
     [0,60,120,180,240,300].map(angle=>
@@ -115,6 +127,11 @@ const icons=new Map([
   ['золотое яблоко',word('#dcff00','ЗЯ',21,'#141414')],
   ['лента',word('#0045a1','Л',27,'#ffde00')],
   ['ламода',word('#202020','lm',23)],
+  ['sela',word('#262626','sela',17)],
+  ['idol',word('#171717','IDOL',15)],
+  ['zarina',word('#29211f','Z',26)],
+  ['мэлон фэшн груп',word('#282828','MFG',16)],
+  ['подружка',word('#ed4793','П',26)],
   ['lamoda',word('#202020','lm',23)],
   ['wb клуб',word('#ad009c','WB',22)],
   ['туту',word('#0943bf','туту',16)],
@@ -167,6 +184,16 @@ const icons=new Map([
 
 // Варианты названий из memberships.py. Совпадает всё название, а не произвольное начало строки.
 const brandVariants=[
+  ['яндекс',/^(?:яндекс (?:id|диск|директ|драйв|пэй)|чеки яндекса|yandex)$/],
+  ['яндекс go',/^(?:яндекс такси|yandex (?:go|taxi))$/],
+  ['яндекс маркет',/^yandex[. ]market$/],
+  ['авито',/^avito$/],
+  ['aviasales',/^авиасейлс$/],
+  ['wildberries',/^(?:wb|вайлдберриз)$/],
+  ['ozon',/^озон$/],
+  ['звук',/^сберзвук$/],
+  ['перекрёсток',/^перекресток$/],
+  ['пятёрочка',/^пятерочка$/],
   ['chatgpt',/^(?:chat ?gpt|чат ?(?:гпт|gpt|джипити)|open ?ai)(?: (?:plus|pro|go|business|team|enterprise|api|плюс|про))?$/],
   ['claude',/^(?:claude|клод|anthropic)(?: (?:ultra|ультра|pro|про|team|enterprise|api|(?:max|макс)(?: (?:5|20) ?[xх×])?))?$/],
   ['elevenlabs',/^eleven ?labs(?: (?:starter|creator|pro|scale|business|enterprise))?$/],
@@ -177,7 +204,7 @@ const brandVariants=[
   ['telegram',/^(?:telegram|телеграм) (?:premium|премиум)$/],
   ['spotify',/^spotify premium$/],
   ['сберпрайм',/^(?:сбер прайм|sber ?prime)$/],
-  ['т-банк',/^(?:т ?банк|t ?bank|тинькофф|tinkoff) (?:pro|про)$/],
+  ['т-банк',/^(?:т ?банк|t ?bank|тинькофф|tinkoff)(?: (?:pro|про))?$/],
   ['мтс',/^(?:мтс|mts) (?:premium|премиум|линк|link)$/],
   ['магнит',/^магнит плюс$/],
   ['вконтакте',/^(?:vk|вк)(?: музыка| music| combo| комбо)?$/],
@@ -197,4 +224,45 @@ export function logo(title){
   const normalized=key.replace(/ *[-–—] */g,' ')
   for(const [brand,pattern] of brandVariants)if(pattern.test(normalized))return icons.get(brand)
   return ''
+}
+
+// Домен бывает надёжнее меняющейся подписи выпуска. Сравнение только по целым
+// меткам домена, чтобы, например, notgithub.com не получал логотип GitHub.
+const domainIcons=new Map([
+  ['github.com','github'],['aviasales.ru','aviasales'],['aviasales.com','aviasales'],
+  ['rzd.ru','ржд'],['aeroflot.ru','аэрофлот'],['s7.ru','s7 airlines'],
+  ['timepad.ru','timepad'],['afisha.ru','афиша'],['kinopoisk.ru','кинопоиск'],
+  ['afisha.yandex.ru','яндекс афиша'],['market.yandex.ru','яндекс маркет'],
+  ['travel.yandex.ru','яндекс путешествия'],['plus.yandex.ru','яндекс плюс'],
+  ['ozon.ru','ozon'],['avito.ru','авито'],['wildberries.ru','wildberries'],
+  ['wb.ru','wildberries'],['goldapple.ru','золотое яблоко'],['lamoda.ru','lamoda'],
+  ['tbank.ru','т-банк'],['tinkoff.ru','т-банк'],['sberbank.ru','сбер'],
+  ['alfabank.ru','альфа-банк'],['beeline.ru','билайн'],['1-ofd.ru','первый офд'],
+  ['openai.com','chatgpt'],['anthropic.com','claude'],['youtube.com','youtube'],
+  ['vk.com','вконтакте'],['substack.com','substack'],['thebell.io','the bell'],
+])
+function domainLogo(value){
+  if(typeof value!=='string'||value.length>254||!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.?$/i.test(value))return ''
+  let host=value.toLowerCase().replace(/\.$/,'')
+  while(host.includes('.')){
+    const icon=icons.get(domainIcons.get(host)||host)
+    if(icon)return icon
+    host=host.slice(host.indexOf('.')+1)
+  }
+  return ''
+}
+
+const colors=[
+  ['#dce7ff','#2047ab'],['#ffe0db','#8c3427'],['#d0f0eb','#245c54'],
+  ['#ffecb3','#704525'],['#d8e9f9','#36567f'],['#ffe2f2','#81315a'],
+]
+export function brandMark(title,domain){
+  const mark=logo(title)||domainLogo(domain)||domainLogo(title)
+  if(mark)return mark
+  const name=typeof title==='string'?title.split('·',1)[0].trim().toUpperCase():''
+  const letters=(name.match(/[\p{L}\p{Nd}]+/gu)||[]).slice(0,2).map(s=>String.fromCodePoint(s.codePointAt(0)))
+  let hash=0
+  for(const ch of name)hash=(Math.imul(hash,31)+ch.codePointAt(0))>>>0
+  const [background,ink]=colors[hash%colors.length]
+  return word(background,letters.join('')||'@',letters.length===2?18:24,ink)
 }

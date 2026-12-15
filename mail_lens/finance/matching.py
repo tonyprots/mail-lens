@@ -11,7 +11,8 @@ from ..life.read import order_references, excluded_provider
 _SHOWS={'culture','cinema','excursion'}
 _TRAVEL={'flight','train','transport','hotel'}
 _PROVIDERS={'Ticketscloud':('тикетсклауд','тикетс клауд'),'Qtickets':('кьютикетс',)}
-_ITEM=re.compile(r'(?im)^(?:(\d{1,15})[.:]\s*)?(?:электронный |входной )?билет\s*:\s*([^\n]{2,240})')
+_ITEM=re.compile(r'(?im)^[ \t]*(?:(?:№[ \t]*)?(\d{1,15})[.:)][ \t]*)?(?:электронный |входной )?билет'
+                 r'(?:[ \t]*:[ \t]*|[ \t]+на[ \t]+(?!\d\d[./]\d\d|поезд\b|самол[её]т\b|автобус\b))([^\n]{2,240})')
 _TARIFF=re.compile(r'\bзаказ[ау]?\s*[:№#]?\s*([a-z0-9]{6,12})\s*\(тариф\)',re.I)
 _TRAVEL_KIND={
     'train':re.compile(r'\b(?:ржд|ж/д|железнодорожн\w*|поезд[ауе]?|rail|train)\b',re.I),
@@ -178,6 +179,7 @@ def link_receipts(report,rows):
                     })==1
                 continue
             codes=_references(body)
+            if len(codes)!=1:continue
             for kind,rule in _TRAVEL_KIND.items():
                 if not rule.search(body):continue
                 for code in codes:
@@ -199,8 +201,9 @@ def link_receipts(report,rows):
             if len(quantities)==1:counts[ident][op['id']]=quantities.pop()
         elif len(matches)>1 and rail_group and matches<=travel.keys():
             _itinerary([travel[i] for i in matches],op)
-        elif not matches and len(purchases)==1 and op['category'] in (
-                'Без категории','Билеты','Услуги','Нужно уточнить покупку','Продавец не определён'):
+        elif not matches and len(purchases)==1 and (op['category'] in (
+                'Без категории','Билеты','Услуги','Нужно уточнить покупку','Продавец не определён')
+                or op['category']=='Культура' and op.get('title','').endswith(' · Билеты')):
             op['title'],op['category']=purchases.pop()
     for ident,known in counts.items():
         event=shows_by_id[ident]

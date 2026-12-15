@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from mail_lens.yandex import (CertificateError, RateLimitError, TemporaryError, YandexMail, YandexError,
-                              _MAX_RESPONSE, _read_response, mail_session)
+                              _MAX_RESPONSE, _body, _read_response, mail_session)
 
 SEARCH = "mail.search_messages"
 LIST = "mail.list_messages_in_folder"
@@ -329,6 +329,66 @@ class TestYandex(unittest.TestCase):
             fake = Fake(tools, [structured({"items": [row]}), structured({"items": invalid})])
             with self.assertRaises(YandexError):
                 run(fake, max_bodies=1)
+
+    def test_read_falls_back_to_one_visible_alternative_without_another_request(self):
+        blank = ('', ' \n\t', '<html><head><title>Служебное</title></head><body><br></body></html>',
+                 '<style>p{color:red}</style><img src="https://invalid.example/">',
+                 '<script>нет</script>', '<!-- комментарий -->', '&nbsp;&#8203;\ufeff',
+                 '<p style="display: none !important">Скрыто</p>', '<div hidden><b>Скрыто</b></div>')
+        answers = [structured({"items": [dict(SAMPLE, messageId=n, isRead=True) for n in range(len(blank))]})]
+        for n, html in enumerate(blank):
+            answers.append(structured({"items": [{"message_id": n, "html": html, "text": "Итого 150 ₽"}]}))
+        fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, message_id=TEXT)], answers)
+        data = run(fake, max_bodies=len(blank))
+        self.assertEqual([r["text"] for r in data["messages"]], ["Итого 150 ₽"] * len(blank))
+        self.assertEqual(data["coverage"]["bodies"], len(blank))
+        self.assertEqual(data["coverage"]["body_requests"], len(blank))
+        self.assertEqual(len(fake.calls), 1+len(blank))
+
+    def test_variants_keep_html_priority_and_never_concatenate_text(self):
+        for field in ("plain", "text_body", "text/plain", "plain_text"):
+            self.assertEqual(_body({"html": "<br>", field: "Текст"}, "10"), "Текст")
+        self.assertEqual(_body({"body": {"mid": "10", "html": "<p> </p>"}, "text": "Да"}, "10"), "Да")
+        self.assertEqual(_body({"text": "Нет", "html": "<p>Да</p>", "plain": "Другое"}, "10"), "Да")
+        self.assertEqual(_body({"html": "<span hidden>Нет</span><p>Да</p>", "plain": "Нет"}, "10"), "Да")
+        self.assertEqual(_body({"html": "<br>", "text": "\u200b\ufeff"}, "10"), "")
+        self.assertEqual(len(_body({"html": "", "text": "а"*60000}, "10")), 32000)
+
+    def test_wrong_message_cannot_be_a_fallback_or_supply_metadata(self):
+        for value in ({"message_id":"99", "html":"", "text":"Нет"},
+                      {"id":10, "html":"", "body":{"mid":11, "text":"Нет"}},
+                      {"message_id":"99", "messageId":"10", "html":"", "text":"Нет"},
+                      {"html":"", "text_body":{"id":11, "text":"Нет"}, "textBody":"Да"},
+                      {"html":"Да", "message":{"id":11, "text":"Нет"}},
+                      {"html":"", "body":{"items":[{"text":"Нет"}, {"text":"Нет"}]}, "plain":"Да"},
+                      {"html":[], "text":"Нет"}):
+            item = {"id":"10", "sender":"shop@example.invalid"}
+            with self.subTest(value=value), self.assertRaises(YandexError):
+                _body(value, "10", item=item)
+            self.assertEqual(set(item), {"id","sender"})
+
+    def test_outer_message_id_cannot_be_replaced_by_a_result_wrapper(self):
+        for value in ({"id":99, "data":{"id":10,"html":"", "text":"Нет"}},
+                      {"message_id":"99", "result":"Нет"},
+                      {"message_id":"99", "data":{"result":{"message_id":"10", "body":"Нет"}}}):
+            fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, id=INT)],
+                        [structured([dict(SAMPLE, isRead=True)]), structured(value)])
+            with self.subTest(value=value), self.assertRaises(YandexError):
+                run(fake, max_bodies=1)
+
+    def test_fallback_still_respects_medical_exclusions_and_depth_limit(self):
+        fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, id=INT)],
+                    [structured([dict(SAMPLE, isRead=True)]),
+                     structured({"id":10, "data":{"html":"<br>", "text":"Клиника"}})])
+        data = run(fake, max_bodies=1)
+        self.assertEqual(data["coverage"]["health_skipped"],1)
+        self.assertEqual(data["messages"],[])
+        nested = "Текст"
+        for _ in range(6):
+            nested = {"body":nested}
+        self.assertEqual(_body(nested,"10"), "Текст")
+        with self.assertRaises(YandexError):
+            _body({"body":nested},"10")
 
     def test_per_message_failure_preserves_metadata_and_limits_consecutive_errors(self):
         rows = [{**SAMPLE, "messageId": n, "is_read": True} for n in range(7)]

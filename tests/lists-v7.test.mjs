@@ -20,7 +20,7 @@ test('Переход из рассылки открывает последний
   const html=listsPage(report,{}, {},{},links)
   assert.match(html,fallback)
   assert.match(html,/class="hx-example" data-act="letter" data-val="d"[^>]*>Билеты &lt;в театр&gt;/)
-  assert.doesNotMatch(html,/data-act="unsubscribe"|777777777|999999999|https?:|href=|onclick=/)
+  assert.doesNotMatch(html.replaceAll('xmlns="http://www.w3.org/2000/svg"',''),/data-act="unsubscribe"|777777777|999999999|https?:|href=|onclick=/)
   assert.deepEqual(report.lists[0].sources,['a','b','d','c'])
   assert.match(listsPage(report,{}, {query:'Билеты'}, {},links),fallback)
   assert.match(listsPage(report,{}, {scope:'all'}, {},links),fallback)

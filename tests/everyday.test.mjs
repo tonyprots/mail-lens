@@ -30,12 +30,55 @@ test('Заказ, аванс, его зачёт и цена при оформл�
   assert.equal(stats.total,43300)
   assert.deepEqual(stats.groups,[{title:'Б',count:1,amount:29700,advance:29700,refund:0},
     {title:'А',count:1,amount:13600,advance:0,refund:0}])
-  assert.deepEqual(stats.largest,{title:'А',amount:13600})
+  assert.deepEqual(stats.largest,{title:'Б',amount:29700,advance:true})
   assert.deepEqual(stats.checkout,{title:'В',amount:35100})
-  assert.equal(shopSpending(data,'2026',{},'Б').largest,null)
+  assert.deepEqual(shopSpending(data,'2026',{},'Б').largest,stats.largest)
   assert.equal(shopSpending(data,'2026',{a:{mark:'hide'}}).total,29700)
   assert.equal(shopSpending(data,'2025').checkout,null)
   assert.equal(shopSpending(empty).largest,null)
+})
+
+test('Крупнейшая оплата на слайде учитывает аванс, но не зачёт и не сумму корзины',()=>{
+  const date='2026-03-10'
+  const shopRecords=['advance','settled','receipt'].map((status,i)=>({
+    kind:'receipt',status,title:i===2?'Лента':'Яндекс Маркет',date,sources:[String(i)],
+    currency:i===1?'':'RUB',amount:[300040,null,98500][i]
+  }))
+  const operations=shopRecords.map((s,i)=>({...s,id:String(i),status:'confirmed',amount:s.amount||300040,currency:'RUB'}))
+  const marketOrders=[...shops,{title:'Магазин без чека',year:'2026',count:1}]
+  const deck=assemble({...empty,shopRecords,operations,marketOrders})
+  const state={...newStory(),id:'shopping'}
+  const html=wrapped(deck,state)
+  assert.match(html,/Крупнейшая оплата/)
+  assert.match(html,/3\s000,40\s₽<\/strong><span>Яндекс Маркет · предоплата/)
+  assert.match(html,/По числу заказов[\s\S]*По сумме оплат/)
+  assert.match(information(deck,state),/Без суммы в рублях — Магазин без чека/)
+  assert.doesNotMatch(html+information(deck,state),/с учётом возвратов/i)
+  assert.equal(deck.everyday.spending.total,398540)
+  const onlyReceipts=assemble({...empty,shopRecords,operations})
+  assert.ok(onlyReceipts.slides.includes('shopping'))
+  assert.match(wrapped(onlyReceipts,state),/По чекам · 2\sмагазина/)
+  assert.doesNotMatch(wrapped(onlyReceipts,state),/0\sзаказов|По числу заказов/)
+  assert.doesNotMatch(information(onlyReceipts,state),/По заказам/)
+  assert.equal(assemble({...empty,shopRecords,operations:[]}),null)
+})
+
+test('Состав крупнейшего платежа берётся только из связанных чеков и безопасного словаря',()=>{
+  const date='2026-03-10'
+  const receipt={title:'Магазин',date,sources:['abc'],kind:'receipt',status:'advance',currency:'RUB',amount:90000,summary:'Ноутбук'}
+  const payment={...receipt,id:'test',status:'confirmed',sources:['abc','second']}
+  const other={...receipt,summary:'Книги',sources:['other']}
+  const story={...newStory(),id:'shopping'}
+  const deck=assemble({...empty,shopRecords:[other,receipt],operations:[payment]})
+  const html=wrapped(deck,story)
+  assert.match(html,/900\s₽<\/strong><b>Ноутбук<\/b><span>Магазин · предоплата/)
+  assert.doesNotMatch(html,/Книги|data-val="abc"/)
+  assert.match(information(deck,story),/data-act="letter" data-val="abc"[^>]*>Открыть письмо об оплате/)
+  for(const rows of [[receipt,{...other,sources:['second']}],[{...receipt,summary:'<PRIVATE>'}],[{...receipt,summary:''}]]){
+    const mixed=assemble({...empty,shopRecords:rows,operations:[payment]})
+    assert.deepEqual(mixed.everyday.spending.detail.goods,[])
+    assert.doesNotMatch(wrapped(mixed,story)+information(mixed,story),/Ноутбук|Книги|PRIVATE/)
+  }
 })
 
 test('Возврат относится к исходному платежу и учитывается на собственную дату',()=>{
@@ -241,6 +284,9 @@ test('Афиша показывает первое и последнее соб�
   assert.match(html,/data-act="letter" data-val="s3"/)
   assert.match(html,/4 события · 3 жанра/)
   assert.equal((html.match(/data-act="wr-genre"/g)||[]).length,3)
+  assert.match(html,/class="wr-wheel"/)
+  assert.match(html,/stroke-dasharray="49 100"/)
+  assert.equal((html.match(/stroke-dasharray="24 100"/g)||[]).length,2)
   assert.match(html,/data-act="wr-genre" data-val="Театр"/)
   assert.match(html,/data-act="wr-jump" data-val="film"/)
   assert.deepEqual(d.culture.categories.map(g=>[g.name,g.count]),[['Театр',2],['Выставка',1],['Концерт',1]])
@@ -248,6 +294,44 @@ test('Афиша показывает первое и последнее соб�
   assert.match(explanation,/как минимум 5 билетов/)
   assert.match(explanation,/Графика/)
   assert.match(explanation,/Сцена/)
+})
+
+test('Кольцо показывается для двух или трёх жанров, если известен весь состав',()=>{
+  const state={...newStory(),id:'culture'}
+  function chart(genres){
+    const events=genres.map((show_kind,i)=>({id:String(i),title:'Афиша '+i,date:'2026-01-03',
+      kind:'culture',ticket:true,status:'planned',show_kind,sources:['s']}))
+    return wrapped(assemble({...empty,events,sources:{s:{date:'2026-01-01'}}}),state)
+  }
+  const pair=chart(['Форумы','Выставки'])
+  assert.equal((pair.match(/stroke-dasharray="49 100"/g)||[]).length,2)
+  assert.equal((pair.match(/class="wr-genre-key"/g)||[]).length,2)
+  assert.doesNotMatch(chart(['Выставки','Выставки']),/wr-wheel|wr-ranks/)
+  for(const groups of [['Театр','Форумы',''],['Театр','Выставки','Кино','Форумы'],[...Array(30).fill('Театр'),'Выставки']]){
+    const html=chart(groups)
+    assert.match(html,/wr-ranks/)
+    assert.doesNotMatch(html,/wr-wheel/)
+  }
+})
+
+test('Вместо жанра во множественном числе на билете показаны вид события и источник',()=>{
+  const generic={kind:'culture',ticket:true,status:'planned',id:'a',specific:false,date:'2026-03-15',
+    title:'Билет на Выставки',show_kind:'Выставки',provider:'Билетная касса',sources:['s']}
+  const end={...generic,id:'b',date:'2026-06-03',title:'Концерты',show_kind:'Концерты',
+    provider:'<Сервис>',venue:'Большой зал',sources:['t'],ticket_count:2}
+  const sources={s:{date:'2026-03-01'},t:{date:'2026-04-04'}}
+  for(const events of [[generic],[generic,end]]){
+    const data=assemble({...empty,events,sources})
+    const state={...newStory(),id:'culture'}
+    const html=wrapped(data,state)
+    assert.match(html,/<strong>Билет на выставку<\/strong>[\s\S]*Билетная касса/)
+    assert.doesNotMatch(html,/<strong>(?:Билет на )?(?:Выставки|Концерты)<\/strong>|<Сервис>/)
+    assert.match(information(data,state),/<strong>Билет на выставку<\/strong>/)
+    if(events.length===2){
+      assert.match(html,/<strong>Билеты на концерт<\/strong>[\s\S]*Большой зал/)
+      assert.match(html,/data-val="Выставки"/)
+    }
+  }
 })
 
 test('Один билет без жанра не дублируется и не образует искусственную категорию',()=>{

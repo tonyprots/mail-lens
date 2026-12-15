@@ -48,6 +48,11 @@ def _category(item,address):
         return ''
     if health.is_health(item):
         return ''
+    if newsletters.travel_offer(subject):
+        return ''
+    if re.match(r'^(?:ржд|rzd)\s*[:.]',subject,re.I) and re.search(r'\d\d:\d\d',subject):
+        from .life.providers import service
+        if service(domain)[0]=='rzd.ru':return 'trips'
     if registrar.is_reg(domain):
         return 'subs' if registrar.candidate(subject) else ('money' if _MONEY.search(subject) else '')
     if registrar.receipt_candidate(domain,subject):
@@ -336,6 +341,9 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     coverage=dict(examined=0,pages=0,partial=False,total=count)
     if full:coverage['unlimited']=True
     else:coverage['body_max']=max_bodies
+    reserve=(None if full else min(max_bodies//5,60)) if link and unsubscribe else 0
+    from .unsubscribe import HeaderLinks
+    headers=HeaderLinks() if reserve!=0 else None
     rows=[]
     interrupted=False
     try:
@@ -343,7 +351,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
             if full and coverage['pages']:pause(.65)
             if progress: progress(coverage.copy())
             seen=set()
-            for batch,more,partial in pages(api,folder,today):
+            for batch,more,partial in pages(api,folder,today,headers.collect if headers else None):
                 coverage['pages']+=1
                 coverage['examined']+=len(batch)
                 new=set(row['id'] for row in batch)-seen
@@ -363,7 +371,6 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     rows=[templates.redact_booking(row) for row in unique(rows)]
     coverage['partial'] |= bool(count and count!=len(rows))
     headers_complete=not coverage['partial']
-    reserve=(None if full else min(max_bodies//5,60)) if link and unsubscribe else 0
     budget=None if full else max_bodies-reserve
     # Одна классификация для отбора и разбора. Перед самим чтением read_selected
     # независимо проверит доступность заголовка и статус прочтения.
@@ -417,6 +424,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     # Итоговые рассылки строит decorate с учётом платежей, броней и заказов.
     answer=assemble(rows,today,analysis,snapshot,headers_complete,include_lists=False)
     decorate(answer,eligible,link=link)
+    if headers:headers.attach(answer,eligible)
     if reserve!=0 and (checkpoint or not (interrupted or coverage.get('reading_stopped'))):
         from .unsubscribe import enrich
         quota=None if full else min(reserve,max_bodies-coverage.get('body_requests',0))

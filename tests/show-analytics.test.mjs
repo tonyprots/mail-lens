@@ -13,7 +13,9 @@ const report={asof:'2026-12-13',mailLinks:{primary:'12345'},events:[
 test('Годы идут от ранних к поздним, основной переход ведёт к доступному письму',()=>{
   const html=shows(report)
   const years=Array.from(html.matchAll(/data-act="show-year" data-val="(\d+)"/g),m=>m[1])
-  assert.deepEqual(years,['2019','2025','2026'])
+  assert.deepEqual(years,['2025','2026'])
+  assert.match(html,/3\sсобытия/)
+  assert.match(html,/Билеты без даты события · 1/)
   assert.match(html,/data-act="letter" data-val="primary"/)
   assert.doesNotMatch(html,/Отметить посещение|Был на месте|Другие события/)
   assert.match(shows(report,{a:{mark:'star'}}),/В избранном/)

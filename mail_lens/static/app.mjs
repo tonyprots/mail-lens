@@ -862,11 +862,20 @@ function storyAction(act,val){
     })
     return
   }
-  if(act==='wr-expense'){
-    const item=expenseLinks(deck.combined)[Number(val)]
+  if(act==='wr-expense'||act==='wr-expense-detail'){
+    const links=expenseLinks(deck.combined)
+    const item=act==='wr-expense'?links[Number(val)]:links.find(link=>link.more)?.more[Number(val)]
     if(!item)return
+    if(item.more){
+      const options=item.more.map((group,i)=>`<button data-act="wr-expense-detail" data-val="${i}">
+        <span>${esc(group.name)}</span><b>${money(group.value,'RUB')}</b></button>`).join('')
+      ask('Расходы по категориям · '+reviewYear,`<div class="wr-more-expenses">${options}</div>`,'Закрыть',closeModal)
+      modal.querySelector('[data-act=back]').hidden=true
+      return
+    }
+    if(modal.open)closeModal()
     year=reviewYear;billMonth='';basis='payment';currency='all'
-    selection.expense=item.category
+    selection.expense=item.name
     return navigate('money')
   }
   if(act==='wr-genre'){

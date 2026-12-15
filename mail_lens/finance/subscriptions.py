@@ -263,6 +263,8 @@ def subscriptions(rows: list[Evidence], ledger: list[dict], today: date) -> list
     payments = set()
     already = set()
     for row in rows:
+        if row.reservation:
+            continue
         words = _FOOTER.split(row.words, maxsplit=1)[0]
         tier=named_tier(row.vendor,row.title)
         if row.balance_payment or one_time(words) or _NEWS.search(words) or not (tier or _MARKER.search(words) or _CANCEL.search(words) or _TRIAL.search(words) or product(words) or row.category=='Подписки' and online_plan(words)):

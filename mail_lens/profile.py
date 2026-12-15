@@ -496,11 +496,14 @@ def service_domain(row: dict) -> str:
 
 def _stream(subject: str, text: str) -> str:
     """Особое значение для защищённого письма. Обычная переписка даёт пустую строку."""
-    if (newsletters._SERVICE.search(subject) or _SERVICE.search(subject)
-            or (text and (newsletters._SERVICE.search(text[:250]) or _SERVICE.search(text[:250])))):
+    if text and (newsletters._SERVICE.search(text[:250]) or _SERVICE.search(text[:250])):
         return 'Служебное'
     if re.match(r'^(?:re|fw|fwd|ответ|пересл)\s*:', subject, re.I):
         return ''
+    if newsletters.travel_offer(subject):
+        return 'Акции'
+    if newsletters._SERVICE.search(subject) or _SERVICE.search(subject):
+        return 'Служебное'
     if newsletters._DIGEST.search(subject) or _DIGEST.search(subject):
         return 'Дайджест'
     if newsletters._PROMO.search(subject) or _OFFER.search(subject):

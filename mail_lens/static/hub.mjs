@@ -1,7 +1,7 @@
 import {counted,groupsBy,sum} from './model.mjs'
 import {inRubles} from './exchange.mjs'
 import {rides,duration,orders as orderLabel,shopYears,hasOrders,shopStages} from './everyday.mjs'
-import {logo} from './brands.mjs'
+import {brandMark} from './brands.mjs'
 import {latestShow,hasShows} from './shows.mjs'
 import {journeySummary} from './journeys.mjs'
 import {upcoming} from './billing.mjs'
@@ -54,7 +54,7 @@ export function rhythms(p,asof){
   return `<div class="hx-pair">${heat}<section class="hx-week"><div class="hx-stack"><h2>Больше всего писем приходит по ${week[pos]}</h2><p>${pluralize(p.active_days,'день','дня','дней')} с входящими. В среднем ${mail(Math.round(p.received/p.active_days))} за такой день.</p></div><div class="hx-daybars">${labels}</div></section></div>`
 }
 
-const avatar=(title,i)=>logo(title)?`<span class="hx-avatar">${logo(title)}</span>`:`<span aria-hidden="true" class="hx-avatar tone-${i%6}">${esc(Array.from(title.trim())[0]?.toUpperCase()||'@')}</span>`
+const avatar=(title,domain)=>`<span class="hx-avatar">${brandMark(title,domain)}</span>`
 function person(row,max){
   return `<div class="hx-person"><span>${esc(row.title)}</span><b>${n(row.count)}</b>${line(row.count,max)}</div>`
 }
@@ -68,8 +68,8 @@ export function leaders(p,r,recent=false){
     .sort((a,b)=>b[field]-a[field]).slice(0,5)
   const tabs=[['all','Всё время'],['recent','90 дней']].map(([value,label])=>
     `<button data-act="sender-period" data-val="${value}" aria-pressed="${recent===(value==='recent')}">${label}</button>`).join('')
-  const entries=rows.map((row,i)=>`<button class="hx-rank" data-act="sender" data-val="${row.idx}">
-    ${avatar(row.title,i)}<span class="hx-rank-info"><span>${esc(row.title)}</span>${line(row[field],rows[0][field])}</span><b>${n(row[field])}</b></button>`).join('')
+  const entries=rows.map(row=>`<button class="hx-rank" data-act="sender" data-val="${row.idx}">
+    ${avatar(row.title,row.domain)}<span class="hx-rank-info"><span>${esc(row.title)}</span>${line(row[field],rows[0][field])}</span><b>${n(row[field])}</b></button>`).join('')
   const frequent=rows.length?`<section class="hx-leaders"><h2>${p.services?.length?'Какие сервисы пишут чаще':'Кто пишет чаще'}</h2>${hasRecent?`<div class="db-switch">${tabs}</div>`:''}
     <div class="hx-rows">${entries}</div>
     ${p.services?.length?`<button class="hx-service-link" data-go="services">Все сервисы${arrow}</button>`:''}</section>`:''
@@ -108,10 +108,10 @@ export function directory(p,state={},showLists=true){
   const rows=group.filter(s=>!type||serviceCategory(s)===type)
   if(field!=='confirmations')rows.sort((a,b)=>b[field]-a[field])
   const limit=state.limit||15
-  const lines=rows.slice(0,limit).map((s,i)=>{
+  const lines=rows.slice(0,limit).map(s=>{
     const text=field==='confirmations'?'Последнее подтверждение · '+day(s.last_use):
       field==='gain'?mail(s.previous)+' → '+mail(s.recent):'Последнее письмо · '+day(s.last)
-    return `<button class="hx-rank" data-act="${field==='annual'?'annual-sender':'sender'}" data-val="${s.idx}">${avatar(s.title,i)}<span class="hx-rank-info"><strong>${esc(s.title)}</strong><small>${text}</small></span><b>${field==='gain'?'+':''}${n(s[field])}</b></button>`
+    return `<button class="hx-rank" data-act="${field==='annual'?'annual-sender':'sender'}" data-val="${s.idx}">${avatar(s.title,s.domain)}<span class="hx-rank-info"><strong>${esc(s.title)}</strong><small>${text}</small></span><b>${field==='gain'?'+':''}${n(s[field])}</b></button>`
   }).join('')
   const help=field==='gain'?'Сравниваем два последних периода по 90 дней. Справа указана разница в числе писем.':
     field==='confirmations'?'Считаем подтверждения в темах писем. У одного заказа их может быть несколько.':
@@ -152,7 +152,7 @@ function taxiCard(r){
     [...new Set(r.cityMentions.map(m=>m.provider))].join(', '),'Открыть письма',''):''
   const list=all.filter(t=>t.date.startsWith(year+'-'))
   const providers=[...new Set(list.map(t=>t.provider||(!t.mode?'Яндекс Go':'')).filter(Boolean))]
-  const marks=providers.slice(0,3).map(logo).join('')
+  const marks=providers.slice(0,3).map(brandMark).join('')
   const rentals=list.filter(t=>t.mode).length,taxi=list.length-rentals
   const lead=[taxi?rides(taxi)+(rentals?' на такси':''):'',rentals?pluralize(rentals,'аренда','аренды','аренд'):''].filter(Boolean).join(' · ')
   const total=key=>!(rentals&&taxi)&&list.every(t=>t[key]>0)?list.reduce((v,t)=>v+t[key],0):0
@@ -174,7 +174,7 @@ function ordersCard(r,legacy){
   const count=shops.reduce((v,s)=>v+s.count,0)
   const records=(r.shopRecords||[]).flatMap(shopStages).filter(s=>s.date.startsWith(year+'-')&&s.date<=r.asof)
   const titles=[...new Set([...shops,...records].map(s=>s.title))]
-  const marks=titles.slice(0,4).map(logo).join('')
+  const marks=titles.slice(0,4).map(brandMark).join('')
   const kind=records[0]?.kind
   const unit=records.every(s=>s.kind===kind)&&shopUnits.get(kind)
   const lead=count?orderLabel(count):pluralize(records.length,...(unit||['уведомление','уведомления','уведомлений']))
@@ -188,19 +188,20 @@ export function highlights(r,d,orders){
   const paid=bills[0]
   const plans=r.subscriptions.filter(x=>!x.history_only&&x.status!=='cancelled')
   const list=bills.length?bills:plans.length?plans:r.subscriptions
-  const knownLogos=[...new Set(list.map(p=>p.title))].slice(0,3).map(logo).join('')
+  const knownLogos=[...new Set(list.map(p=>p.title))].slice(0,3).map(brandMark).join('')
   const bill=!list.length?'':more('subscriptions',paid?'Ближайшие списания':plans.length?'Подписки':'История подписок',
     paid?[day(paid.next_date,true),money(paid.amount,paid.currency)].filter(Boolean).join(' · '):pluralize(list.length,'подписка','подписки','подписок'),
     paid?paid.title+(paid.next_estimated?' · прогноз по сроку подписки':' · дата из письма'):list.slice(0,3).map(p=>p.title).join(', '),
     'Посмотреть подписки',knownLogos?`<span class="hx-logos">${knownLogos}</span>`:'')
   const streams=r.lists.filter(x=>x.recent>0)
   const all=streams.reduce((v,s)=>v+s.recent,0)
-  const frequent=groupsBy(streams,s=>s.title).map(([title,items])=>({title,count:items.reduce((v,s)=>v+s.recent,0)}))
+  const frequent=groupsBy(streams,s=>s.title).map(([title,items])=>({title,sources:items[0].sources,count:items.reduce((v,s)=>v+s.recent,0)}))
     .sort((a,b)=>b.count-a.count).slice(0,3)
-  const icons=frequent.map(s=>logo(s.title)).join('')
+  const featured=all?frequent:r.lists.slice(0,3)
+  const icons=featured.map(s=>brandMark(s.title,r.sources?.[s.sources?.[0]]?.domain)).join('')
   const newsletters=!r.lists.length?'':more('lists',all?'Рассылки за 30 дней':'История рассылок',
     all?mail(all):pluralize(r.lists.length,'рассылка','рассылки','рассылок'),
-    (all?frequent:r.lists.slice(0,3)).map(x=>x.title).join(', '),'Разобрать рассылки',icons?`<span class="hx-logos">${icons}</span>`:'')
+    featured.map(x=>x.title).join(', '),'Разобрать рассылки',icons?`<span class="hx-logos">${icons}</span>`:'')
   const latest=journeySummary(r,d)
   const trip=!latest?'':more('life',!latest.date?'Письма о поездках':latest.date<=r.asof?'Последний маршрут':'Ближайшая поездка',
     latest.title||'Маршрут без даты',day(latest.date),'Открыть поездки')
@@ -298,14 +299,14 @@ export function listsPage(r,d,state={},optOut={},links={}){
   const figure=bars.some(Boolean)?`<figure><svg viewBox="0 0 476 86" role="img" aria-label="Писем от рассылок по дням">${plot}</svg><figcaption class="hx-key"><span>${day(start,true)}</span><span>${day(r.asof,true)}</span></figcaption></figure>`:''
   const hero=total?`<div class="hx-listhead"><div class="hx-stack"><h2>За последние 30 дней</h2><strong class="hx-number">${mail(total)}</strong><p>${pluralize(recent.length,'рассылка','рассылки','рассылок')}${unread?' · непрочитанных писем '+n(unread):''}</p></div>${figure}</div>`:''
   const tabs=groups.map(([key,title])=>`<button data-act="stream-scope" data-val="${key}" aria-pressed="${key===scope}">${title}</button>`).join('')
-  const lines=page.map((s,i)=>{
+  const lines=page.map(s=>{
     const {ref,live}=latestIssue(s,r.sources,links)
     const letter=r.sources[ref]||{}
     const status=d[s.id]?.mark
     const target=optOut[s.id]
     const unsubscribe=target?`<button data-act="unsubscribe" data-val="${s.id}" title="${target.review?'Сначала проверьте сайт рассылки':'Рассылка может отключиться сразу'}">${target.review?'Проверить отписку':'Отписаться ↗'}</button>`:
       live?`<button data-act="letter" data-val="${ref}" title="Откроется выпуск в Яндекс Почте. Отписаться можно в самом письме.">Отписаться в Почте</button>`:''
-    return `<article class="hx-stream">${avatar(s.title,i)}<div class="hx-stack"><h3>${esc(s.title)}</h3>
+    return `<article class="hx-stream">${avatar(s.title,letter.domain)}<div class="hx-stack"><h3>${esc(s.title)}</h3>
       ${all?s.last||letter.date?`<small>Последнее письмо ${day(s.last||letter.date)}</small>`:'':`<small>${mail(s.recent)}${s.unread?' · непрочитанных '+n(s.unread):''}</small>`}
       ${ref?`<button class="hx-example" data-act="letter" data-val="${ref}">${esc(letter.subject||'Посмотреть письмо')}${arrow}</button>`:''}</div>
       <div class="actions"><button data-act="keep-stream" data-val="${s.id}" aria-pressed="${status==='keep'}">${status==='keep'?'✓ Оставлено':'Оставить'}</button>

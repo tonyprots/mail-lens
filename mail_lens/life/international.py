@@ -283,8 +283,8 @@ def _day_of(line,posted):
 
 
 _CONFIRMED_STAY=re.compile(
-    r'\b(?:бронирование|бронь)(?: проживания)? в (.{2,95}?) (?:успешно )?подтвержден[оа]\b|'
-    r'\b(?:booking|reservation|stay) at (.{2,95}?) (?:is |has been )?confirmed\b|'
+    r'\b(?:бронирование|бронь)(?: проживания)? в (.{2,95}?) (?:успешно )?(?:подтвержд[её]н[оа]|отмен[её]н[оа]|аннулирован[оа])\b|'
+    r'\b(?:booking|reservation|stay) at (.{2,95}?) (?:is |has been |was )?(?:confirmed|cancelled|canceled)\b|'
     r'^(.{2,95}?) (?:ожидает вас|ждёт вас|ждет вас|is expecting you|[—–-] ваше проживание)\b',re.I|re.M)
 _PROPERTY_HEADER=re.compile(r'^(?:информация (?:об объекте размещения|об отеле|о гостинице)|'
                             r'объект размещения|ваш отель|property details|hotel information|accommodation details)'

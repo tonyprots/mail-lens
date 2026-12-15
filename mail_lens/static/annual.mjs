@@ -80,8 +80,7 @@ function summarize(code,items,edits){
   }).map(([name,group])=>({name,value:sum(group)})).sort((a,b)=>b.value-a.value)
   const positive=groups.filter(g=>g.value>0)
   const base=total(positive,'value')
-  const chart=positive.slice(0,4)
-  if(positive.length>4)chart.push({name:'Остальные',value:base-total(chart,'value')})
+  const chart=expenseLinks({groups}).map(({name,value})=>({name,value}))
   return {code,net:sum(items),base,chart,groups,items:items.slice().sort((a,b)=>b.date.localeCompare(a.date))}
 }
 
@@ -91,12 +90,20 @@ function topServices(rows,field){
     .sort((a,b)=>b.count-a.count).slice(0,3)
 }
 
+const plural=new Intl.PluralRules('ru')
 export function expenseLinks(combined){
   const groups=combined.groups.filter(g=>g.value>0)
-  const front=groups.filter(g=>g.name!=='Без категории').slice(0,4)
-  const rest=groups.filter(g=>!front.includes(g))
-  const links=front.map(g=>({...g,category:g.name}))
-  if(rest.length)links.push({name:'Остальные расходы',value:total(rest,'value'),category:rest.map(g=>g.name)})
+  const unknown=groups.find(g=>g.name==='Без категории')
+  const known=groups.filter(g=>g!==unknown)
+  const slots=unknown?4:5
+  const shown=known.length>slots?slots-1:known.length
+  const links=known.slice(0,shown).map(g=>({...g,category:g.name}))
+  if(known.length>shown){
+    const more=known.slice(shown)
+    const label=({one:'категория',few:'категории',many:'категорий'})[plural.select(more.length)]
+    links.push({name:`Ещё ${more.length} ${label}`,value:total(more,'value'),more})
+  }
+  if(unknown)links.push({...unknown,category:unknown.name})
   return links
 }
 
@@ -117,8 +124,14 @@ export function assemble(r,edits={},selected,years=reviewYears(r,edits)){
     !['done','keep'].includes(edits[s.id]?.mark))
   const actions={messages:total(streams,'recent'),streams:streams.length,subscriptions:subscriptions.length}
   const brands={lists:topServices(streams,'recent'),subscriptions:topServices(subscriptions)}
-  const everyday=activity(r,year)
-  if(everyday?.shops.length)everyday.spending=shopSpending(r,year,edits)
+  let everyday=activity(r,year)
+  if(everyday?.shops.length||r.shopRecords?.some(record=>record.date.startsWith(year+'-')&&record.date<=r.asof)){
+    const spending=shopSpending(r,year,edits)
+    if(everyday?.shops.length||spending.groups.some(g=>g.amount>0)){
+      everyday??={year,shops:[],orderCount:0,all:[]}
+      everyday.spending=spending
+    }
+  }
   const city=cityYear(r,mail.through,year)
   const slides=['cover']
   if(mail.received||mail.sent)slides.push('mail')
@@ -127,7 +140,7 @@ export function assemble(r,edits={},selected,years=reviewYears(r,edits)){
   if(travel)slides.push('travel')
   if(everyday?.all.length)slides.push('everyday')
   if(city)slides.push('city')
-  if(everyday?.shops.length)slides.push('shopping')
+  if(everyday?.spending)slides.push('shopping')
   if(culture)slides.push('culture')
   if(paid.some(o=>o.amount))slides.push('money')
   if(actions.messages||actions.subscriptions)slides.push('next')

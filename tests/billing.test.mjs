@@ -64,6 +64,15 @@ test('Пустой отчёт не создаёт платежи и тарифы
   }
 })
 
+test('Отмечаем отсутствие текста только если его нет у всех писем по чеку',()=>{
+  const item={...operation,category:'Без категории'}
+  const sources={s:{date:item.date,body:false},t:{date:item.date,body:true}}
+  const data={...report,sources,operations:[item,{...item,id:'z',sources:['s','t']}]}
+  assert.match(billing(data),/Для 1 из 2 чеков видны только темы писем/)
+  assert.match(billing({...data,operations:[item]}),/Видны только темы писем/)
+  assert.doesNotMatch(billing({...data,sources:report.sources}),/темы писем/)
+})
+
 test('В диаграмме только известные категории, в сумме все покупки. Пометка меняет распределение',()=>{
   const uncertain=['Продавец не определён','Без категории','Нужно уточнить покупку'].map((category,i)=>
     ({...operation,id:String(i),category,amount:4100}))

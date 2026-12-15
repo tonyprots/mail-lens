@@ -108,6 +108,52 @@ class FullScanTests(unittest.TestCase):
         self.assertEqual(result['coverage']['body_requests'],65)
         self.assertCountEqual(result['optOut'].values(),urls)
 
+    def test_price_alerts_are_newsletters_and_use_an_older_read_issue(self):
+        sender='news@freshmail.example'
+        url='https://freshmail.example/unsubscribe/link'
+        rows=[
+            header(52000,OLD,'Нашли авиабилеты по подписке на рейс',sender),
+            header(52001,'2026-12-10','Билет Москва — Казань за 9 800 ₽',sender,False),
+            header(52002,'2026-12-11','Дешёвые авиабилеты: Москва — Сочи, 10.12.2026',sender,False),
+            header(52003,'2026-12-12','Авиабилеты подешевели',sender,False),
+            header(52004,DAY,'Flight price alert: London — Paris from £20',sender,False),
+        ]
+        api=Inbox(rows,{'52000':f'[Отписаться от всех писем]({url})'})
+        result=api.scan(None)
+        self.assertEqual(api.read,['52000'])
+        stream,=result['lists']
+        self.assertEqual((stream['kind'],stream['count']),('Акции',5))
+        self.assertEqual(result['optOut'],{stream['id']:url})
+        for field in ('events','travelHints','trips','subscriptions'):
+            self.assertFalse(result[field])
+
+    def test_price_alert_does_not_add_routes_even_if_body_lists_several_destinations(self):
+        from mail_lens.life import analyze
+        from mail_lens import newsletters
+        row=header(52005,DAY,'Авиабилеты подешевели','news@aviasales.ru')
+        api=Inbox([row],{})
+        self.assertFalse(api.scan(None)['trips'])
+        self.assertFalse(api.read)
+        row['text']='Москва — Казань 10.12.2026\nМосква — Сочи 11.12.2026\nКазань — Пермь 12.12.2026'
+        self.assertFalse(analyze([row])['events'])
+        for title in ('Билет № 111111 за 1200 ₽','Чек за авиабилет за 20 000 ₽',
+                      'Ваш билет за 1250 ₽','Регистрация на рейс за 20 €',
+                      'Your flight from London to Paris','Flight confirmation for $600',
+                      'Билеты в кино по подписке. Сеанс 15.12.2026 в 19:00',
+                      'Билеты на спектакль «Мы нашли друг друга»','Flight e-ticket for $200',
+                      'Flight itinerary for $300','Flight PNR ABCDEF for $250',
+                      'Авторизация. Билет за 100 ₽','Билет в музей куплен за 800 ₽'):
+            self.assertFalse(newsletters.travel_offer(title),title)
+            self.assertFalse(newsletters.ticket_offer(title),title)
+
+    def test_ticket_subject_and_body_describe_one_leg_and_the_time_is_kept(self):
+        row=header(52006,DAY,'Авиабилеты: Москва — Казань 10.12.2026','news@aviasales.ru')
+        api=Inbox([row],{'52006':'Москва — Казань\nВылет: 10.12.2026 10:00'})
+        result=api.scan(None)
+        event,=result['events']
+        self.assertEqual((event['kind'],event['status'],event['time']),('flight','planned','10:00'))
+        self.assertEqual(len(result['trips']),1)
+
     def test_one_list_per_address_when_display_name_changes_or_disappears(self):
         address='news@freshmail.example'
         url='https://freshmail.example/unsubscribe/example'

@@ -6,16 +6,10 @@
 .hx-rank:not(:disabled):hover{background:transparent;color:var(--accent)}
 .hx-rank-info{display:grid;gap:8px;overflow-wrap:anywhere;min-width:0}
 .hx-rank b{font-size:14px}
-.hx-avatar{height:38px;width:38px;border-radius:50%;display:grid;place-items:center;flex:none;font-size:17px;font-weight:600;line-height:1.2}
+.hx-avatar{height:38px;width:38px;display:grid;place-items:center;flex:none}
 .hx-avatar>svg{width:100%;height:100%}
 .hx-action .hx-logos{display:flex;gap:10px}
 .hx-action .hx-logos svg{width:36px;height:36px}
-.tone-0{color:#2047ab;background:#dce7ff}
-.tone-1{color:#95392d;background:#ffe0db}
-.tone-2{color:#316760;background:#d0f0eb}
-.tone-3{color:#63408d;background:#ebdffc}
-.tone-4{color:#36567f;background:#d8e9f9}
-.tone-5{color:#89365e;background:#ffe2f2}
 .hx-person{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 14px;align-items:baseline;color:var(--ink);font-size:15px;line-height:1.28}
 .hx-person span{overflow-wrap:anywhere}
 .hx-rule{color:var(--accent);height:6px;grid-column:1/-1;width:100%}

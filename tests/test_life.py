@@ -240,7 +240,42 @@ class TemplateTests(unittest.TestCase):
         self.assertTrue(single['shared_route'])
         self.assertEqual(single['events'],['one','two'])
         self.assertEqual(single['sources'],['a','b'])
-        self.assertEqual(len(_trips([first,dict(second,time='17:30')])),2)
+        self.assertEqual(len(_trips([first,dict(second,time='17:30')])),1)
+        self.assertEqual(len(_trips([dict(first,time='09:00'),dict(second,time='17:30')])),2)
+
+    def test_partial_leg_and_overnight_ticket_link_to_same_hotel(self):
+        from mail_lens.life import _trips
+        train,hotel = analyze(example()[:2])["events"]
+        second=dict(train,id="summary",time="",end="",sources=["summary"])
+        trip, = _trips([train,hotel,second])
+        self.assertCountEqual(trip["sources"],["train","hotel","summary"])
+
+    def test_train_return_in_bilingual_subject_matches_only_same_train(self):
+        train=example()[0]
+        for route in ("07.05.2026, 23:10, Москва — Казань",
+                      "07.05.2026 в 23:10 Москва — 08.05.2026 08:15 Казань"):
+            refund=mail("return",f"РЖД: {route}. Возврат | RZD REFUND","Сведения о поездке","rzd.ru","2026-03-01")
+            result=analyze([refund,train])
+            self.assertFalse(result["trips"])
+            event,=result["events"]
+            self.assertEqual(event["status"],"cancelled")
+            self.assertEqual(event["sources"],["train","return"])
+            different=dict(refund,subject=refund["subject"].replace("23:10","23:15"))
+            self.assertEqual(len(analyze([different,train])["trips"]),1)
+
+    def test_hotel_cancel_without_id_requires_unique_property_and_both_dates(self):
+        dates="Check-in: 08.05.2026\nCheck-out: 10.05.2026"
+        booking=mail("stay","Your booking at River Hotel is confirmed","City: Paris\n"+dates,"booking.com")
+        for subject in ("Your booking at River Hotel was cancelled","Бронирование в River Hotel отменено"):
+            notice=mail("notice",subject,dates,"booking.com","2026-03-01")
+            result=analyze([booking,notice])
+            self.assertFalse(result["trips"])
+            self.assertEqual(result["events"][0]["sources"],["stay","notice"])
+            other=dict(booking,id="other",text="City: Berlin\n"+dates)
+            self.assertEqual(len(analyze([booking,other,notice])["trips"]),2)
+            for change in (dict(text="Check-in: 08.05.2026"),dict(text=dates.replace("10.05","11.05")),
+                           dict(subject=subject.replace("River","Forest")),dict(text="City: Berlin\n"+dates)):
+                self.assertEqual(len(analyze([booking,dict(notice,**change)])["trips"]),1)
 
     def test_roundtrip_and_unspecified_cancellation(self):
         ticket = mail("rt", "Авиабилеты. Заказ № RT-2000",

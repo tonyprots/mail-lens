@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {assemble} from '../mail_lens/static/annual.mjs'
 import {newStory,wrapped,information,stampOptions} from '../mail_lens/static/wrapped.mjs'
-import {logo} from '../mail_lens/static/brands.mjs'
+import {brandMark,logo} from '../mail_lens/static/brands.mjs'
 import {listsPage,unsubscribeTargets} from '../mail_lens/static/hub.mjs'
 import {inRubles} from '../mail_lens/static/exchange.mjs'
 import {billing,billingPeriod,reminderOn} from '../mail_lens/static/billing.mjs'
@@ -83,7 +83,7 @@ test('Рассылки объединяются по сервису, истор�
   assert.equal(d.brands.lists[0].count,6)
   assert.equal(logo('__proto__'),'')
   const out=wrapped(d,{...newStory(),id:'next'})
-  assert.equal((out.match(/viewBox="0 0 48 48"/g)||[]).length,2)
+  assert.equal((out.match(/viewBox="0 0 48 48"/g)||[]).length,3)
   assert.doesNotMatch(out,/<img|href=| src=|<script/)
   assert.match(out,/&lt;img&gt;/)
 })
@@ -164,4 +164,21 @@ test('Для тарифов одного сервиса используется
     assert.equal(logo(name),'')
   }
   assert.equal(logo('Яндекс Плюс · <test>'),logo('Яндекс Плюс'))
+})
+
+test('Аватар выбирается по известному имени, домену либо безопасным инициалам',()=>{
+  assert.equal(brandMark('Яндекс Плюс','news.tbank.ru'),logo('Яндекс Плюс'))
+  assert.equal(brandMark('Клуб','News.Aviasales.ru.'),logo('Aviasales'))
+  assert.equal(brandMark('Яндекс Такси'),logo('Яндекс Go'))
+  assert.equal(brandMark('mail.booking.com'),logo('Booking.com'))
+  const initials=brandMark('«Мой театр»')
+  assert.match(initials,/>МТ<\/text>/)
+  assert.equal(brandMark('«МОЙ ТЕАТР»','notgithub.com'),initials)
+  assert.equal(brandMark('«Мой театр»','github.com.example.org'),initials)
+  for(const name of ['  ','&','<svg onload=bad()>','🧡','<script>','__proto__','Привет <img>']){
+    const mark=brandMark(name)
+    assert.match(mark,/^<svg [^>]+aria-hidden="true"/)
+    assert.doesNotMatch(mark,/<(?:script|image|img|use|foreignObject)\b|\bhref=|url\(|onload=/i)
+    assert.match(mark,/>[\p{L}\p{Nd}@]{1,2}<\/text>/u)
+  }
 })

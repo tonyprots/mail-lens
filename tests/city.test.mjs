@@ -119,7 +119,7 @@ test('Возврат без покупки не называется оплат�
   const record={...fields,title:'Лавка',kind:'return',status:'refund'}
   const payment={...fields,id:'p',status:'confirmed'}
   const html=ordersPage({...empty,sources:{g:{date}},shopRecords:[record],operations:[payment]})
-  assert.match(html,/Возвраты по чекам/)
+  assert.match(html,/Вернулось по чекам/)
   assert.match(html,/-213\s₽/)
   assert.doesNotMatch(html,/Оплачено по чекам|История заказов|ev-spark/)
 })

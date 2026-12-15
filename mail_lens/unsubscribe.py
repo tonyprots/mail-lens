@@ -4,14 +4,14 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit, unquote
 from .yandex import _field, _single_item
 
-_MAIL_RU=(r'(?:получения )?(?:(?:этой|этих|всех|наших|нашей) )?'
-          r'(?:(?:рекламных|информационных|электронных|новостных|маркетинговых|рекламной|новостной) )?'
+_MAIL_RU=(r'(?:получения )?(?:всех )?(?:(?:этой|этих|наших|нашей|ваших|данной|таких) )?'
+          r'(?:(?:рекламных|информационных|электронных|новостных|маркетинговых|рекламной|новостной|почтовой|информационной|email|e-mail) )?'
           r'(?:рассыл(?:ки|ок)|писем|уведомлений|сообщений|рекламы|новостей)')
 _MAIL_EN=(r'(?:(?:this|these|all|our|all our|the) )?(?:(?:marketing|promotional|email|mailing) )?'
           r'(?:e-?mails?|newsletters?|messages?|lists?|updates|notifications)')
 _MARK=re.compile(r'(?:(?:отписаться|отписка)(?: от '+_MAIL_RU+r')?|отказаться от '+_MAIL_RU+
                  r'|(?:click here to |manage (?:your )?(?:email )?preferences or )?'
-                 r'(?:unsubscribe|opt[ -]?out)(?: (?:from|of) '+_MAIL_EN+r')?|stop receiving '+_MAIL_EN+r')',re.I)
+                 r'(?:unsubscribe|opt[ -]?out)(?: here| (?:from|of) '+_MAIL_EN+r')?|stop receiving '+_MAIL_EN+r')',re.I)
 _NEGATION=re.compile(r"(?:^|\s)(?:не|не нужно|нельзя|не хотите|not|don't|don’t|never)\s*$",re.I)
 _PATH=re.compile(r'(?:^|[^a-z])(?:unsub(?:scribe|scription)?|opt[-_]?out|отписаться)(?:[^a-z]|$)',re.I)
 _PLATFORMS=('sendsay.ru','list-manage.com','kmail-lists.com','kit-mail3.com')
@@ -127,13 +127,32 @@ class _Links(HTMLParser):
             return
         if self.link and tag=='a':
             label=' '.join(''.join(self.label).split())
-            if label.lower() in ('здесь','тут','по этой ссылке','here'):
-                phrase=re.sub(r' (?:можно|можете|вы можете)$','',self.prefix,flags=re.I)
+            if label.lower() in ('здесь','тут','по этой ссылке','here','click here'):
+                phrase=re.sub(r' (?:можно|можете|вы можете)$','',self.prefix.rstrip(' :,'),flags=re.I)
                 if _MARK.fullmatch(phrase):
                     label=phrase
             if not _NEGATION.search(self.prefix):
                 self.pairs.append((self.link,label))
             self.link=''
+
+def _header_urls(item,domain):
+    """Только явный List-Unsubscribe проверенного письма, не произвольные строки его текста."""
+    headers=_field(item,'headers','message_headers')
+    fields=[_field(item,'list_unsubscribe')]
+    if isinstance(headers,dict):
+        fields.append(_field(headers,'list_unsubscribe'))
+    elif isinstance(headers,list):
+        for header in headers:
+            name=_field(header,'name','key')
+            if isinstance(name,str) and name.casefold()=='list-unsubscribe':
+                fields.append(_field(header,'value'))
+    for field in fields:
+        for value in field if isinstance(field,list) else [field]:
+            if not isinstance(value,str):continue
+            for url in re.findall(r'<(https://[^\s<>]+)>',value):
+                if (checked(url,domain) or reviewed(url,domain)) and _PATH.search(unquote(urlsplit(url).path)):
+                    yield url
+
 
 def _extract(raw,mid,domain):
     from .health import is_health
@@ -144,12 +163,8 @@ def _extract(raw,mid,domain):
         if not isinstance(value,dict):
             break
         item=_single_item(value,mid)
-        field=_field(item,'list_unsubscribe','List-Unsubscribe',default='')
-        if isinstance(field,str):
-            for url in re.findall(r'<(https://[^>]+)>',field):
-                if (checked(url,domain) or reviewed(url,domain)) and _PATH.search(unquote(urlsplit(url).path)):
-                    pairs.append((url,'unsubscribe'))
-        value=_field(item,'html','html_body','body_html','body','text','content','message')
+        pairs.extend((url,'unsubscribe') for url in _header_urls(item,domain))
+        value=_field(item,'html','html_body','body_html','body','text','content','message','plain','text_body')
     if not isinstance(value,str):
         return classify_pairs(pairs,domain)
     body=value[:1000000]
@@ -172,13 +187,53 @@ def extract(raw,mid,domain):
     return _extract(raw,mid,domain)[0]
 
 
-def _candidate(row):
+def _candidate(row,*,header=False):
     from .health import is_health
     from .profile import _stream
-    from .insights import _PROTECT
-    subject=row.get('subject','')
-    return (row.get('is_read') is True and not row.get('sent') and not row.get('medical')
-            and not _PROTECT.search(subject) and _stream(subject,'')!='Служебное' and not is_health(row))
+    from .insights import protected_subject
+    subject=row.get('subject') or ''
+    return ((header or row.get('is_read') is True) and not row.get('sent') and not row.get('medical')
+            and not re.match(r'^(?:re|fw|fwd|ответ|пересл)\s*:',subject,re.I)
+            and not protected_subject(subject) and _stream(subject,'')!='Служебное' and not is_health(row))
+
+
+class HeaderLinks:
+    """Проверяем только заголовок. Ссылки не попадают в историю писем или контрольную точку."""
+    def __init__(self):
+        self.found={}
+
+    def collect(self,row,item):
+        from .yandex import _key
+        if not isinstance(item,dict) or not any(isinstance(k,str) and _key(k) in
+                ('headers','messageheaders','listunsubscribe') for k in item):return
+        from .newsletters import address
+        domain=address(row['sender']).partition('@')[2]
+        if not domain:return
+        pair=classify_pairs(((url,'unsubscribe') for url in _header_urls(item,domain)),domain)
+        if any(pair):self.found.setdefault(row['id'],(row,domain,pair))
+
+    def attach(self,summary,rows):
+        if not self.found or summary.get('mode')!='general':return
+        from .insights import _RECEIPT
+        from .intake import key
+        options={}
+        for row in rows:
+            mid=row['id']
+            if mid not in self.found:continue
+            original,domain,pair=self.found[mid]
+            ref=key('mail',mid)
+            if (original is row and summary.get('mailLinks',{}).get(ref)==mid
+                    and summary['sources'][ref]['domain']==domain and not _RECEIPT.search(domain)
+                    and _candidate(row,header=True)):
+                options[ref]=pair
+        for target in summary.get('lists',[]):
+            links=[options[k] for k in target['sources'] if k in options]
+            if not links:continue
+            url,external=max(links,key=lambda pair:bool(pair[0]))
+            table='optOut' if url else 'optOutReview'
+            summary.setdefault(table,{})[target['id']]=url or external
+            coverage=summary['coverage']
+            coverage['newsletter_headers']=coverage.get('newsletter_headers',0)+1
 
 
 def remember(known,row,raw):
@@ -209,8 +264,16 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
     usage=summary['coverage']
     schema=None
     for target in summary.get('lists',[]):
-        ref=next((k for k in target['sources'] if k in seen and k in links
-                  and not _RECEIPT.search(summary['sources'][k]['domain'])),None)
+        if target['id'] in summary.get('optOut',{}) or target['id'] in summary.get('optOutReview',{}):
+            continue
+        options=[k for k in target['sources'] if k in seen and k in links
+                 and not _RECEIPT.search(summary['sources'][k]['domain'])]
+        # Не тратим запрос, если в ходе того же разбора уже нашли явную отписку.
+        def rank(k):
+            cached=(known or {}).get((links[k],summary['sources'][k]['domain']))
+            if cached and any(cached):return 0 if cached[0] else 1
+            return 2 if cached is None else 3
+        ref=min(options,key=rank,default=None)
         if not ref:
             continue
         mid=links[ref]

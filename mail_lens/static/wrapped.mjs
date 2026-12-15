@@ -1,6 +1,6 @@
 import {eligible,mailYear,expenseLinks} from './annual.mjs'
 import {cabArt,rides,orders,shopRows,duration} from './everyday.mjs'
-import {logo} from './brands.mjs'
+import {brandMark} from './brands.mjs'
 import {labels} from './model.mjs'
 import {momentMap} from './journeys.mjs'
 import {envelopeArt,cityArt} from './art.mjs'
@@ -109,7 +109,7 @@ function calendar({mail:m}){
 
 function services({mail:m,hasDirectory,yearDirectory}){
   const top=m.senders[0]
-  const rows=m.senders.map(row=>`<div class="wr-rank"><div class="wr-line"><span>${logo(row.name)}${esc(row.name)}</span><b>${n(row.count)}</b></div>
+  const rows=m.senders.map(row=>`<div class="wr-rank"><div class="wr-line"><span>${brandMark(row.name)}${esc(row.name)}</span><b>${n(row.count)}</b></div>
     <svg viewBox="0 0 400 12" preserveAspectRatio="none" aria-hidden="true"><rect width="400" height="12" rx="6" fill="currentColor" opacity=".12"/><rect width="${Math.max(3,400*row.count/top.count)}" height="12" rx="6" fill="currentColor"/></svg></div>`).join('')
   return intro(m.senders.length===1?'Письма от сервиса':'Кто писал чаще всех',`${esc(top.name)} — ${mail(top.count)}. Это ${Math.round(100*top.count/m.received)||'меньше 1'}% входящих за год.`,
     yearDirectory?jump('services','Сервисы за '+m.year):hasDirectory?jump('services','Сервисы за всё время'):'')+
@@ -218,9 +218,10 @@ function city({city:c}){
 
 function shopping({everyday:a}){
   const counted=a.shops
+  const {largest,detail,groups=[],checkout}=a.spending||{}
   const store=counted.length===1?counted[0].title:''
   const source=store==='Яндекс Маркет'?' на Яндекс Маркете':store?' · '+esc(store):' · '+words(counted.length,'магазин','магазина','магазинов')
-  const lead=orders(a.orderCount)+source
+  const lead=counted.length?orders(a.orderCount)+source:'По чекам · '+words(groups.length,'магазин','магазина','магазинов')
   const art=`<svg class="wr-parcel" viewBox="0 0 340 164" aria-hidden="true">
     <ellipse cx="176" cy="147" rx="150" ry="9" fill="#edc485"/>
     <path d="M56 48 143 14l92 25-92 34Z" fill="#ffb745"/><path d="M56 48l87 25v74l-87-26Z" fill="#f57b32"/>
@@ -231,22 +232,26 @@ function shopping({everyday:a}){
     <path d="M218 93V72a19 19 0 0 1 38 0v21" stroke="#143789" stroke-width="7" stroke-linecap="round" fill="none"/>
     <path d="M224 112q16 23 32 0" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
     <path d="M33 8q0 18-18 18 18 0 18 18 0-18 18-18-18 0-18-18M292 22q0 16-16 16 16 0 16 16 0-16 16-16-16 0-16-16" fill="#ee562a"/></svg>`
-  const {largest,groups=[],checkout}=a.spending||{}
   const record=largest||checkout
-  const highlight=record?`<div class="wr-record"><span>${largest?'Самый большой чек':'Цена при оформлении'} · ${esc(record.title)}</span>
-    <strong>${fmt(record.amount,'RUB')}</strong></div>`:''
+  const goods=detail?.goods||[]
+  const purchase=goods.length?`<b>${esc(goods[0])}${goods.length>1?' и ещё '+n(goods.length-1):''}</b>`:''
+  const highlight=record?`<div class="wr-record"><span>${largest?'Крупнейшая оплата':'Цена при оформлении'}</span>
+    <strong>${fmt(record.amount,'RUB')}</strong>${purchase}<span>${esc(record.title)}${largest?.advance?' · предоплата':''}</span></div>`:''
   const amounts=groups.slice(0,3).map(g=>{
-    const note=g.refund?'С учётом возвратов':g.advance===g.amount?'Предоплата':g.advance?'Включая предоплату':''
-    return `<div class="ev-shop">${logo(g.title)}<strong>${esc(g.title)}${note?'<small>'+note+'</small>':''}</strong><span>${fmt(g.amount,'RUB')}</span></div>`
+    const showAdvance=g.advance&&!(g.title===largest?.title&&largest?.advance)
+    const note=!showAdvance?'':g.advance===g.amount+g.refund?'Предоплата':'Включая предоплату'
+    return `<div class="ev-shop">${brandMark(g.title)}<strong>${esc(g.title)}${note?'<small>'+note+'</small>':''}</strong><span>${fmt(g.amount,'RUB')}</span></div>`
   }).join('')
-  const payments=amounts?`<div class="wr-paid"><h2>По чекам</h2>${amounts}</div>`:''
-  const shops=shopRows(counted.slice(0,payments?3:2),!payments)
+  const payments=amounts?`<div class="wr-paid"><h2>${groups.length>3?'Лидеры по сумме оплат':'По сумме оплат'}</h2>${amounts}</div>`:''
+  const shops=(payments&&counted.length?`<h2>${counted.length>3?'Лидеры по числу заказов':'По числу заказов'}</h2>`:'')+
+    shopRows(counted.slice(0,payments?3:2),!payments)
   return intro('Покупки года',lead,highlight+button('wr-shopping','К магазинам'+arrow(1),'','class="wr-jump"'))+
     `<div class="wr-cart">${art}<div class="wr-shops">${shops}${payments}</div></div>`
 }
 
 function showTicket(e,caption){
-  const where=[e.venue,e.city,e.category].find(x=>x&&x!==e.title&&x!=='Жанр не указан')
+  const genre=/^(?:Электронный билет|Билеты? )/.test(e.title)?'':e.category
+  const where=[e.venue,e.city,e.provider,e.time,genre].find(x=>x&&x!==e.title&&x!=='Жанр не указан')
   const open=button('letter',icon('M5 19 19 5M6 5h13v13',20),e.source,
     `aria-label="Открыть письмо о событии ${esc(e.title)}" title="Открыть письмо"`)
   return `<article class="wr-ticket">
@@ -255,6 +260,36 @@ function showTicket(e,caption){
     <div class="wr-tear"><p>${esc(where)}</p>${open}</div>
   </article>`
 }
+// Кольцо показывает весь состав. Если часть событий без жанра или сегменты
+// получаются слишком мелкими, сравниваем видимые жанры по количеству.
+function genreChart(types,total){
+  if(types.length<2)return ''
+  if(types.length>3||types.reduce((sum,g)=>sum+g.count,0)!==total||types.some(g=>g.count/total<.045))
+    return ranks(types.slice(0,3),'wr-genre')
+  const colors=['#d94716','#2756bd','#087766']
+  let start=0
+  const slices=types.map(({count},i)=>{
+    const share=count*100/total
+    const arc=`<circle cx="60" cy="60" r="46" pathLength="100" stroke="${colors[i]}" stroke-dasharray="${share-1} 100" stroke-dashoffset="${-start-.5}"/>`
+    start+=share
+    return arc
+  }).join('')
+  const legend=types.map(({name,count},i)=>button('wr-genre',
+    `<svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="${colors[i]}"/></svg><span>${esc(name)}</span><b>${n(count)}</b>`,
+    name,'class="wr-genre-key"')).join('')
+  return `<div class="wr-genres">
+    <svg class="wr-wheel" viewBox="0 0 120 120" aria-hidden="true">
+      <g transform="rotate(-72 60 60)" fill="none" stroke-width="24">${slices}</g>
+      <g transform="rotate(-17 60 60)">
+        <path d="M37 47h46v10a4 4 0 0 0 0 8v10H37V65a4 4 0 0 0 0-8Z" fill="#762c19"/>
+        <path d="M37 45h46v10a4 4 0 0 0 0 8v10H37V63a4 4 0 0 0 0-8Z" fill="#ffb823" stroke="#632314" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M70 46v26" stroke="#632314" stroke-width="1.75" stroke-dasharray="3 2.75"/>
+        <path d="m54 49 3 6 7 1-5 5 1 7-6-3.5-6 3.5 1-7-5-5 7-1Z" fill="#632314"/>
+      </g>
+    </svg>
+    <div class="wr-genre-list">${legend}</div>
+  </div>`
+}
 function culture({culture:c}){
   const list=c.items
   const types=c.categories.filter(g=>g.name!=='Жанр не указан')
@@ -262,7 +297,7 @@ function culture({culture:c}){
   const amount=words(list.length,'событие','события','событий')
   const copy=types.length>1?amount+' · '+words(types.length,'жанр','жанра','жанров'):amount
   const events=list.length>1?showTicket(list[0],'Первое событие')+showTicket(list.at(-1),'Последнее событие'):showTicket(list[0],'Ваша афиша')
-  const chart=types.length>1?ranks(types.slice(0,3),'wr-genre'):''
+  const chart=genreChart(types,list.length)
   return intro(headline,copy,chart+jump('film','Вся афиша'))+`<div class="wr-film">${events}</div>`
 }
 
@@ -284,11 +319,11 @@ function money({combined}){
   const title=!items.length?'Нет курса для пересчёта':net<0?'Возвраты превысили траты':net===0?'Траты и возвраты совпали':'А что по расходам?'
   const keys=shown.map((g,i)=>{
     const pct=g.value/base*100
-    const pic=theme(g.name)?.[1]||'M4 4h16v16H4zm4 5h8m-8 5h5'
-    return `<button class="wr-expense" data-act="wr-expense" data-val="${i}"><span class="wr-picto tone-${i}">${icon(pic,25)}</span>
+    const pic=g.more?'M4 5h2m4 0h10M4 12h2m4 0h10M4 19h2m4 0h10':theme(g.name)?.[1]||'M4 4h16v16H4zm4 5h8m-8 5h5'
+    return `<button class="wr-expense" data-act="wr-expense" data-val="${i}"${g.more?' aria-haspopup="dialog"':''}><span class="wr-picto tone-${i}">${icon(pic,25)}</span>
       <div>${fact(g.name,fmt(g.value,code))}<svg width="300" height="8" viewBox="0 0 300 8" preserveAspectRatio="none" aria-hidden="true"><rect width="300" height="8" rx="4" fill="#e5edf9"/><rect width="${Math.max(2,pct*3)}" height="8" rx="4" fill="#295bea"/></svg></div>${arrow(1)}</button>`
   }).join('')
-  const desc=items.length?`<b class="wr-sum">${fmt(net,code)}</b> по чекам и подтверждениям с учётом возвратов.${missing.length?' Некоторые суммы не вошли в итог, потому что для них не нашлось курса.':''}`:'Показываем суммы в исходной валюте.'
+  const desc=items.length?`<b class="wr-sum">${fmt(net,code)}</b> по чекам и подтверждениям.${missing.length?' Некоторые суммы не вошли в итог, потому что для них не нашлось курса.':''}`:'Показываем суммы в исходной валюте.'
   const details=keys||(items.length?items:missing).filter(e=>e.amount).slice(0,4)
     .map(e=>fact(day(e.date),fmt(e.amount,e.currency))).join('')
   return intro(title,desc,jump('money','Разобрать расходы'))+
@@ -298,7 +333,7 @@ function brandRow(services,plans=false){
   if(!services.length)return ''
   return `<div class="wr-brands">${services.map(({title,count})=>{
     const amount=plans?words(count,'тариф','тарифа','тарифов'):mail(count)
-    const mark=logo(title)||`<i aria-hidden="true">${esc(Array.from(title)[0].toLocaleUpperCase('ru'))}</i>`
+    const mark=brandMark(title)
     const short=plans?title.split(' · ')[0].replace(/^ElevenLabs .+$/,'ElevenLabs'):title
     return `<div class="wr-brand">${mark}<div><b title="${esc(title)}">${esc(short)}</b><span>${amount}</span></div></div>`
   }).join('')}</div>`
@@ -495,7 +530,7 @@ export function information(d,s){
     everyday:'Поездки считаем по отчётам такси. Если дата в отчёте не указана, берём день получения письма.',
     city:'Считаем поездки по отчётам о прокате. Время, расстояние и стоимость показываем, если они известны для каждой поездки. Для суммы нужна одна валюта.'+
       (d.city?.mentions?.length?' Письма о парковке, доступе к прокату и доплатах не добавляют поездок и расходов.':''),
-    shopping:'Письма с одним номером заказа в одном магазине считаем один раз. Отмены и продления подписок пропускаем. У чека может не быть номера заказа, поэтому у заказов и чеков отдельные итоги. В самый большой чек не включаем предоплаты и платежи с возвратом.',
+    shopping:'Объединяем письма с одним номером заказа от одного магазина. Отмены и продления подписок пропускаем. Для суммы берём подтверждённые платежи, в том числе предоплаты. Зачёт аванса повторно не считаем. При выборе крупнейшей оплаты пропускаем платежи с возвратом.',
     culture:'Год выбираем по дате события. Билет не подтверждает посещение.',
     money:'Учитываем подтверждённые оплаты из писем и вычитаем возвраты. Доллары и евро пересчитываем в рубли по курсу ЦБ на дату каждой операции. Курс банка мог отличаться. Операции без курса в итог не входят. На диаграмме видны только категории, где покупки превысили возвраты.',
   }
@@ -526,16 +561,23 @@ export function information(d,s){
       fields(notices(d.city.mentions).map(([provider,label])=>fact(provider,esc(label))).join(''))
   }
   if(s.id==='shopping'){
-    const {groups=[],checkout,converted,missing}=d.everyday.spending||{}
-    return main+body+fields(shopRows(d.everyday.shops))+
-      (groups.length?'<h3>По чекам с учётом возвратов</h3>'+fields(groups.map(g=>fact(g.title,fmt(g.amount,'RUB'))).join('')):'')+
+    const {groups=[],checkout,converted,missing,largest,detail}=d.everyday.spending||{}
+    if(largest&&detail){
+      const description=[largest.title,...detail.goods].map(esc).join(' · ')
+      body+=`<div class="wr-item"><strong>${description}</strong><span>${day(detail.date)} · ${fmt(largest.amount,'RUB')}${largest.advance?' · предоплата':''}</span>
+        ${detail.source?button('letter','Открыть письмо об оплате',detail.source):''}</div>`
+    }
+    const unpriced=d.everyday.shops.filter(shop=>!groups.some(g=>g.title===shop.title))
+    const gap=unpriced.length?'<p>Без суммы в рублях — '+unpriced.map(s=>esc(s.title)).join(', ')+'.</p>':''
+    return main+body+(d.everyday.shops.length?'<h3>По заказам</h3>'+fields(shopRows(d.everyday.shops))+gap:'')+
+      (groups.length?'<h3>По чекам</h3>'+fields(groups.map(g=>fact(g.title,fmt(g.amount,'RUB'))).join('')):'')+
       (converted?'<p>Суммы пересчитаны по курсу ЦБ на дату операции.</p>':'')+
       (missing?'<p>Чеки без курса в расчёт не вошли.</p>':'')+
       (checkout?'<p>'+esc(checkout.title)+' · '+fmt(checkout.amount,'RUB')+' при оформлении. Подтверждения оплаты нет.</p>':'')
   }
   if(s.id==='money'){
     const other=d.combined.groups.find(g=>g.name==='Без категории')
-    if(other?.value>0)body+=' <p>В остальных расходах '+fmt(other.value,'RUB')+' по чекам, в которых не удалось определить вид покупки.</p>'
+    if(other?.value>0)body+='<p>По чекам на '+fmt(other.value,'RUB')+' не удалось определить вид покупки. Их можно разобрать в разделе «Без категории».</p>'
   }
   if(s.id==='culture'){
     items=d.culture.items.slice().reverse()

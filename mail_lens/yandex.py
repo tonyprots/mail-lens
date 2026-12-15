@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
 from .health import is_health
-from .intake import text_only
+from .intake import _VisibleText, text_only
 from .newsletters import is_promo
 from .ozon import capture
 
@@ -401,6 +401,16 @@ def _unpack(result, *, body=False):
         inner = _field(value, "result", "data")
         if inner is None:
             break
+        if body:
+            # При объединении словарей внутренний id иначе заменит внешний.
+            ids = {_identifier(v) for k, v in value.items() if _key(k) in ("messageid", "mid", "id")}
+            _validate(len(ids) <= 1 and "" not in ids)
+            if ids:
+                outer_id = ids.pop()
+                if isinstance(inner, dict):
+                    _check_message_id(inner, outer_id)
+                elif isinstance(inner, str):
+                    return {"message_id": outer_id, "body": inner}
         if isinstance(inner, dict):
             value = {**{k: v for k, v in value.items() if _key(k) not in ("result", "data")}, **inner}
         elif isinstance(inner, list):
@@ -484,41 +494,105 @@ def _has_attachment(row):
     return (isinstance(files, list) and bool(files)) or (type(count) is int and count > 0)
 
 
-def _single_item(value, mid):
+def _check_message_id(value, mid):
     _validate(isinstance(value, dict))
-    for key in ("message_id", "mid", "id"):
-        _validate(_identifier(_field(value, key, default=mid)) == mid)
+    for key, identifier in value.items():
+        if isinstance(key, str) and _key(key) in ("messageid", "mid", "id"):
+            _validate(_identifier(identifier) == mid)
+
+
+def _single_item(value, mid):
+    _check_message_id(value, mid)
     if "items" in value:
         items = value["items"]
         _validate(isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict))
         value = items[0]
-        for key in ("message_id", "mid", "id"):
-            _validate(_identifier(_field(value, key, default=mid)) == mid)
+        _check_message_id(value, mid)
     return value
 
 
-def _body(value, mid, *, item=None):
-    bodies = []
-    names = ("html", "htmlbody", "bodyhtml", "body", "text", "content", "message", "plain", "textbody")
-    for _ in range(6):
-        if not isinstance(value, dict):
-            break
+_HTML_FIELDS = ("html", "htmlbody", "bodyhtml", "text/html")
+_BODY_FIELDS = _HTML_FIELDS + ("body", "text", "content", "message", "plain", "textbody",
+                               "bodytext", "plaintext", "textplain", "text/plain")
+
+
+def _body_variants(value, mid):
+    """Проверяем все варианты одного письма до извлечения текста или метаданных."""
+    pending = [("", value)]
+    variants = []
+    containers = 0
+    while pending:
+        name, value = pending.pop()
+        if isinstance(value, str):
+            variants.append((name, value))
+            continue
+        containers += 1
+        _validate(containers <= 6)
         value = _single_item(value, mid)
-        fields = {_key(k): v for k, v in value.items() if isinstance(k, str)}
-        parts = [fields[name] for name in names if name in fields and fields[name] is not None]
+        fields = {}
+        for key, part in value.items():
+            if isinstance(key, str) and (name := _key(key)) in _BODY_FIELDS:
+                _validate(name not in fields)
+                fields[name] = part
+        parts = [(key, fields[key]) for key in _BODY_FIELDS if fields.get(key) is not None]
         if not parts:
             # Явный null у текста одного проверенного письма отличается от неизвестной схемы.
-            _validate("message" not in fields and any(name in fields for name in names))
-            raise _TextUnavailable("Текст выбранного сообщения недоступен.")
-        if item is not None:
-            bodies.extend(fields[name] for name in names if name != "message" and isinstance(fields.get(name), str))
-        value = parts[0]
-    _validate(isinstance(value, str))
+            _validate("message" not in fields and any(key in fields for key in _BODY_FIELDS))
+        pending.extend(reversed(parts))
+    if not variants:
+        raise _TextUnavailable("Текст выбранного сообщения недоступен.")
+    return sorted(variants, key=lambda variant: variant[0] not in _HTML_FIELDS)
+
+
+class _MailText(_VisibleText):
+    """Исключаем скрытый предпросмотр, который иногда занимает весь HTML-вариант."""
+    hidden = ""
+    level = 0
+    hidden_style = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.I)
+
+    def handle_starttag(self, tag, attrs):
+        if self.level:
+            self.level += int(tag == self.hidden)
+        elif tag in ("p", "span", "div", "section", "table", "tr", "td", "body", "a") and any(
+                k == "hidden" or k == "style" and self.hidden_style.search(v or "") for k, v in attrs):
+            self.hidden, self.level = tag, 1
+        else:
+            super().handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if self.level:
+            self.level -= int(tag == self.hidden)
+        else:
+            super().handle_endtag(tag)
+
+    def handle_data(self, data):
+        if not self.level:
+            super().handle_data(data)
+
+
+def _visible_body(name, raw):
+    sample = raw[:120_000].encode("utf-8", "replace").decode()
+    if name in _HTML_FIELDS or re.search(r"<!--|<[^>]{0,800}\b(?:style|hidden)\b", sample, re.I):
+        parser = _MailText()
+        parser.feed(sample)
+        parser.close()
+        sample = "".join(parser.parts)
+    text = text_only(sample)[:32000]
+    return text if re.search(r"[^\s\x00-\x1f\u00ad\u200b-\u200f\u2060\ufeff]", text) else ""
+
+
+def _body(value, mid, *, item=None):
+    variants = _body_variants(value, mid)
     try:
-        visible = text_only(value.encode("utf-8", "replace").decode())[:32000]
+        for name, value in variants:
+            visible = _visible_body(name, value)
+            if visible:
+                break
         if item is not None:
-            if not any(part is value for part in bodies):
-                bodies.append(value)
+            _check_message_id(item, mid)
+            # Разметка и ссылки могут быть только в одной части. При конфликте
+            # идентификаторов товара соответствующий анализатор отбросит связь.
+            bodies = [part for field, part in variants if field != "message" or part is value]
             visible = capture(item, visible, *bodies)
             from .life import air
             from .finance.receipts import capture_fiscal

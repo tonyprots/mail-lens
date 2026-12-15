@@ -197,6 +197,23 @@ def routes(text: str, kind: str, ref: str, vendor: str, timing: tuple[str, str, 
 
 def distinct_legs(rows):
     """В одной квитанции итог А → В может повторять два участка А → Б → В."""
+    # Краткая строка из темы и точное время из тела описывают один рейс.
+    # Не склеиваем разные времена отправления или дни прибытия.
+    complete={}
+    for a,b,start,end,clock in rows:
+        if start:
+            dates,times=complete.setdefault((a,b,start),(set(),set()))
+            if end:dates.add(end)
+            if clock:times.add(clock)
+    merged=[]
+    for a,b,start,end,clock in rows:
+        if start:
+            dates,times=complete[a,b,start]
+            if len(dates)<=1 and len(times)<=1:
+                end=next(iter(dates),'')
+                clock=next(iter(times),'')
+        merged.append((a,b,start,end,clock))
+    rows=list(dict.fromkeys(merged))
     if len(rows)<3:return rows
     departures={}
     arrivals={}

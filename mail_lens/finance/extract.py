@@ -8,7 +8,7 @@ from datetime import date
 
 from ..intake import key
 from ..memberships import digital_item, expense_category, product, no_charge, online_service, online_plan, processor_vendor, receipt_plan
-from .receipts import fiscal_labels, receipt_kinds, settled_by_advance, wallet_payment
+from .receipts import _OFD, advance_payment, before_promo, booking_category, fiscal_labels, receipt_content, receipt_kinds, wallet_payment
 
 
 _CURRENCIES = {
@@ -191,6 +191,12 @@ class Evidence:
     invoice: str = ''
     balance_payment: bool = False
     fiscal_sign: str = ''
+    reservation: bool = False
+    order_seller: str = ''
+
+
+_REVERSAL = re.compile(r'\b(?:сторно|сторнирован\w*|чек коррекции|коррекци[ия] (?:расчета|прихода|расхода))\b')
+_DATED_CHECK = re.compile(r'\bчек от \d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b(?: \d\d?:\d\d(?::\d\d)?)? (?:на (?:сумму )?|итого?[: ]+)\d')
 
 
 def _status(words: str, fiscal: str, receipt: str, kind: int = 0) -> tuple[str, int, str]:
@@ -198,9 +204,7 @@ def _status(words: str, fiscal: str, receipt: str, kind: int = 0) -> tuple[str, 
         return '',1,''
     if re.search(r'\b(?:не вернули|не возвращен[аоы]?|возврат отменен|отменен возврат|отмена возврата)\b', words):
         return '', 1, ''
-    if ('зачет' in words or 'аванс' in words) and not _RETURN_CHECK.search(words) and settled_by_advance(words):
-        return 'review', 1, 'Зачтён аванс. Оплата наличными и картой в этом чеке равна нулю.'
-    if re.search(r'\b(?:чек коррекции|полная предоплата|зачет аванса|чек на аванс)\b', words):
+    if _REVERSAL.search(words) or re.search(r'\b(?:полная предоплата|чек на аванс)\b', words):
         return 'review', 1, 'Сверьте сумму аванса или корректировки с итоговым чеком.'
     if kind == 2 and _UNPAID.search(words):
         return '', 1, ''
@@ -224,7 +228,9 @@ def _status(words: str, fiscal: str, receipt: str, kind: int = 0) -> tuple[str, 
         return '', 1, ''
     if _PAID.search(words) or fiscal or receipt or re.search(r'\binvoice [a-z\d#-]{3,42} (?:was |has been )?paid\b',words):
         return 'confirmed', 1, 'Есть чек или явное подтверждение платежа.'
-    if _CHECK.search(re.sub(r'\b(?:получить|запросить) чек\b', '', words)) and not re.search(r'за чек\b|при покупк|скидка на|чек от \d|средн\w* чек|участвуйте', words):
+    if (_CHECK.search(re.sub(r'\b(?:получить|запросить) чек\b', '', words)) and
+            not re.search(r'за чек\b|при покупк|скидка на|средн\w* чек|участвуйте|подарок за', words)
+            and (not re.search(r'чек от \d',words) or _DATED_CHECK.search(words))):
         return 'confirmed', 1, 'В письме указан чек.'
     if re.search(r'\b(?:заказ (?:принят|создан|оформлен)|счет на оплату|подтверждение заказа|order confirmation)\b|\bзаказ *[№#]', words):
         return 'pending', 1, 'Заказ или счёт без подтверждения платежа.'
@@ -282,7 +288,11 @@ def extract(row: dict) -> Evidence:
         vendor=key('vendor','vk.com')
     elif item:
         vendor=key('digital',item.partition(' · ')[0])
-    order = _ORDER.search(words) or _TICKET.search(words)
+    # Противоречащие друг другу номера в теме и теле исключают автоматическую связь.
+    references=before_promo(words) if _CHECK.search(words[:200]) else words
+    orders={m[1]:m for m in _ORDER.finditer(references)}
+    if not orders:orders={m[1]:m for m in _TICKET.finditer(references)}
+    order=next(iter(orders.values())) if len(orders)==1 else None
     number = order[1].upper() if order and len(re.sub(r'\D', '', order[1])) <= 12 else ''
     # Длинный номер явно подписанной брони нужен для сверки возврата.
     # Сырые длинные последовательности цифр не переносим в историю платежей.
@@ -293,6 +303,14 @@ def extract(row: dict) -> Evidence:
         number = key('invoice',invoice[1])
     fiscal, signature, calculation, qr_total, conflict = _fiscal_evidence(row,words,body)
     ref = _RECEIPT.search(words)
+    order_seller=''
+    if number or ref:
+        from .. import retail
+        if retail._CASHBOX.search(host):
+            names,entities,_=retail.seller_details(retail._words(row.get('subject','')[:480]),row.get('text',''))
+            names.update(name for name,_ in entities)
+            if len(names)==1:order_seller=names.pop()
+            elif len(names)>1:number,ref='',None
     if not ref and 'receipt id' in words:
         ref = _LETTER_RECEIPT.search(body)
     if not ref and 'receipt' in words[:180]:
@@ -352,7 +370,8 @@ def extract(row: dict) -> Evidence:
         p.score == best.score and (p.amount, p.currency) != (best.amount, best.currency) for p in candidates
     ):
         status, reason = 'review', 'В письме несколько сумм. Проверьте итог по чеку.'
-    category = next((name for name, marker in _CATEGORY if re.search(marker, words + ' ' + title.lower())), 'Без категории')
+    purpose=' '.join(receipt_content(body).split()) if _OFD.search(host) else words+' '+title.lower()
+    category = next((name for name, marker in _CATEGORY if re.search(marker, purpose)), 'Без категории')
     service=receipt_plan(host,words) or product(words)
     if online:
         category='Подписки' if online_plan(words) else 'Онлайн-сервисы'
@@ -382,9 +401,20 @@ def extract(row: dict) -> Evidence:
         status = ''
     elif status and (conflict or calculation == 1 and sign < 0):
         status, reason = 'review', 'В чеке расходятся реквизиты, сумма или признак расчёта.'
-    category=expense_category(title,category)
+    elif status=='confirmed' and sign>0 and best.currency=='RUB' and ('зачет' in words or 'аванс' in words):
+        offset,paid=advance_payment(words,best.amount)
+        if offset and not paid:
+            status='review'
+            reason=('Сумму покрывает ранее внесённый аванс.' if paid==0
+                    else 'Не удалось определить доплату после зачёта аванса.')
+        elif offset:
+            best=Price(paid,'RUB',best.score,False)
+            reason='В расходы входит только доплата после зачёта аванса.'
+    reservation=booking_category(host,row.get('subject',''))
+    category=reservation or expense_category(title,category)
     return Evidence(row['id'], date.fromisoformat(row['date']), vendor, title, words, number,
                     fiscal, receipt, category, status, sign * best.amount if best else 0,
                     best.currency if best else '', prices, reason,
                     key('invoice',vendor,invoice[1]) if invoice and online else '',
-                    balance_payment=kind=='Пополнения',fiscal_sign=signature)
+                    balance_payment=kind=='Пополнения',fiscal_sign=signature,reservation=bool(reservation),
+                    order_seller=order_seller)

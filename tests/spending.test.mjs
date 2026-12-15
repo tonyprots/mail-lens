@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {assemble} from '../mail_lens/static/annual.mjs'
+import {assemble,expenseLinks} from '../mail_lens/static/annual.mjs'
+import {newStory,wrapped,information} from '../mail_lens/static/wrapped.mjs'
 import {billing,spendingRows} from '../mail_lens/static/billing.mjs'
 import {inRubles} from '../mail_lens/static/exchange.mjs'
 import {sum} from '../mail_lens/static/model.mjs'
@@ -47,7 +48,29 @@ test('Категория совпадает с годовой историей �
   assert.equal(r.operations[0].currency,'USD')
 })
 
-test('Остальные расходы включают только переданные категории и все обозначения неизвестного продавца',()=>{
+test('На слайде каждая категория ведёт к своим чекам, нераспознанные всегда отдельно',()=>{
+  const names=['Одежда','Транспорт','Книги','Кино','Продукты','Подписки','Косметика','Образование']
+  for(const n of [0,1,4,5,6,names.length])for(const unknown of [true,false]){
+    const ops=names.slice(0,n).map((name,i)=>operation('p'+i,1234+i,name))
+    if(unknown)ops.push(operation('u',19000,'Продавец не определён'))
+    if(!ops.length)continue
+    const r=sample(ops),deck=assemble(r),links=expenseLinks(deck.combined)
+    assert.ok(links.length<=5)
+    const rest=links.find(link=>link.more)?.more||[]
+    assert.ok(!rest.some(g=>g.name==='Без категории')&&rest.length!==1)
+    if(unknown)assert.equal(links.at(-1).category,'Без категории')
+    const groups=links.flatMap(link=>link.more||[link])
+    assert.equal(groups.length,ops.length)
+    for(const g of groups)assert.equal(sum(spendingRows(r,{},scope(g.name))),g.value)
+    assert.equal(links.reduce((n,g)=>n+g.value,0),deck.combined.base)
+    const story={...newStory(),id:'money'}
+    const html=wrapped(deck,story)
+    assert.doesNotMatch(html+information(deck,story),/остальные расходы|в остальных расходах|с учётом возвратов/i)
+    assert.equal(html.includes('aria-haspopup="dialog"'),!!rest.length)
+  }
+})
+
+test('Фильтр по группе категорий сохраняет переданный список и обозначения неизвестного продавца',()=>{
   const r=sample([
     ...['Вещи','Дорога','Книги','Кино','Продукты'].map((name,i)=>operation('p'+i,1000*(6-i),name)),
     ...['Без категории','Нужно уточнить покупку','Продавец не определён','',undefined]
@@ -61,7 +84,7 @@ test('Остальные расходы включают только перед
   const value=base-top.reduce((v,g)=>v+g.value,0)
   const s=scope(rest)
   const text=billing(r,{},s)
-  assert.match(text,/<h2>Остальные расходы<\/h2>/)
+  assert.match(text,/<h2>Выбранные категории<\/h2>/)
   assert.ok(text.includes('<p class="bl-total">'+money(value)+'</p>'))
   assert.match(ledger(text),/Продукты/)
   assert.match(ledger(text),/Без категории/)

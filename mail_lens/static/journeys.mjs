@@ -49,6 +49,26 @@ const normalized = name => places.get(normal(name))?.name||name
 const countryOf = t => places.get(normal(t.city))?.code||''
 export {normalized as cityName}
 
+// В теме и в билете один участок бывает указан с разной точностью.
+// Разные известные времена отправления сохраняют отдельные рейсы.
+export function distinctLegs(legs){
+  const found=new Map()
+  for(const leg of legs){
+    const a=normal(normalized(leg.origin)),b=normal(normalized(leg.city))
+    if(!a||!b||a===b||!transport.has(leg.kind))continue
+    const key=JSON.stringify([leg.kind,leg.date,a,b])
+    if(!found.has(key))found.set(key,new Map())
+    const byTime=found.get(key)
+    if(!byTime.has(leg.time||''))byTime.set(leg.time||'',leg)
+  }
+  const result=[]
+  for(const byTime of found.values()){
+    if(byTime.size===2)byTime.delete('')
+    result.push(...byTime.values())
+  }
+  return result
+}
+
 // В сводке года один участок уже объединяет билеты на один и тот же рейс.
 // Пропускаем общий километраж, если нельзя разместить на карте оба конца каждого участка.
 export function routeKilometers(routes){
@@ -87,7 +107,7 @@ function catalog(report,edits){
     const city=normalized(stay?.city||path[0].city||trip.city||'')
     const start=path[0].date
     const end=path.reduce((last,e)=>((e.end||e.date)>last?e.end||e.date:last),start)
-    const legs=path.filter(e=>transport.has(e.kind))
+    const legs=distinctLegs(path)
     const lead=legs[0]
     const name=lead?.origin&&city&&legs.length===1&&!stay?normalized(lead.origin)+' → '+city:city||trip.title||path[0].title||labels[path[0].kind]
     trips.push({...trip,city,name,members,legs,date:start,end,year:start.slice(0,4),
@@ -98,33 +118,30 @@ function catalog(report,edits){
 }
 
 // Страховка для старых копий, собранных до исключения KupiTrip на импорте.
-function solelyExcluded(e,report){
+export function solelyExcluded(e,report){
   return e.sources?.length&&e.sources.every(src=>/(^|\.)kupitrip\.com\.?$/i.test(report.sources?.[src]?.domain||''))
 }
 
-function calculate(trips){
+function calculate(trips,through){
   const cities=new Map(), points=new Map(), routes=[], stays=[]
+  const add=name=>{
+    const point=places.get(normal(name))
+    if(point)points.set(point.name,point)
+    return point
+  }
   for(const trip of trips){
     if(trip.city)cities.set(trip.city,(cities.get(trip.city)||0)+1)
-    const add=name=>{
-      const point=places.get(normal(name))
-      if(point)points.set(point.name,point)
-      return point
-    }
     add(trip.city)
-    const segments=new Set()
-    for(const e of trip.legs){
-      const identity=[e.kind,e.date,e.time,normal(e.origin),normal(e.city)].join('|')
-      if(segments.has(identity))continue
-      segments.add(identity)
-      const a=add(e.origin),b=add(e.city)
-      routes.push({kind:e.kind,a,b,distance:a&&b?km(a,b):0})
-    }
     for(const e of trip.members)if(e.kind==='hotel'&&dayCount(e))stays.push(e)
+  }
+  const legs=distinctLegs(trips.flatMap(trip=>trip.legs).filter(e=>!through||e.date<=through))
+  for(const e of legs){
+    const a=add(e.origin),b=add(e.city)
+    routes.push({kind:e.kind,a,b,distance:a&&b?km(a,b):0})
   }
   const countries=sortedGroups(trips,countryOf).filter(([key])=>key)
   const known=routes.filter(r=>r.a&&r.b&&r.a!==r.b)
-  const distance=Math.round(known.reduce((n,r)=>n+r.distance,0))
+  const distance=routeKilometers(legs.map(e=>({...e,count:1})))
   // Пересекающиеся брони не добавляют к календарю лишних ночей.
   let nights=0,last=''
   for(const e of stays.slice().sort((a,b)=>a.date.localeCompare(b.date))){
@@ -3120,7 +3137,7 @@ function records(data){
   const far=data.known.slice().sort((a,b)=>b.distance-a.distance)[0]
   const modes=sortedGroups(data.routes,r=>r.kind)
   const stats=modes.map(([kind,rows])=>{
-    const km=Math.round(rows.reduce((s,r)=>s+r.distance,0))
+    const km=rows.every(r=>r.a&&r.b&&r.a!==r.b)?Math.round(rows.reduce((s,r)=>s+r.distance,0)):0
     return `<div class="jr-row"><span>${transport.get(kind)} · ${count(rows.length,'участок','участка','участков')}</span><b>${km?n(km)+' км':''}</b>
       ${progress(rows.length,modes[0][1].length,kind==='flight'?'var(--accent)':'var(--teal)')}</div>`
   }).join('')
@@ -3208,7 +3225,7 @@ export function journeys(report,edits={},selection={}){
   const inPeriod=city?byCountry.filter(t=>t.city===city):byCountry
   let body='',hasMap=false
   if(inPeriod.length){
-    const data=calculate(inPeriod)
+    const data=calculate(inPeriod,report.asof)
     const latest=inPeriod[0]
     const latestText=join([latest.name,date(latest.date,latest.end)])
     const letter=latest.members.find(e=>e.sources?.length)?.sources[0]

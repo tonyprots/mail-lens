@@ -1,12 +1,12 @@
 """Подтверждения от магазинов, операторов касс и Авито. Без номеров и названий личных вещей."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import re
 from . import health, newsletters, memberships
-from .profile import _BRANDS, _classify
+from .profile import _BRANDS, _DOMAINS, _classify
 from .finance.extract import extract
-from .finance.receipts import settled_by_advance
+from .finance.receipts import avito_payment, before_promo, settled_by_advance
 from .intake import key, normalize, text_only
 
 _RECEIPT = re.compile(r'\b(?:кассовый |электронный |фискальный )?чек\b(?![- ]лист)|фискальный документ', re.I)
@@ -92,19 +92,27 @@ _FIELD = re.compile(
     r'место (?:осуществления )?(?:расчета|расчетов)|адрес сайта продавца|адрес сайта магазина|сайт магазина|'
     r'адрес \(место\) расчетов|retailplace|providername)\b(?:[ \t]*\(\d{4}\))?[ \t]*'
     r'(?:[:=—–]|\n|(?=ооо |ао |пао |зао |https?://))\s*([^\n;]{2,130})')
-_LEGAL = re.compile(r'\b(?:ооо|ао|пао|зао|акционерное общество|общество с ограниченной ответственностью)\s+')
+_LEGAL = re.compile(r'\b(?:ооо|ао|оао|пао|зао|гуп|акционерное общество|акционерного общества|'
+                    r'обществ[оа] с ограниченной ответственностью)\s+')
+_GIFT_PREFIX = re.compile(r'^((?:(?:ваш|кассовый|электронный) )?чек) *(?:\+ *(?:\(\d{1,2}\) )?|и )подарок *[.!•·—-] +')
 _MERCHANT_ID = re.compile(r'\b(?:инн(?: (?:пользователя|продавца|ккт))?|userinn)\b(?: *\(1018\))? *[:=№-]? *(\d{10})\b')
 _MERCHANTS = {'7734443270':'ВкусВилл','7814148471':'Лента','9714053621':'Wildberries',
               '7841330634':'Подписные издания','7723875857':'Мир Кубиков'}
 _TAIL = re.compile(r'\s+(?:инн\b|огрн\b|адрес\b|товар\w* |состав заказа|итого\b|наименование товара|'
                    r'рекомендуем\b|подарок\b|бонус\w*\b|получите\b|подпишите\w*|акци[яию]\b|скидк\w*)')
 _SITE = re.compile(r'(?i)(?:https?://)?([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?:[/#?]\S*)?')
+_SITE_RECEIPT = re.compile(
+    r'(?:(?:кассовый чек|чек|квитанция) от (?:интернет[ -]магазина )?|receipt from )'
+    r'[«"]?(?:www\.)?((?:[a-z0-9-]{1,63}\.)+[a-z]{2,24})[»"]?[.!]?')
 _SHARED = re.compile(r'(?:^|\.)(?:(?:eda|go|delivery|market-delivery)\.yandex\.ru|eats\.yandex\.com|yandexgo\.com)$',re.I)
 _LAVKA = re.compile(r'\b(?:(?:заказ(?:а|у|е)?|доставк[аиу]|чек)\s*(?:[№#]?\s*[\d-]{4,24}\s+)?(?:из|от|в)\s+(?:яндекс[ .-]*)?лавк[иаеу]|'
                     r'яндекс[ .-]*лавк[аиу][.: —-]+(?:ваш )?(?:заказ|чек)|заказ (?:из )?яндекс[ .-]*лавк[аиу])\b')
 _RENTAL = re.compile(r'(?:аренд|прокат|поездк|кикшеринг|разблокировк)\w*.{0,26}\bсамокат\w*|'
                      r'\bсамокат\w*.{0,26}(?:аренд|прокат|поездк|кикшеринг|разблокировк)')
 _NEG = re.compile(r'код для|кредит|парол|проверьте чек|чек в подарок|за каждый чек|загрузите чек|розыгрыш|кешбэк за чек|пример чека|ожидает оплаты|коррекци|скидк|промокод|купон|получите чек|чек будет|пришлем чек|подарок к чеку')
+_APPLIANCES=('Холодильник','Стиральная машина','Микроволновая печь','Кофемашина','Пылесос')
+_ELECTRONICS=('Наушники','Смартфон','Ноутбук','Планшет','Монитор','Телевизор','Электронная книга')
+_DEVICES={label.lower():label for label in _APPLIANCES+_ELECTRONICS}
 _ITEMS = (
     ('Молочные продукты',r'молоко|кефир|творог|йогурт|сметан[аыу]|сыр(?:ы|ок)?'),
     ('Овощи и фрукты',r'яблок[ои]|банан[ыа]?|томат[ыа]?|помидор[ыа]?|огур(?:ец|цы)|авокадо|виноград|овощи|фрукты'),
@@ -117,8 +125,8 @@ _ITEMS = (
     ('Товары для дома',r'салфетки|полотенц[ае]|средство для мытья|бумага туалетная'),
     ('Готовая еда',r'пицц[аыу]|роллы|суши|паста карбонара|плов|поке|хинкали|борщ|сырники|блины|шаурма'),
     ('Замороженные продукты',r'пельмени|вареники|замороженн[а-я]+'),
-    ('Бытовая техника',r'холодильник|стиральная машина|микроволновая печь|кофемашина|пылесос'),
-    ('Электроника',r'наушники|смартфон|ноутбук|планшет|монитор|телевизор|электронная книга'),
+    ('Бытовая техника','|'.join(_APPLIANCES).lower()),
+    ('Электроника','|'.join(_ELECTRONICS).lower()),
     ('Конструкторы',r'конструктор[аы]?|lego|лего'),
     ('Украшения',r'серьги|серьга|кулон|подвеска|кольцо|браслет|ювелирн\w* издели[ея]'),
     ('Книги',r'книг[аиу]|издание в переплете|печатное издание'),
@@ -181,19 +189,75 @@ def _checkout_amounts(shop,row):
         yield int(m[1].replace(' ',''))*100+int((m[2] or '').ljust(2,'0'))
 
 
-def _seller_names(head,text):
-    """В заголовке и полях ФФД могут быть как юрлицо, так и домен места расчёта."""
-    fields = [re.split(r' \+ | и подарок| получите | бонус',head,maxsplit=1)[0]]
-    legal=_LEGAL.search(head)
-    if legal and not any(rx.search(fields[0]) for _,rx in _SELLERS):
-        fields[0]=head[legal.start():legal.end()+85]
+# У многобрендовых продавцов в чеке видно только юрлицо, без конкретного магазина.
+_LEGAL_ENTITIES={
+    'мэлон фэшн груп':('Мэлон Фэшн Груп','Одежда'),
+    'мэлон фешн груп':('Мэлон Фэшн Груп','Одежда'),
+    'melon fashion group':('Мэлон Фэшн Груп','Одежда'),
+    'сэла мфг':('SELA','Одежда'),
+    'села мфг':('SELA','Одежда'),
+    'айдол мфг':('IDOL','Одежда'),
+    'зарина мфг':('ZARINA','Одежда'),
+    'бифри мфг':('befree','Одежда'),
+    'лав репаблик мфг':('LOVE REPUBLIC','Одежда'),
+    # Получатель известен, но это может быть услуга площадки или оплата за товар.
+    'кех екоммерц':('Авито','Платежи на Авито'),
+    'кех екоммерс':('Авито','Платежи на Авито'),
+    'глория джинс':('Gloria Jeans','Одежда'),
+    'корпорация глория джинс':('Gloria Jeans','Одежда'),
+    'остин':('O’STIN','Одежда'),
+    'модный континент':('Модный Континент','Одежда'),
+    'купишуз':('Lamoda','Одежда'),
+    'табер трейд':('Подружка','Косметика'),
+    'алькор и ко':('ЛЭТУАЛЬ','Косметика'),
+    'иль де ботэ':('Иль де Ботэ','Косметика'),
+    'рив гош':('РИВ ГОШ','Косметика'),
+    'фпк':('ФПК','Дорога'),
+    'федеральная пассажирская компания':('ФПК','Дорога'),
+    'российские железные дороги':('РЖД','Дорога'),
+    'ржд':('РЖД','Дорога'),
+    'центральная ппк':('Центральная ППК','Дорога'),
+    'центральная пригородная пассажирская компания':('Центральная ППК','Дорога'),
+    'северо западная пригородная пассажирская компания':('СЗППК','Дорога'),
+    'сзппк':('СЗППК','Дорога'),
+    'аэроэкспресс':('Аэроэкспресс','Дорога'),
+    'авиакомпания победа':('Победа','Дорога'),
+    'авиакомпания уральские авиалинии':('Уральские авиалинии','Дорога'),
+    'авиакомпания сибирь':('Авиакомпания «Сибирь»','Дорога'),
+    'авиакомпания россия':('Авиакомпания «Россия»','Дорога'),
+    'московский метрополитен':('Московский метрополитен','Транспорт'),
+    'петербургский метрополитен':('Петербургский метрополитен','Транспорт'),
+    'мосгортранс':('Мосгортранс','Транспорт'),
+}
+_RETAIL_CATEGORIES={name:cat for name,cat in _LEGAL_ENTITIES.values() if cat in ('Одежда','Косметика')}
+RECEIPT_SELLERS=frozenset(_NAMES).union(_RETAIL_CATEGORIES)
+
+
+def _entity_hints(fields):
+    """Полное совпадение юрлица до суммы или конца поля. ИП и ФИО не используются."""
+    for field in fields:
+        for token in _LEGAL.split(field)[1:]:
+            value=re.split(r'\b(?:на сумму|(?:на|от) (?=\d)|(?:за |по )?заказ[ау]?(?= *[№#\d])|инн|итого|адрес|огрн)\b|[\d,;]',token,1)[0]
+            name=' '.join(re.findall(r'[а-яa-z]+',value)).removesuffix(' и')
+            if name in _LEGAL_ENTITIES:yield _LEGAL_ENTITIES[name]
+
+
+def _seller_header(head):
+    """«Чек + (1) подарок. АО …» и «Чек … Подарок от АО …» устроены по-разному."""
+    head=_GIFT_PREFIX.sub(r'\1 ',head)
+    return re.split(r' \+ | и подарок| получите | бонус| подарок | промокод | скидк\w* ',head,maxsplit=1)[0]
+
+
+def _seller_fields(text):
     body=text_only(text[:6500]).lower().replace('ё','е')
     body=re.split(r'(?:рекомендуем|получите скидку|отписаться|следующий заказ|реклама\b|промокод)',body,maxsplit=1)[0]
-    fields.extend(_FIELD.findall(body))
+    fields=_FIELD.findall(body)
     # В электронном чеке юрлицо иногда указано под шапкой «Кассовый чек / Приход».
     for line in body[:600].splitlines():
         if re.match(r'(?:\d+[.):] |наименование товара|состав заказа|итого\b)',line):break
         if _LEGAL.match(line.lstrip('*')) or _GOLD_ENTITY.fullmatch(_words(line)):fields.append(line)
+        if line.strip() and len(line)<70 and any(rx.fullmatch(line.strip(' *«»"')) for _,rx in _SELLERS):
+            fields.append(line)
         if re.match(r'^сайт *:',line) and re.search(r'\bgoldapple\.',line):fields.append(line)
     # В некоторых чеках после итога повторяется короткая шапка продавца.
     # ИНН покупателя, поставщика, ОФД или банка сюда не попадают.
@@ -201,6 +265,33 @@ def _seller_names(head,text):
     for i,line in enumerate(lines):
         if _LEGAL.match(line) and len(line)<100 and re.search(r'\bинн\b',' '.join(lines[i:i+2])):
             fields.append(line)
+    return fields,lines
+
+
+def receipt_site(head,text=''):
+    """Домен в позиции продавца. Не используем произвольные ссылки и подписи."""
+    match=_SITE_RECEIPT.fullmatch(head)
+    if not match or match[1] not in _DOMAINS:return ''
+    site=match[1]
+    name=_DOMAINS[site][0]
+    if text:
+        fields,lines=_seller_fields(text)
+        # При другом получателе или неизвестном юрлице нельзя полагаться на тему.
+        for field in fields:
+            value=_words(field).strip(' *«»"')
+            if value==name.casefold() or (url:=_SITE.fullmatch(value)) and url[1].removeprefix('www.')==site:
+                continue
+            return ''
+        if any(_MERCHANTS.get(num,name)!=name for line in lines for num in _MERCHANT_ID.findall(line)):
+            return ''
+    return site
+
+
+def seller_details(head,text):
+    """В заголовке и полях ФФД могут быть как юрлицо, так и домен места расчёта."""
+    head=_seller_header(head)
+    fields,lines=_seller_fields(text)
+    fields.insert(0,head)
     names=set()
     if _GOLD_HEADER.search(head):
         if re.search(r'\b(?:покупатель|клиент|получатель чека)\b',head):
@@ -210,27 +301,32 @@ def _seller_names(head,text):
     for line in [head,*lines]:
         if re.search(r'\b(?:покупатель|клиент|банк|поставщик|офд|агент)\b',line):continue
         names.update(_MERCHANTS[num] for num in _MERCHANT_ID.findall(line) if num in _MERCHANTS)
+    seller=[]
     for field in fields:
         field=_TAIL.split(_words(field),maxsplit=1)[0]
+        if re.search(r'\b(?:покупатель|клиент|банк|поставщик|офд|агент|подарок)\b',field):continue
         if _GOLD_ENTITY.fullmatch(field):names.add('Золотое Яблоко')
         if _RENTAL.search(field):continue
-        if re.search(r'\b(?:улица|ул\.|проспект|пр-т|переулок|шоссе|площадь)\s',field):continue
+        if re.search(r'\b(?:улица|ул\.|проспект|пр-т|переулок|шоссе|площадь|проезд)\s',field):continue
         for site in _SITE.finditer(field):
             brand=_classify(site[1],'')
             if brand and brand[2] in ('Еда','Покупки') and brand[0] in _NAMES:
                 names.add(brand[0])
         field=re.sub(r'(?:https?://|www\.)\S+|\b[\w.-]+\.(?:ru|com|net|org|example)\b\S*',' ',field)
+        seller.append(field)
         if not re.search(r'\b(?:ozon|озон|вб|wb|wildberries|вайлдберриз|рвб) (?:банк|bank|финанс|тревел|travel)\b',field):
             names.update(name for name,rx in _SELLERS if rx.search(field))
     if 'Ozon fresh' in names:names.discard('Ozon')
     if 'Яндекс Лавка' in names:names.discard('Яндекс Еда')
     if 'Впрок' in names:names.discard('Перекрёсток')
-    return names
+    return names,set(_entity_hints(seller)),' '.join(seller)
 
 
 def has_receipt(domain,subject,text=''):
     """В заголовке оператора иногда указана только оплата. Нужен сам чек в письме."""
     if _RECEIPT.search(subject):return True
+    if _CASHBOX.search(domain) and (site:=receipt_site(_words(subject[:440]),text)):
+        return _DOMAINS[site][0] in RECEIPT_SELLERS
     return bool(_CASHBOX.search(domain) and re.search(
         r'\b(?:платеж (?:прошел|выполнен|принят)|оплата (?:прошла|принята|заказа)|вы заплатили|квитанция)\b',
         _words(subject[:440])) and re.search(r'\b(?:кассовый чек|фискальный документ)\b',_words(text_only(text[:1600]))))
@@ -246,7 +342,15 @@ def receipt_shop(domain, subject, text=''):
     if _NEG.search(head) or _RENTAL.search(head) or memberships.subscription_notice(head+' '+text[:1200]):return ''
     if shared and re.search(r'(?:^|\.)(?:eda\.yandex\.ru|eats\.yandex\.com)$',domain,re.I) and lavka_checkout(text):return 'Яндекс Лавка'
     if not receipt and not (shared and re.search(r'\bзаказ\w*\b',subject,re.I)):return ''
-    names=_seller_names(head if receipt else '',text)
+    if cashbox and _SITE_RECEIPT.fullmatch(head) and not receipt_site(head,text):return ''
+    names,entities,_=seller_details(head if receipt else '',text)
+    if entities:
+        # У юрлица может не быть розничного бренда. Перевозчик магазином не становится.
+        if len(entities)!=1:return ''
+        name,cat=entities.pop()
+        if _RETAIL_CATEGORIES.get(name)!=cat:return ''
+        names.add(name)
+        if len(names)!=1:return ''
     if 'Золотое Яблоко' in names and _GOLD_PROMO.search(head):return ''
     if shared:
         if _LAVKA.search(head) or _LAVKA.match(_words(text[:200])):
@@ -257,20 +361,105 @@ def receipt_shop(domain, subject, text=''):
 
 
 def category(name):
+    """Два вида магазина, которые принимает формат shopRecords."""
     return 'Продукты' if name in _BRANDS['Еда'] and name not in _WINE else 'Покупки'
 
 
-def _summary(text,shop=''):
+def expense_category(name,current=''):
+    """У списания может быть более точная категория, чем у самого магазина."""
+    if current not in ('','Покупки','Без категории','Нужно уточнить покупку','Продавец не определён'):
+        return current
+    return _RETAIL_CATEGORIES.get(name) or category(name)
+
+
+_NOT_RETAIL_PAYMENT = re.compile(
+    r'\b(?:зачет\w*|аванс\w*|предоплат\w*|полный расчет|возврат\w*|сторн\w*|отмен\w*|не оплачен\w*|'
+    r'подписк\w*|абонемент\w*|автопродлен\w*|премиум|premium|subscription|membership|refund|'
+    r'\w*билет\w*|бронирован\w*|бронь|поездк\w*|аренд\w*|прокат\w*|такси|покупатель|промокод\w*)\b')
+
+
+def _saved_seller(source):
+    domain=source.get('domain','')
+    subject=source.get('subject','')
+    head=_words(subject)
+    if (not has_receipt(domain,subject) or _NEG.search(head) or _NOT_RETAIL_PAYMENT.search(head)
+            or newsletters.is_promo(subject) or memberships.subscription_notice(head)
+            or health.is_health(dict(sender='billing@'+domain,subject=subject))):
+        return ''
+    if _CASHBOX.search(domain):return receipt_shop(domain,subject)
+    brand=_classify(domain,'')
+    return brand[0] if brand and brand[0] in RECEIPT_SELLERS else ''
+
+
+def recover_receipts(report):
+    """Вернуть в ленту пропущенные чеки по сохранённым темам без создания оплат и заказов."""
+    if report.get('mode')!='general' or report.get('documents'):return report
+    sources=report.get('sources',{})
+    entries=report.get('operations',())
+    counts=Counter(s for op in entries for s in op.get('sources',()))
+    used={s for group in ('shopRecords','ozonOrders','subscriptions','events','trips',
+                          'taxiRides','cityRides','cityMentions')
+          for row in report.get(group,()) for s in (*row.get('sources',()),row.get('source')) if s}
+    added=[]
+    for op in entries:
+        refs=op.get('sources',())
+        if (op.get('status')!='confirmed' or op.get('event') or op.get('refund_of')
+                or not op.get('currency') or type(op.get('amount')) is not int or op['amount']<=0
+                or op.get('category') not in ('Покупки','Продукты','Одежда','Косметика','Техника',
+                                              'Книги','Еда','Без категории','Нужно уточнить покупку','Продавец не определён')
+                or not refs or any(s not in sources or s in used or counts[s]!=1 for s in refs)):
+            continue
+        # Отсутствие названия в одном из чеков не даёт права угадывать по сумме.
+        names={_saved_seller(sources[s]) for s in refs}
+        if len(names)!=1:continue
+        shop=names.pop()
+        if not shop or shop in ('Ozon','Авито'):continue
+        if op.get('title') in RECEIPT_SELLERS and op['title']!=shop:continue
+        refs=sorted(refs,key=lambda s:sources[s]['date'])
+        if sources[refs[-1]]['date']>report['asof']:continue
+        added.append(dict(title=shop,date=sources[refs[0]]['date'],kind='receipt',status='receipt',
+                          category=category(shop),summary='',amount=op['amount'],currency=op['currency'],sources=refs))
+    if added:
+        records=report.setdefault('shopRecords',[])
+        records.extend(added)
+        records.sort(key=lambda r:r['date'],reverse=True)
+    return report
+
+
+_DEVICE_LINE=re.compile(
+    r'^(?:1[.:)] +|наименование (?:товара|предмета расчета) *[:—-]? +)'
+    r'(?:(?:беспроводные|проводные|игровой|вертикальный|робот)[ -])?'
+    r'('+'|'.join(_DEVICES)+r')\b.{0,120}? +'
+    r'\d{1,9}(?:[.,]\d{1,2})? *(?:шт\b|[×хx*] *\d|₽|руб\b)')
+_DEVICE_NAME=re.compile(r'\b(?:'+'|'.join(_DEVICES)+r')\b')
+_ACCESSORY=re.compile(
+    r'\b(?:для|под|чех\w*|сумк\w*|пленк\w*|защит\w*|стекл\w*|фильтр\w*|мешк\w*|насадк\w*|'
+    r'кабел\w*|заряд\w*|переходник\w*|адаптер\w*|аккумулятор\w*|креплен\w*|накладк\w*|'
+    r'аксессуар\w*|запчаст\w*|подставк\w*|услуг\w*|доставк\w*|ремонт\w*|сервис\w*|настройк\w*|'
+    r'гаранти\w*|страхов\w*|аренд\w*|подар\w*|комплект\w*|бесплатно|case|cover|sleeve|charger|adapter|for|cable)\b')
+_SUMMARY_END=re.compile(r'\b(?:итого?|вознаграждение|рекомендуем|получите|акции|следующий заказ|'
+                        r'реклама|вам также|похожие товары|промокод|купите|розыгрыш|дарим|в подарок)\b')
+
+
+def _summary(text,shop='',*,detail=True):
     # Только известные категории из строк товаров. Не экспортируем исходный текст.
+    text=_SUMMARY_END.split(text,maxsplit=1)[0]
     start=re.search(r'наименование (?:товара|предмета)|состав заказа|товары в заказе|\bблюдо\b|\b1[.:)]\s|'
                     r'\*[^*]{2,150}\*\s*\d|(?:шт|кг)\.?\s+\d+[.,]\d\d',text)
     if not start:
         start=re.search(r'кассовый чек|наименование|\b\d+\s*[×хx*]\s*\d+',text)
     if not start:return ''
-    lines=re.split(r'\bитого?\b|вознаграждение|рекомендуем|получите|акции|следующий заказ',text[start.start():],maxsplit=1)[0]
+    lines=text[start.start():]
     # Название магазина и «парфюмерная вода» не означают продукты или напитки.
-    categories=_BEAUTY if shop=='Золотое Яблоко' else _CATEGORIES
-    return ', '.join([name for name,rx in categories if rx.search(lines)][:5])
+    categories=_BEAUTY if shop=='Золотое Яблоко' or _RETAIL_CATEGORIES.get(shop)=='Косметика' else _CATEGORIES
+    groups=[name for name,rx in categories if rx.search(lines)]
+    if detail and groups in (['Электроника'],['Бытовая техника'],['Электроника','Книги']):
+        matched=_DEVICE_LINE.match(lines)
+        if (matched and (len(groups)==1 or matched[1]=='электронная книга')
+                and not _ACCESSORY.search(lines) and not _DEVICE_NAME.search(lines,matched.end(1))
+                and not re.search(r'\b\d{1,3}[.:)] +|наименование товара',lines[matched.start(1):])):
+            return _DEVICES[matched[1]]
+    return ', '.join(groups[:5])
 
 
 _PICKUP = re.compile(r'\b(?:заберите (?:ваш |свой )?(?:заказ|товар|посылку)|получите (?:его|ее|заказ|посылку) в пункте выдачи|'
@@ -304,7 +493,12 @@ def avito_event(row):
     if (newsletters.is_promo(subject) or newsletters._PROMO.search(subject) or '?' in subject
             or re.search(r'^(?:как|если|что делать|когда|почему|чтобы|после того как)\b',subject)):
         return 'seller',''
-    body=_words(text_only((row.get('text') or '')[:900]))
+    raw=before_promo(text_only((row.get('text') or '')[:6500]))
+    if _RECEIPT.search(subject) or re.search(r'\b(?:оплачен\w*|оплатили|квитанция|оплата)\b',subject):
+        # Номер заказа услуги площадки не обозначает покупку товара.
+        if avito_payment(subject,raw)[1] in ('Реклама','Услуги','Пополнения','Доставка'):
+            return 'service',''
+    body=_words(raw[:900])
     # «Когда покупатель заберёт заказ» указывает на роль, но продажу не подтверждает.
     lead=re.split(r'\b(?:когда|как только|если|чтобы|после того как|полезно знать|частые вопросы|'
                   r'узнать,? как|как (?:передать|отдать|подтвердить|оформить|завершить|получить|проверить|провести|найти))\b',
@@ -399,6 +593,11 @@ def add_records(report,rows,confirmed,*,link=False):
     from .life.schema_org import facts, Purchase
     result=[]
     payments={src:op for op in report.get('operations',[]) for src in op['sources']}
+    payment_orders=defaultdict(set)
+    for src,(shop,code) in confirmed.items():
+        op=payments.get(src)
+        if op and op['status']=='confirmed' and op['amount']>0:
+            payment_orders[shop,op['id']].add(code)
     selected={}
     by_id=defaultdict(list)
     avito_roles=defaultdict(set)
@@ -454,7 +653,14 @@ def add_records(report,rows,confirmed,*,link=False):
             if shop=='Ozon' and not checked.fiscal:continue
             if not (checked.fiscal or checked.receipt or checked.status=='confirmed' or 'кассовый чек' in head):continue
             refund=bool(re.search(r'возврат прихода|чек (?:на )?возврат|возврат средств',head+' '+_words(text[:540])))
-            bucket=('return' if refund else 'receipt',shop,checked.fiscal or src)
+            # Копии одной оплаты могут прийти в разные дни, с номером заказа и без.
+            op=payments.get(src)
+            payment=op['id'] if op and op['status']=='confirmed' and not settled_by_advance(checked.words) else ''
+            targets=payment_orders.get((shop,payment))
+            if not refund and targets and len(targets)==1:
+                bucket=('order',shop,next(iter(targets)))
+            else:
+                bucket=('return' if refund else 'receipt',shop,payment or checked.fiscal or checked.receipt or src)
         else:continue
         selected[src]=row
         by_id[bucket].append(src)
@@ -470,17 +676,16 @@ def add_records(report,rows,confirmed,*,link=False):
         headings=[_words(selected[s].get('subject') or '') for s in sources]
         subjects=' '.join(headings)
         date=selected[sources[0]]['date']
-        summary=next((v for t in texts if (v:=_summary(t,shop))),'')
+        summary=''
         amount=None
         currency=''
         structured = [p for src in sources for p in facts(selected[src], Purchase)
-                      if kind == 'order' and p.shop == shop and p.code == confirmed[src][1]]
+                      if kind == 'order' and p.shop == shop and src in confirmed and p.code == confirmed[src][1]]
         documents=[heading+' '+text for heading,text in zip(headings,texts)]
         settled=any(settled_by_advance(doc) for doc in documents)
         if shop=='Авито' and kind!='order':
             status=kind
             if kind!='sale':kind='delivery'
-            summary=''
         elif kind=='return':status='refund'
         elif kind=='receipt':
             prepaid=any(re.search(r'\b(?:предоплат[ауые]|аванс)\b',doc) and 'полный расчет' not in doc for doc in documents)
@@ -517,6 +722,12 @@ def add_records(report,rows,confirmed,*,link=False):
                 op=next(iter(paid.values()))
                 if (op['amount']<0)==(kind=='return') and op['amount']:
                     amount,currency=op['amount'],op['currency']
+        if shop!='Авито' or kind=='order':
+            # В общем заказе несколько чеков могут относиться к разным покупкам.
+            detail=bool(len(sources)==1 and amount and amount>0 and not settled and status!='advance'
+                        and (_RECEIPT.search(subjects) or 'кассовый чек' in texts[0]))
+            summaries={value for text in texts if (value:=_summary(text,shop,detail=detail))}
+            if len(summaries)==1:summary=summaries.pop()
         for src in sources:
             row=selected[src]
             domain=newsletters.address(row['sender']).partition('@')[2]
@@ -524,7 +735,7 @@ def add_records(report,rows,confirmed,*,link=False):
             op=payments.get(src)
             if (op and not op.get('event') and op['category']!='Подписки' and
                     receipt_shop(domain,row.get('subject') or '',row.get('text') or '')):
-                op.update(title=shop,category=category(shop))
+                op.update(title=shop,category=expense_category(shop,op['category']))
             report.setdefault('sources',{})[src]=dict(date=row['date'],domain=domain,subject=shop,body=bool(row.get('text')))
             if link and re.fullmatch('[0-9]{5,23}',str(row['id'])):
                 report.setdefault('mailLinks',{})[src]=str(row['id'])

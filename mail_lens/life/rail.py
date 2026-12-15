@@ -20,10 +20,42 @@ _FIELDS = re.compile(
     r'.{0,60}?\bместо[ :№]+(\d{2,3}[а-яё]?)\b', re.I | re.S)
 _ZONE = re.compile(r'\b(МСК|UTC)(?:\s*([+−-])\s*(\d{1,2}))?\b', re.I)
 _STAMP = re.compile(
-    r'(?<!\d)(\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})[ ,\n]+(?:[а-яё]{2}[ ,\n]+)?(\d{1,2}:\d\d)(?!\d)', re.I)
+    r'(?<!\d)(\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})[ ,\n]+(?:[а-яё]{2}[ ,\n]+)?(?:в )?(\d{1,2}:\d\d)(?!\d)', re.I)
 _SIDE = re.compile(r'^(?:дата и время )?(отправление|отправления|прибытие|прибытия)\b(?! *\(по московскому)', re.I)
 _MOSCOW = re.compile(r'^время (отправления|прибытия) \(по московскому времени\)', re.I)
 _STOP = re.compile(r'возврат|пассажир|документ|оформлен|регистраци|время в пути|стоимость|место|вагон', re.I)
+_RETURN = re.compile(r'(?:^|[.·:—–\s])(?:возврат(?: (?:ж/д |электронн\w* )?билет\w*)?|refund)'
+                     r'\s*[.!]?\s*(?:\|\s*(?:rzd|ржд)\b|$)',re.I)
+_HEAD = re.compile(r'^(?:ржд|rzd)\s*[:.]\s*(.+?)(?:\s*\|\s*(?:rzd|ржд)\b.*)?$',re.I)
+
+
+def refund_notice(subject):
+    head=subject.split('|',1)[0].strip()
+    return bool(_RETURN.search(head) and not re.search(
+        r'\b(?:условия|как|правила|запрос|заявк\w*|частичн\w*|возмож\w*|срок|не|без|request|partial)\b',head,re.I))
+
+
+def subject_route(subject):
+    """Направление берём только из датированного заголовка перевозчика."""
+    m=_HEAD.fullmatch(subject.strip())
+    if not m:return None
+    head=_RETURN.sub('',m[1]).strip(' .')
+    times=list(_STAMP.finditer(head))
+    if len(times) not in (1,2):return None
+    stamps=[_stamp(t[0],moscow=True) for t in times]
+    if not all(stamps):return None
+    start=stamps[0][0]
+    end=''
+    if len(times)==2:
+        finish=stamps[1][0]
+        if not timedelta(0)<finish-start<=timedelta(days=10):return None
+        end=finish.date().isoformat()
+        names=[head[times[0].end():times[1].start()],head[times[1].end():]]
+    else:
+        names=re.split(r'\s*(?:→|->|—|–|\s-\s)\s*',head[times[0].end():])
+    if len(names)!=2:return None
+    a,b=(endpoint(name.strip(' ,.:-—–')) for name in names)
+    if a and b and a!=b:return a,b,start.date().isoformat(),end,start.strftime('%H:%M')
 
 
 class Coupon(NamedTuple):

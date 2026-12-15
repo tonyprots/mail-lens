@@ -1,7 +1,7 @@
 // Год определяет дата события. Письмо с подтверждением могло прийти раньше.
 import {groupsBy,labels,leisure,personal} from './model.mjs'
 import {titleOf} from './shows.mjs'
-import {cityName} from './journeys.mjs'
+import {cityName,distinctLegs,solelyExcluded} from './journeys.mjs'
 
 const days=(a,b)=>(Date.parse(b)-Date.parse(a))/86400000
 const key=s=>s.trim().toLowerCase().replace(/ё/g,'е')
@@ -20,13 +20,14 @@ function ranking(rows,field){
 function facts(report,edits,year){
   const items=[]
   for(const e of report.events||[]){
-    if(!e.date?.startsWith(year+'-')||e.date>report.asof||!personal(e,edits))continue
+    if(!e.date?.startsWith(year+'-')||e.date>report.asof||!personal(e,edits)||solelyExcluded(e,report))continue
     const sources=(e.sources||[]).filter(id=>report.sources?.[id]?.date<=report.asof)
       .sort((a,b)=>report.sources[a].date.localeCompare(report.sources[b].date))
     if(!sources.length)continue
     const source=sources[0]
     items.push({id:e.id,kind:e.kind,title:leisure(e)?titleOf(e):e.title,date:e.date,time:e.time||'',end:e.end||'',end_time:e.end_time||'',
       city:cityName(e.city||''),origin:cityName(e.origin||''),venue:e.venue||'',category:category(e),ticketCount:e.ticket_count||0,
+      ...(leisure(e)&&e.provider?{provider:e.provider}:{}),
       source,sources,booked:report.sources[source].date,visited:edits[e.id]?.mark==='visited'})
   }
   return items.sort(chronological)
@@ -93,13 +94,11 @@ function travelStats(trips,through){
   const byId=new Map()
   for(const trip of trips)for(const e of trip.items)if(!leisure(e))byId.set(e.id,e)
   const items=[...byId.values()].sort(chronological)
-  const routes=groupsBy(items.filter(e=>leg(e)&&e.origin&&e.city&&e.origin!==e.city),
+  const routes=groupsBy(distinctLegs(items),
     e=>JSON.stringify([e.kind,key(e.origin),key(e.city)]))
     .map(([,rows])=>{
       const {id,city,origin,kind}=rows[0]
-      // Несколько билетов на один рейс не удваивают путь.
-      const count=new Set(rows.map(e=>e.date+' '+e.time)).size
-      return {id,city,origin,kind,count}
+      return {id,city,origin,kind,count:rows.length}
     }).sort((a,b)=>b.count-a.count)
   return {trips,items,routes,cities:ranking(trips,'city'),nights:nights(items,through)}
 }

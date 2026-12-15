@@ -5,7 +5,7 @@ function printable(stage,portrait){
   copy.classList.add('wr-print')
   copy.classList.toggle('wr-portrait',portrait)
   for(const node of copy.querySelectorAll(
-    '.wr-project-actions,.wr-group,.wr-hint,.wr-expense>svg,.wr-prompt,input,button:not(.wr-stat,.wr-expense),[hidden]'
+    '.wr-project-actions,.wr-group,.wr-hint,.wr-expense>svg,.wr-prompt,input,button:not(.wr-stat,.wr-expense,.wr-genre-key),[hidden]'
   ))node.remove()
   for(const node of copy.querySelectorAll('[data-val],[data-act],[title]')){
     node.removeAttribute('data-val')

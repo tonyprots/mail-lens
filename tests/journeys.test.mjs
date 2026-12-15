@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {journeys,cityName} from '../mail_lens/static/journeys.mjs'
+import {journeys,cityName,routeKilometers} from '../mail_lens/static/journeys.mjs'
+import {moments} from '../mail_lens/static/moments.mjs'
 
 const asof='2026-12-13'
 const train={id:'a',kind:'train',origin:'Москва',city:'Казань',status:'planned',
@@ -38,6 +39,20 @@ test('Одинаковые билеты разных пассажиров в о�
   assert.match(page,/719 км/)
   assert.doesNotMatch(page,/1 438/)
   assert.match(journeys(all),/data-val="second"/)
+})
+
+test('Отчёт и открытка считают одинаковый пробег, даже если время есть лишь в одном письме',()=>{
+  const second={...train,id:'a2',time:'13:10',sources:['second']}
+  const all=report([train,second])
+  all.sources={one:{date:'2025-04-01'},second:{date:'2025-04-02'}}
+  const routes=moments(all,{},'2025').travel.routes
+  assert.equal(routes[0].count,1)
+  assert.equal(routeKilometers(routes),719)
+  assert.match(text(journeys(all)),/Поезд · 1 участок 719 км/)
+  const other=report([{...train,time:'08:00'},second])
+  other.sources=all.sources
+  assert.equal(moments(other,{},'2025').travel.routes[0].count,2)
+  assert.match(text(journeys(other)),/Поезд · 2 участка/)
 })
 
 test('Отменённые брони, подарки и будущие маршруты не попадают в историю',()=>{

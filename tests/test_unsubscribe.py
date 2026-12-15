@@ -40,6 +40,31 @@ class LinkTest(unittest.TestCase):
         self.assertEqual(extract(f'Отписаться: <{url}>','12345','site.example'),url)
         self.assertEqual(extract(f'<a href="{url}&amp;t=7"><img alt="Отписаться"></a>','12345','site.example'),url+'&t=7')
 
+    def test_unsubscribe_header_requires_an_explicit_trusted_url(self):
+        url='https://news.site.example/unsubscribe?id=example'
+        value=f'<mailto:stop@site.example>, <{url}>'
+        for row in ({'List-Unsubscribe':value},{'headers':{'list-unsubscribe':[value]}},
+                    {'message_headers':[{'name':'List-Unsubscribe','value':value}]}):
+            self.assertEqual(extract({'items':[dict(row,message_id='12345')]},'12345','site.example'),url)
+        for bad in ('mailto:stop@site.example','https://site.example/profile',
+                    'https://other.example/unsubscribe','http://site.example/unsubscribe',
+                    'https://site.example/unsubscribe?next=https%3A%2F%2Fother.example'):
+            self.assertFalse(extract({'List-Unsubscribe':f'<{bad}>'},'12345','site.example'))
+        self.assertFalse(extract({'text':f'List-Unsubscribe: <{url}>'},'12345','site.example'))
+
+    def test_older_cached_link_avoids_reread_and_ignores_reply(self):
+        ids=['12001','12002','12003']
+        refs=[key('mail',mid) for mid in ids]
+        rows=[dict(id=v,is_read=True,subject='Новости',sender='news@site.example') for v in ids]
+        rows[0]['subject']='Re: Новости'
+        summary=dict(mode='general',mailLinks=dict(zip(refs,ids)),sources={ref:dict(domain='site.example') for ref in refs},
+                     lists=[dict(id='newsletter',sources=refs)],coverage={})
+        url='https://site.example/unsubscribe'
+        known={(ids[0],'site.example'):(url+'-reply',''),(ids[2],'site.example'):(url,'')}
+        enrich(None,rows,summary,1,known=known)
+        self.assertEqual(summary['optOut'],{'newsletter':url})
+        self.assertNotIn('body_requests',summary['coverage'])
+
     def test_hidden_and_unrelated_anchors(self):
         a='<a href="https://site.example/out">Отписаться</a>'
         for html in (f'<span hidden>{a}</span>',f'<div aria-hidden="true">{a}</div>',

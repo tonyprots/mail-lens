@@ -29,11 +29,40 @@ def template(subject: str) -> str:
     return ' '.join(_MASK.sub(' ',subject.lower()).split())[:100]
 
 
+_TRAVEL_OFFER = re.compile(
+    r'\b(?:деш[её]в\w*|недорог\w*|горящ\w*|выгодн\w*|нашли|подешевел\w*|'
+    r'дешевле|подорожал\w*|распродаж\w*|по подписке|подписка на (?:цен\w*|авиабилеты)|'
+    r'отслежив\w* цен\w*|изменени\w* цен\w*|снижени\w* цен\w*|'
+    r'цен\w* (?:на [^!?\n]{1,60} )?(?:упал\w*|снизил\w*|измени\w*|вырос\w*|обновил\w*)|'
+    r'cheap|fare alerts?|price (?:alerts?|drops?|has dropped|changes?)|deals?)\b|'
+    r'\b(?:от|за|from|for)\s*(?:[$€£]\s*\d|\d[\d .,]{0,15}\s*(?:[₽$€£]|руб\w*\b|р\b|rub\b|eur\b|usd\b))',re.I)
+_BOOKED = re.compile(
+    r'\b(?:ваш(?:а|е|и)? (?:заказ|билет\w*|авиабилет\w*|бронь|бронирование|рейс)|'
+    r'посадочн\w* талон|маршрутн\w* квитанци\w*|электронн\w* (?:авиа)?билет\w*|'
+    r'подтвержд\w*|забронировал\w*|выписан\w*|куплен\w*|вы купили|оформлен\w*|'
+    r'отмен\w*|возврат\w*|оплат\w*|оплачен\w*|регистраци\w*|плат[её]ж\w*|чек|'
+    r'код|секрет\w*|одноразов\w*|авторизац\w*|восстанов\w*|пароль|доступ|вход|безопасност\w*|'
+    r'password|verification|security|login|sign[ -]?in|'
+    r'receipt|boarding pass|e-?tickets?|itinerary|pnr|(?:booking|flight) confirmation|your (?:ticket|booking|flight)|'
+    r'confirmed|paid|issued|cancel+ed|refund\w*|check[ -]in)\b|'
+    r'\b(?:заказ\w*|билет\w*|брон\w*|ticket|order)\s*[№#]',re.I)
+_LEISURE = re.compile(r'\b(?:кино|кинотеатр\w*|сеанс\w*|спектакл\w*|музей|выставк\w*|театр\w*|'
+                      r'концерт\w*|экскурси\w*|фестивал\w*|мероприяти\w*)\b',re.I)
+
+
+def travel_offer(subject: str) -> bool:
+    """Поисковая подписка или предложение цены. Совпадения в подписи письма не учитываем."""
+    head=' '.join(subject[:1024].split())
+    if not re.search(r'\b(?:(?:авиа)?билет\w*|перел[её]т\w*|рейс\w*|авиа|flights?|airfare\w*|fares?)\b',head,re.I):
+        return False
+    return bool(_TRAVEL_OFFER.search(head) and not _BOOKED.search(head) and not _LEISURE.search(head)
+                and not _SERVICE.search(re.sub(r'\bрейс\b', '', head, flags=re.I)))
+
+
 def ticket_offer(subject: str) -> bool:
     """Рекламная цена авиабилетов без признаков покупки или регистрации."""
-    return bool(re.search(r'\bвыгод\w*',subject,re.I) and re.search(r'(?:авиа)?билет',subject,re.I)
-                and not (_SERVICE.search(subject) or re.search(
-                    r'выписан|ваш[аи]? (?:авиа)?билет|электронн\w* билет|посадочн|маршрутн\w* квитанц|регистраци',subject,re.I)))
+    return travel_offer(subject) or bool(re.search(r'\bвыгод\w*',subject,re.I) and re.search(r'(?:авиа)?билет',subject,re.I)
+                and not (_SERVICE.search(subject) or _BOOKED.search(subject) or _LEISURE.search(subject)))
 
 
 def is_promo(subject: str) -> bool:
@@ -49,12 +78,13 @@ def analyze(rows: list[dict], protected: set[str]) -> list[dict]:
         if not sender:
             continue
         subject,body = row['subject'],row['text']
-        if row['id'] in protected or _SERVICE.search(subject) or _SERVICE.search(body[:250]):
+        offer=travel_offer(subject)
+        if row['id'] in protected or (_SERVICE.search(subject) and not offer) or _SERVICE.search(body[:250]):
             service[sender] += 1
             continue
         if _DIGEST.search(subject):
             kind = 'Дайджест'
-        elif _PROMO.search(subject):
+        elif offer or _PROMO.search(subject):
             kind = 'Акции'
         elif re.search('отписаться от рассылки|управлять рассылкой|unsubscribe',body,re.I):
             kind = 'Другие выпуски'

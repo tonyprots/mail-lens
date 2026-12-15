@@ -26,6 +26,7 @@ _TAXONOMY = (
     ('Кино',r'кино(?:теат|фильм|показ|сеанс|[ -]?клуб|\b)|фильм\w*|кинозал|kinopoisk|karofilm|cinema|kinohod|kinobilety|киноафиш|кинопремьер'),
     ('Экскурсии',r'экскурси|аудиогид|tripster|sputnik8|обзорная прогулка|прогулка с гидом|квест[- ]прогулка'),
     ('Театр',r'спектакл|театр|постановк|мюзикл|\bопер[ауы]\b|оперетт|балет|моноспектакл|антреприз|читка пьесы'),
+    ('Форумы',r'\bфорум(?:а|е|ы|ов)?\b'),
     ('Выставки',r'выставк|музе[йяе]|галере[яию]|экспозиц|\bexhibition\b'),
     ('Фестивали',r'фестивал|festival\b'),
     ('Концерты',r'концерт|филармон|оркестр|джаз|рэп|хип[- ]хоп|live music|симфонич|музыкальн\w* вечер|консерватор|рок[- ]групп|студийн\w* альбом|рок[- ]фест|гастрол\w* тур'),
@@ -250,7 +251,7 @@ def event_genre(title,tag=''):
     if tag not in ('','Без категории','Другие события','Концерты','Фестивали','Выставки','Развлечения'):
         return tag
     own=_tag(title)
-    if own in ('Рэп-баттлы','Перформансы','Ярмарки искусства','Классическая музыка'):
+    if own in ('Рэп-баттлы','Перформансы','Ярмарки искусства','Классическая музыка','Форумы'):
         return own
     if re.fullmatch(r'(?:стрела|чсв|chsv)(?:\s*[-–—.#№:/]?\s*\d+(?:\.\d+)?)?',title,re.I):
         return 'Рэп-баттлы'
@@ -365,6 +366,20 @@ def _headline(body):
     return next(iter(names.items())) if len(names)==1 else ('','')
 
 
+def registration_title(subject):
+    """Название без кавычек в подтверждении регистрации на конкретное событие."""
+    m=re.fullmatch(r'(?:(?:ваша )?регистрация|вы зарегистрированы) на (?:мероприятие|событие)'
+                   r'\s*(?:[:—–-]\s*|\s+)(.{3,110})',' '.join(subject[:512].split()),re.I)
+    if not m:return ''
+    text=m[1].strip()
+    if not text[0].isupper() or _OFFER.search(text) or _CANCEL.search(text) or _PENDING.search(text):
+        return ''
+    if re.search(r'\b(?:заверш\w*|заканчива\w*|закры[тл]\w*|откры[тл]\w*|пройдена|подтвер\w*|'
+                 r'успешн\w*|заявк\w*|принята|началась|откроется|доступна|имя|участник\w*)\b',text,re.I):
+        return ''
+    return _name(text)
+
+
 def _titles(line):
     if _LEGAL.search(line) and not re.search(r'(?:мероприятие|фильм|спектакль|концерт|выставка)\s*[:«"]',line,re.I):
         return []
@@ -375,6 +390,8 @@ def _titles(line):
     quoted = [_name(value) for value in _QUOTES.findall(line)]
     if any(quoted):
         return [s for s in quoted if s]
+    if title:=registration_title(line):
+        return [title]
     if m:=_HEADER.match(line) or _EXTRA_LABEL.match(line) or _ITEM.match(line):
         return [_name(m[1])]
     if m:=re.search(r'\bбилет(?:ы)? на (?:(?:спектакль|концерт|показ|фильм|выставку|экскурсию|мероприятие) )?([^,\n]{2,92})',line,re.I):
@@ -429,7 +446,9 @@ def _sections(body):
             continue
         names=_titles(line)
         if not any(names) and header and not header[1] and i+1<len(lines):
-            names=[_name(lines[i+1])]
+            following=lines[i+1].strip()
+            if not (_WHEN.match(following) or _WHERE.match(following) or _LABEL_ONLY.fullmatch(following)):
+                names=[_name(following)]
         for name in names:
             if name:
                 starts.append((i,name))
@@ -693,6 +712,29 @@ def _event_reservations(row, mid, brand, ref, facts, cancelled, operator):
     return events
 
 
+def _complete_schedule(candidates):
+    """У билета и подтверждения одного заказа могут быть разные заполненные поля."""
+    bookings=defaultdict(list)
+    for event,marker in candidates:
+        if marker[1] and not marker[1].startswith('copy:'):
+            bookings[marker].append(event)
+    for group in bookings.values():
+        if len(group)<2 or not any(e['specific'] and not e['date'] for e in group):
+            continue
+        names={e['title'].casefold() for e in group if e['specific']}
+        dates={e['date'] for e in group if e['date'] and e['status'] in ('planned','changed')}
+        if len(names)!=1 or len(dates)!=1:continue
+        if any(len({e.get(k,'').casefold() for e in group if e.get(k)})>1
+               for k in ('date','time','city','venue','end','end_time')):
+            continue
+        dated=next(e for e in group if e['date'] and e['status'] in ('planned','changed'))
+        for event in group:
+            if not event['specific'] or event['date'] or event['status']!='review':continue
+            for field in ('date','time','end','end_time'):
+                if dated.get(field):event[field]=dated[field]
+            event['status']=dated['status']
+
+
 def enhance(report,rows):
     """Пересчитать только билетную часть. В маршрут и в платёж попадает однозначное событие."""
     from .engine import safe_title
@@ -757,6 +799,7 @@ def enhance(report,rows):
         if ref or order.startswith('copy:'):source['subject']=brand or 'Подтверждение билетов'
         for event in events:
             candidates.append((event,(operator,order)))
+    _complete_schedule(candidates)
     groups=defaultdict(list)
     output=[]
     included=set()
@@ -774,8 +817,8 @@ def enhance(report,rows):
             continue
         match=None
         if marker[1]:
-            options=[x for x in groups[marker] if not e['specific'] or (x['title'].casefold()==sig[0] and
-                    (not e['date'] or x['date']==e['date']) and (not e['time'] or x['time']==e['time']))]
+            options=[x for x in groups[marker] if (not e['specific'] or x['title'].casefold()==sig[0]) and
+                     (not e['date'] or x['date']==e['date']) and (not e['time'] or not x['time'] or x['time']==e['time'])]
             if len(options)==1:
                 match=options[0]
             elif not e['specific'] and options:
@@ -792,7 +835,7 @@ def enhance(report,rows):
                 orders[match['id']]=ref
                 if match not in groups[marker]:groups[marker].append(match)
             if e.get('ticket_count'):quantities[match['id']].add(e['ticket_count'])
-            for field in ('city','venue','address'):
+            for field in ('city','venue','address','time','end','end_time'):
                 if not match.get(field) and e.get(field):match[field]=e[field]
             match['sources']=list(dict.fromkeys(match['sources']+e['sources']))
             match['booked']=min(match['booked'],e['booked'])
