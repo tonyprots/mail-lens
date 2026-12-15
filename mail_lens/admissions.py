@@ -43,7 +43,7 @@ NEGATIVE=re.compile(r'\b(?:payment (?:was |is )?(?:failed|pending|declined|unsuc
                      r'gift (?:card|voucher)|voucher code|membership|parking|h[oô]tel|restaurant|boarding pass|support tickets?|'
                      r'souvenirs?|entrées? en vente|boutique|car park|станци[яию]|train station|bus station|metro station|'
                      r'university|admission (?:fee for application|application)|price list|прайс-лист|стоимость входа от|'
-                     r'flight|train tickets?|rail tickets?|bus tickets?|museum (?:store|shop)|gift shop|сувенир\w*|магазин\w* музея|'
+                     r'flight|train tickets?|rail(?:way)? tickets?|bus tickets?|museum (?:store|shop)|gift shop|сувенир\w*|магазин\w* музея|'
                      r'подписк\w*|подарочн\w* сертификат|не оплачен\w*|оплатите|ожидает оплаты|оплата не прошла)\b',re.I)
 OFFER=re.compile(r'\b(?:book now|buy (?:your )?tickets|tickets? (?:on sale|from)|special offers?|newsletter|early bird|'
                  r'discount|last chance|save up to|subscribe|offre spéciale|réservez|billets? en vente|achetez|promo code|'

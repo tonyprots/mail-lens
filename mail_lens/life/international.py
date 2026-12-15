@@ -551,7 +551,9 @@ def itinerary(text,kind,posted):
             if not clock:clock=_clock(value)
         if when(start,end):legs.append((a,b,start,end,clock))
 
-    # Пары «откуда, куда» относятся только к соседнему сегменту.
+    # В билете без повторяющихся полей станция прибытия может стоять
+    # перед отправлением. При нескольких сегментах сохраняем границы участков.
+    single_train = train and not pairs and len(fields) == len({label for _,label,_ in fields})
     scope={}
     def append():
         a,b=scope.get('a'),scope.get('b')
@@ -564,7 +566,7 @@ def itinerary(text,kind,posted):
             scope={}
         if label in {'start','end'}:
             place=endpoint(value,air)
-            if label=='start' and place and (scope.get('a') or scope.get('b')):
+            if label=='start' and place and not single_train and (scope.get('a') or scope.get('b')):
                 append()
                 scope={}
             if place:scope['a' if label=='start' else 'b']=place

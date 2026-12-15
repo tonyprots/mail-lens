@@ -10,7 +10,7 @@ import unicodedata
 from . import health, newsletters
 from .finance import city
 from .intake import key
-from .profile import _classify, _DOMAINS, _ROLE
+from .profile import _classify, _DOMAINS, _ROLE, service_domain
 
 
 _SKIP_SUBJECT = re.compile(
@@ -113,19 +113,20 @@ def _classify_header(sender,subject,address):
     brand=_classify(domain,local)
     if not brand:return None
     known=brand[2]!='Другие сервисы' and brand[1] in _DOMAINS
-    if not known and not (_ROLE.match(local) or local in ('notice','bills','checks','receipts')):return None
+    header=dict(sender=sender,subject=subject,text='')
+    if not known and not (_ROLE.match(local) or service_domain(header)):return None
     # Никогда не используем возвращённый классификатором произвольный домен как имя.
     service=_DOMAINS[brand[1]][0] if known else 'Другой отправитель'
     head=normalize(subject)
     if not head or newsletters.is_promo(head):return None
-    if city.candidate(domain,subject) and city._provider(domain):
+    if (city.candidate(domain,subject) and city._provider(domain)) or (not known and city.new_candidate(header)):
         label='Городской транспорт'
     elif city.pass_notice(domain,subject):
         label='Подписки'
     else:
         label=next((name for name,rx in _RULES if rx.search(head)),'')
         if not label:
-            label=_FALLBACK.get(category(dict(sender=sender,subject=subject,text='')))
+            label=_FALLBACK.get(category(header))
     if not label:return None
     return service,label,_signature(domain,head)
 

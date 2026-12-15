@@ -111,14 +111,14 @@ class OpenTests(unittest.TestCase):
 class CommandLineTests(unittest.TestCase):
     def test_default_and_explicit_limits(self):
         for args, limit in (([], None), (['--claude'], 0), (['--claude', '--texts', '0'], 0),
-                            (['--claude', '--texts', '100'], 100), (['--claude', '--texts', '500'], 500)):
+                            (['--claude', '--texts', '100'], 100), (['--claude', '--texts', '50001'], 50001)):
             with self.subTest(args=args), patch.object(cli, 'start') as start, \
                     patch('sys.argv', ['mail-lens', *args]):
                 cli.main()
                 start.assert_called_once_with(claude_texts=limit)
 
     def test_invalid_or_unapproved_read_never_opens_browser(self):
-        for args in (['--texts', '1'], ['--claude', '--texts', '501'], ['--claude', '--texts', '-1'],
+        for args in (['--texts', '1'], ['--claude', '--texts', '-1'],
                      ['--claude', '--texts', '0.5'], ['--claude', '--texts']):
             with self.subTest(args=args), patch.object(cli, 'start') as start, \
                     patch('sys.argv', ['mail-lens', *args]), redirect_stderr(io.StringIO()):

@@ -6,15 +6,16 @@ from datetime import datetime, timedelta, timezone
 import re
 import time
 
-from . import admissions, health, newsletters, shows, memberships, retail, templates
+from . import admissions, health, newsletters, orders, shows, memberships, retail, templates
 from .engine import report, safe_title
 from .finance import city, registrar
 from .history import inventory, totals, pages
 from .intake import key, InputError
 from .profile import MailProfile, _classify, _stream, _ROLE
-from .yandex import _READ, _SEARCH, _body, _field, _metadata, _TextUnavailable, YandexError
+from .yandex import (_READ, _SEARCH, _body, _field, _metadata, _TextUnavailable,
+                     RateLimitError, TemporaryError, YandexError)
 
-_TRIP = re.compile(r'электронн[ыо].{0,7}билет|авиабилет|\b(?:train ticket|rail(?:way)? ticket|boarding card|контрольный купон)\b|посадочн|маршрутн.{1,4}квитанц|confirm.{0,8}booking|booking.{0,18}confirm|заброниров|бронировани|бронь|заезд|поезд[акуи]? |рейс|ваучер|регистраци.{1,8}на рейс|flight |boarding pass|e-ticket|поездк[аиу].{0,16}(?:отел|самол|поездом)',re.I)
+_TRIP = re.compile(r'электронн[ыо].{0,7}билет|авиабилет|\b(?:train tickets?|rail(?:way)? tickets?|boarding cards?|контрольный купон)\b|посадочн|маршрутн.{1,4}квитанц|confirm.{0,8}booking|booking.{0,18}confirm|заброниров|бронировани|бронь|заезд|поезд[акуи]? |рейс|ваучер|регистраци.{1,8}на рейс|flight |boarding pass|e-ticket|поездк[аиу].{0,16}(?:отел|самол|поездом)',re.I)
 _SHOW = re.compile(r'билет|ваша экскурсия|ваша прогулка|на сеанс|экскурси.{0,13}(?:подтвержд|оплачен)|пригласительн|ticket|ваш заказ на (?:спектакль|фильм|концерт)',re.I)
 _SUB = re.compile(r'подписк|продл[её]ни|продл[её]н[аоы]?\b|renewal|renewed|subscription|membership|auto[ -]?renew|абонемент|сбер[ -]?прайм|пробный период|изменение (?:цены|тариф)|автоплат[её]ж|следующее списание|тарифн|оплата тарифа|автопродлен',re.I)
 _MONEY = re.compile(r'чек\b|квитанци|оплачен|возврат|списан[оиа]|получили оплату|оплата (?:прошла|заказа|успешна)|receipt|refund|\binvoices?\b|\bpayment (?:received|successful|succeeded|confirmed)|\b(?:charged|paid)\b|ваш плат[её]ж|оплата услуг|пополн(?:ен|ил)|деньги (?:поступили|зачислены)|зачислен|поступлени[ея] средств|купили фильм|покупка фильма|аренда фильма|\b(?:top[ -]?up|credits? purchase|payment completed|payment processed)\b|'
@@ -66,6 +67,14 @@ def _category(item,address):
         return ''
     if admissions.TICKET.search(subject) and admissions.OFFER.search(subject) and not _DEAL.search(subject):
         return ''
+    # Справочник даёт имя сервиса, но не ограничивает набор подтверждений.
+    if brand[2]=='Другие сервисы':
+        if city.new_candidate(item):return 'money'
+        if orders.new_candidate(item):
+            # Статус с номером уже попадёт в orders.attach по заголовку.
+            # Оставляем бюджет для неполных подтверждений и сведений об оплате.
+            if not _MONEY.search(subject) and orders.order_fact(item):return ''
+            return 'money'
     if brand[2]=='Другие сервисы' and not _ROLE.match(local):
         return 'film' if shows.priority(item)>=3 else ''
     if _SUB.search(subject) or memberships.candidate(subject) or memberships.plan_header(domain,subject):
@@ -92,21 +101,33 @@ def _category(item,address):
 
 def shortlist(rows, max_bodies, *, focus=None):
     """По одному письму каждой маски внутри раздела, затем следующие операции."""
-    if max_bodies<=0: return []
+    if max_bodies is not None and max_bodies<=0: return []
     candidates=[(row,kind) for row in rows if row.get('is_read') is True and (kind:=category(row))]
     return _rank(candidates,max_bodies,focus)
 
 
 def _rank(candidates,max_bodies,focus):
+    if max_bodies is None:max_bodies=len(candidates)
     queues=defaultdict(list)
     already=Counter()
+    sampled=set()
     for row,kind in sorted(candidates,key=lambda pair:pair[0]['date'],reverse=True):
         domain=newsletters.address(row['sender']).partition('@')[2]
         bucket=focus.get(row['id']) if focus and kind=='money' else None
         signature=(kind,bucket,templates._signature(domain,templates.normalize(row['subject'])))
         # У разных магазинов может быть одна и та же тема чека от посредника.
         important=_DEAL.search(row['subject']) or kind=='subs' and memberships.plan_header(domain,row['subject'])
-        penalty=(already[signature],not bucket,not important)
+        # У нового проката или магазина нет собственного запроса в _FOCUS.
+        # Дадим каждому из двух видов писем один шанс в той же очереди.
+        first=False
+        if kind=='money' and not already[signature] and not bucket:
+            if 'ride' not in sampled and city.new_candidate(row):
+                sampled.add('ride')
+                first=True
+            elif 'order' not in sampled and not _MONEY.search(row['subject']) and orders.new_candidate(row):
+                sampled.add('order')
+                first=True
+        penalty=(already[signature],not first,not bucket,not important)
         already[signature]+=1
         queues[kind].append((penalty,row))
     ranked={kind:deque(row for _,row in sorted(entries,key=lambda pair:pair[0]))
@@ -155,15 +176,19 @@ def _focus(api, rows, limit, today, stats, progress=None, pause=None):
                     result.setdefault(row['id'],term)
             if len(result)==len(allowed):break
             (pause or time.sleep)(.65)
+    except RateLimitError:
+        raise
     except YandexError:
         stats['priority_stopped']=True
     stats['priority_candidates']=len(result)
     return result
 
 
-def read_selected(api, plan, progress=None, *, opt_out=None):
+def read_selected(api, plan, progress=None, *, opt_out=None, checkpoint=None,
+                  full=False, stats=None):
     """Работаем только с локальными кандидатами, для которых метаданные подтверждают прочтение."""
-    stats={'body_requests':0,'read_errors':0,'bodies':0,'reading_stopped':False}
+    if stats is None:stats={}
+    stats.update(body_requests=0,read_errors=0,bodies=stats.get('bodies',0),reading_stopped=False)
     if not plan:
         return stats
     schema=api._schema(_READ)
@@ -180,7 +205,7 @@ def read_selected(api, plan, progress=None, *, opt_out=None):
         except _TextUnavailable:
             stats['read_errors']+=1
             streak+=1
-            if streak==3:
+            if not full and streak==3:
                 stats['reading_stopped']=True
                 break
             continue
@@ -197,6 +222,7 @@ def read_selected(api, plan, progress=None, *, opt_out=None):
         if opt_out is not None:
             from .unsubscribe import remember
             remember(opt_out,item,raw)
+        if checkpoint:checkpoint.record(item,opt_out)
     return stats
 
 
@@ -216,9 +242,8 @@ def detailed(rows, today, stats):
 
 
 def _detail_report(chosen,today,stats):
-    chosen=sorted(chosen,key=lambda r:(bool(r.get('text')),r['date']),reverse=True)
-    stats=dict(stats, detail_candidates=len(chosen),detail_limited=len(chosen)>5000)
-    return report(chosen[:5000],today=today,coverage=stats)
+    stats=dict(stats,detail_candidates=len(chosen),detail_limited=False)
+    return report(chosen,today=today,coverage=stats)
 
 
 def assemble(rows, today, analysis, snapshot, complete, *, earliest='', include_lists=True):
@@ -279,20 +304,43 @@ def assemble(rows, today, analysis, snapshot, complete, *, earliest='', include_
     return output
 
 
+class _Retry:
+    """Короткий сетевой сбой не должен обнулять уже собранную историю."""
+    def __init__(self,api,pause):
+        self.api=api
+        self.pause=pause
+
+    def _request(self,fn,*args):
+        for delay in (2,5):
+            try:return fn(*args)
+            except TemporaryError:self.pause(delay)
+        return fn(*args)
+
+    def _call(self,*args):return self._request(self.api._call,*args)
+    def _schema(self,name):return self._request(self.api._schema,name)
+
+
 def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscribe=True,
-         template_counts=None, pause=None) -> dict:
-    if type(max_bodies)!=int or not 0<=max_bodies<=500:
-        raise InputError('Укажите лимит от 0 до 500 текстов.')
+         template_counts=None, pause=None, checkpoint=None) -> dict:
+    """None — все подходящие письма. Для прямого вызова без выбора оставляем только заголовки."""
+    if max_bodies is not None and (type(max_bodies)!=int or max_bodies<0):
+        raise InputError('Укажите целое число текстов от 0.')
     today=today or datetime.now(timezone(timedelta(hours=3))).date().isoformat()
     pause = pause or time.sleep
+    full=max_bodies is None
+    if full:api=_Retry(api,pause)
+    else:checkpoint=None
     folders=inventory(api)
     snapshot=totals(folders)
     count=sum(f['count'] or 0 for f in folders)
-    coverage=dict(examined=0,pages=0,partial=False,total=count,body_max=max_bodies)
+    coverage=dict(examined=0,pages=0,partial=False,total=count)
+    if full:coverage['unlimited']=True
+    else:coverage['body_max']=max_bodies
     rows=[]
     interrupted=False
     try:
         for folder in folders:
+            if full and coverage['pages']:pause(.65)
             if progress: progress(coverage.copy())
             seen=set()
             for batch,more,partial in pages(api,folder,today):
@@ -306,19 +354,17 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
                 rows.extend(batch)
                 coverage['partial']|=partial
                 if progress: progress(coverage.copy())
-                if coverage['pages']>=5000:
-                    coverage['partial']=True
-                    break
                 if more:pause(.65)
-            if coverage['pages']>=5000:break
-    except YandexError:
+    except YandexError as error:
         if not rows:raise
         coverage.update(partial=True,interrupted=True)
+        if isinstance(error,RateLimitError):coverage['rate_limited']=True
         interrupted=True
     rows=[templates.redact_booking(row) for row in unique(rows)]
     coverage['partial'] |= bool(count and count!=len(rows))
-    reserve=min(max_bodies//5,60) if link and unsubscribe else 0
-    budget=max_bodies-reserve
+    headers_complete=not coverage['partial']
+    reserve=(None if full else min(max_bodies//5,60)) if link and unsubscribe else 0
+    budget=None if full else max_bodies-reserve
     # Одна классификация для отбора и разбора. Перед самим чтением read_selected
     # независимо проверит доступность заголовка и статус прочтения.
     eligible=[]
@@ -329,21 +375,38 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
         eligible.append(row)
         if kind:=_category(row,address):
             candidates.append((row,kind))
-    opt_out={} if reserve else None
+    opt_out={} if reserve!=0 else None
+    readable=[]
+    counts={}
+    if budget!=0:
+        for row,kind in candidates:
+            if row.get('is_read') is not True:continue
+            # Сначала восстанавливаем все совпадения. Новый обрыв на первом
+            # запросе не должен лишить частичный отчёт уже проверенных данных.
+            if checkpoint and checkpoint.restore(row,opt_out):
+                counts['resumed']=counts.get('resumed',0)+1
+                counts['bodies']=counts.get('bodies',0)+bool(row['text'])
+            else:
+                readable.append((row,kind))
+        coverage.update(counts)
     def notify(details):
         coverage.update(details)
         if progress: progress(coverage.copy())
         pause(.65)
     if not interrupted:
-        readable=[(r,k) for r,k in candidates if r.get('is_read') is True] if budget else []
         focus={}
-        if len(readable)>budget:
-            focus=_focus(api,(r for r,k in readable if k=='money'),budget,today,coverage,progress,pause)
-        plan=_rank(readable,budget,focus)
         try:
-            coverage.update(read_selected(api,plan,notify,opt_out=opt_out))
-        except YandexError:
-            coverage.update(partial=True,reading_stopped=True)
+            if not full and len(readable)>budget:
+                focus=_focus(api,(r for r,k in readable if k=='money'),budget,today,coverage,progress,pause)
+            plan=_rank(readable,budget,focus)
+            coverage['body_planned']=len(plan)+counts.get('resumed',0)
+            read_selected(api,plan,notify,opt_out=opt_out,checkpoint=checkpoint,full=full,stats=counts)
+            if counts['reading_stopped'] or counts['read_errors']:coverage['partial']=True
+        except YandexError as error:
+            coverage['partial']=True
+            counts['reading_stopped']=True
+            if isinstance(error,RateLimitError):coverage['rate_limited']=True
+        coverage.update(counts)
     if progress: progress(coverage.copy())
     # Вторая стадия уточняет суммы по заголовкам, в том числе без загруженного текста.
     # Обе стадии получают одну выборку. Общая статистика по-прежнему учитывает весь ящик.
@@ -352,11 +415,13 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     analysis=_detail_report([r for r,_ in candidates if not r.get('medical')],today,coverage)
     from .insights import decorate
     # Итоговые рассылки строит decorate с учётом платежей, броней и заказов.
-    answer=assemble(rows,today,analysis,snapshot,not coverage['partial'],include_lists=False)
+    answer=assemble(rows,today,analysis,snapshot,headers_complete,include_lists=False)
     decorate(answer,eligible,link=link)
-    if reserve and not interrupted and not coverage.get('reading_stopped'):
+    if reserve!=0 and (checkpoint or not (interrupted or coverage.get('reading_stopped'))):
         from .unsubscribe import enrich
-        enrich(api,eligible,answer,min(reserve,max_bodies-coverage.get('body_requests',0)),notify,known=opt_out)
+        quota=None if full else min(reserve,max_bodies-coverage.get('body_requests',0))
+        options={'checkpoint':checkpoint} if checkpoint else {}
+        enrich(api,eligible,answer,quota,notify,known=opt_out,**options)
     if template_counts is not None:
         template_counts.extend(templates.audit(rows,answer))
     return answer

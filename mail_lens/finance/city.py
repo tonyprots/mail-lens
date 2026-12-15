@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 import re
-from .. import health, newsletters, retail
+from .. import health, newsletters, profile, retail
 from ..intake import key, normalize
-from ..profile import _classify
 from . import taxi
 from .extract import extract, _prices, _MONEY, _CURRENCIES
 
@@ -84,10 +83,18 @@ _DISTANCE = re.compile(r'\b(\d{1,4}(?:[.,]\d{1,3})?) *(км|km|mi|miles?)\b')
 _DOC_ID = re.compile(r'(?i:\b(?:receipt|invoice) *(?:number\b|no\b\.?|id\b|#) *[:#]? *)'
                      r'((?=[a-zA-Z0-9-]{0,62}\d)[a-zA-Z0-9][a-zA-Z0-9-]{2,62}|[A-Z]{5,16})\b')
 _RECEIPT_FIELDS = re.compile(r'\b(?:фн|фд|фпд?|фискальный накопитель|фискальный признак)\b')
+_CAR_RENTAL = re.compile(r'\b(?:каршеринг\w*|car[ -]?sharing|car rental|(?:аренд[аыуе]|прокат) (?:автомобил\w*|машин\w*)|'
+                         r'(?:вид транспорта|транспорт|vehicle(?: type)?) *[:–—-] *(?:автомобиль|машина|car))\b')
+_TAXI_RIDE = re.compile(r'\b(?:такси|taxi|cab ride)\b')
+_PLAIN_RECEIPT = re.compile(r'(?:(?:ваш )?(?:кассовый |электронный |фискальный )?чек|(?:your )?receipt)'
+                            r'(?: *(?:№|#|id|number) *[:#]? *[a-z0-9-]{3,63})?[.!]?')
+_NOT_RIDE = re.compile(r'\b(?:отмен\w*|не (?:была? )?(?:заверш\w*|состоял\w*|оплачен\w*)|неудач\w*|отклон\w*|'
+                       r'возврат\w*|штраф\w*|залог\w*|депозит\w*|доставк\w*|курьер\w*|предоплат\w*|'
+                       r'fine|penalty|deposit|delivery|courier|unpaid|not (?:been )?(?:completed|paid)|in progress)\b')
 
 
 def _provider(domain):
-    brand=_classify(domain,'')
+    brand=profile._classify(domain,'')
     return brand[0] if brand and brand[0] in _CARS | _TAXI | _RENT else ''
 
 
@@ -157,6 +164,34 @@ def candidate(domain, subject):
     legacy=_LEGACY.search(head)
     return bool(_REPORT.search(head) or legacy and name.lower() in legacy.groups()
                 or name in _RENT | _CARS and retail._RECEIPT.search(head))
+
+
+def _new_domain(row,*,available=False):
+    subject=row.get('subject')
+    if not isinstance(subject,str):return ''
+    head=_clean(subject)
+    if not (_REPORT.search(head) or available and _PLAIN_RECEIPT.fullmatch(head)):return ''
+    if any(p.search(head) for p in (_SKIP,_PASS,_INCENTIVE,_VOID,_NOT_RIDE)):return ''
+    domain=profile.service_domain(row)
+    return '' if retail._CASHBOX.search(domain) else domain
+
+
+def new_candidate(row):
+    """Запрашиваем отчёт незнакомой службы, но не считаем тему доказательством поездки."""
+    return bool(_new_domain(row))
+
+
+def _new_mode(words):
+    # У неизвестного отправителя нет вида транспорта по умолчанию.
+    if any(p.search(words) for p in (_NOT_RIDE,_VOID,_PASS,_SHORT_PASS)):return ''
+    modes={'bike' if m['bike'] else 'scooter' for m in _VEHICLE.finditer(words)}
+    if _CAR_RENTAL.search(words):modes.add('car')
+    if _TAXI_RIDE.search(words):modes.add('taxi')
+    if len(modes)!=1:return ''
+    mode=modes.pop()
+    if mode in ('bike','scooter') and not (_CLASS.search(words) or _NUMBER.search(words)
+            or re.search(r'\b(?:аренд\w*|прокат\w*|rental|returned)\b',words)):return ''
+    return mode
 
 
 def _fiscal(domain, name, head, body):
@@ -237,7 +272,7 @@ def _metrics(body,info):
     return minutes,meters
 
 
-def _read(row, domain):
+def _read(row, domain, service=''):
     head=_clean(row['subject'])
     body=_clean(re.sub(r'https?://\S+',' ',row['text'],flags=re.I))
     if _STOP.search(body):return None
@@ -248,7 +283,7 @@ def _read(row, domain):
         networks={label for label,rule in _NETWORKS.items() if rule.search(context)}
         if len(networks)==1:name=networks.pop()
         elif not re.search(rf'\b(?:{_BIKE})\b',context):return None
-    direct=name in _DIRECT_PROVIDERS
+    direct=bool(service) or name in _DIRECT_PROVIDERS
     if direct:
         # В чеке Bolt между итогом, оплатой и маршрутом встречается строка
         # «Скидка −1,25 €». Это часть расчёта, а не начало рекламного подвала.
@@ -262,7 +297,10 @@ def _read(row, domain):
                              r'bolt food|food delivery|your order|parking fee|парковочный штраф|пополнение баланса|'
                              r'доставка еды|ваш заказ|возврат|не оплачено)\b',body[:300])):return None
     fiscal=_fiscal(domain,name,head,body)
-    if fiscal:
+    if service:
+        name,mode=service,_new_mode(head+' '+body)
+        if not mode:return None
+    elif fiscal:
         name,mode=fiscal
     elif name and (_REPORT.search(head) or _LEGACY.search(head) or direct and _DIRECT.search(head)):
         mode=_mode(name,head,body)
@@ -279,9 +317,19 @@ def _read(row, domain):
     # Сводный счёт с несколькими поездками не описывает одну конкретную аренду.
     references=set(_NUMBER.findall(head+' '+body))
     if len(references)>1:return None
-    if direct and not (fiscal or _REPORT.search(head) or _LEGACY.search(head)):
-        if not ((minutes or meters) and (amount or references)):return None
     if currency not in _CURRENCIES or not 0<amount<=100_000_000_000:amount,currency=0,''
+    if service:
+        # У бесплатной аренды может не быть чека. Нужен отчёт о завершении
+        # с двумя независимыми показателями именно этой поездки.
+        if not (minutes or meters):return None
+        if not (amount or references or minutes and meters and _REPORT.search(head)):return None
+    elif direct and not (fiscal or _REPORT.search(head) or _LEGACY.search(head)):
+        if not ((minutes or meters) and (amount or references)):return None
+    if service and not _REPORT.search(head):
+        # Нейтральная тема не даёт оснований читать письмо. Если чек уже открыт
+        # для разбора покупок, ищем в нём отчёт или все поля конкретной аренды.
+        if not amount or not (_REPORT.search(body) or minutes and meters and references
+                              and not re.search(r'\bзаказ\w*\b',body)):return None
     ride=dict(source=row['id'],date=info.get('date',row['date']),provider=name,
               minutes=minutes,meters=meters,amount=amount,currency=currency)
     if mode=='taxi':
@@ -293,10 +341,13 @@ def _read(row, domain):
     marker=key('trip',name,references.pop()) if references else ''
     doc=_DOC_ID.search(row['subject']+'\n'+row['text']) if direct else None
     if doc:marker=marker or key('receipt',name,doc[1].lower())
-    if fiscal:
-        marker=marker or extract(row).fiscal or key('receipt',name,body)
+    fiscal_id=extract(row).fiscal if fiscal or _RECEIPT_FIELDS.search(body) else ''
+    if fiscal or service and fiscal_id:
+        marker=marker or fiscal_id or key('receipt',name,body)
+    if service and not marker:
+        marker=key('report',name,ride['date'],head,body)
     if not marker:marker=key('journey',name,info.get('fingerprint') or row['id'])
-    is_receipt=bool(fiscal or _RECEIPT_FIELDS.search(body) and extract(row).fiscal)
+    is_receipt=bool(fiscal or fiscal_id)
     if doc and amount and re.search(r'\b(?:amount paid|you paid|paid (?:by|with)|payment successful|оплачено)\b',body):
         charge=extract(row)
         is_receipt=charge.status=='confirmed' and (charge.amount,charge.currency)==(amount,currency)
@@ -308,16 +359,20 @@ def enhance(data, rows, *, link=False):
     rides={}
     mentions={m['source']:m for m in data.get('cityMentions',[])}
     notices={}
-    translated=set()
+    translated={}
     reports=set()
     for raw in rows:
         if raw.get('sent') or raw.get('medical') or not raw.get('id') or raw.get('date','')>data['asof']:continue
         host=newsletters.address(raw.get('sender','')).partition('@')[2]
-        if not host or not candidate(host,raw.get('subject','')):continue
+        if not host:continue
+        service=''
+        if not candidate(host,raw.get('subject','')):
+            service=_new_domain(raw,available=bool(raw.get('text')))
+            if not service:continue
         if health.is_health(raw):continue
         try:row=normalize(raw)
         except (ValueError,TypeError,OverflowError,UnicodeError):continue
-        item=_mention(_provider(host),_clean(row['subject']),_clean(row['text']))
+        item=None if service else _mention(_provider(host),_clean(row['subject']),_clean(row['text']))
         if item:
             src=row['id']
             reports.add(src)
@@ -328,16 +383,17 @@ def enhance(data, rows, *, link=False):
                 letter=dict(date=row['date'],domain=host,body=bool(row['text']),subject=subject)
                 notices[marker]=(dict(item,source=src),letter,raw['id'])
             continue
-        result=_read(row,host)
+        result=_read(row,host,service)
         if not result:continue
         ride,marker,fiscal=result
         src=ride['source']
         if not fiscal:reports.add(src)
-        if 'mode' in ride:translated.add(src)
+        if 'mode' in ride or service:translated[src]=ride['provider']
         quality=(bool(ride['minutes'])+bool(ride['meters'])+bool(ride['amount']),bool(row['text']),not fiscal)
+        letter=dict(date=row['date'],domain=service or host,body=bool(row['text']),
+                    subject='Чек за поездку' if fiscal else 'Отчёт о поездке')
+        if service and src in data['sources']:data['sources'][src]=letter
         if marker not in rides or rides[marker][0]<quality:
-            letter=dict(date=row['date'],domain=host,body=bool(row['text']),
-                        subject='Чек за поездку' if fiscal else 'Отчёт о поездке')
             rides[marker]=(quality,ride,letter,raw['id'])
     for item,letter,mid in notices.values():
         src=item['source']
@@ -359,6 +415,7 @@ def enhance(data, rows, *, link=False):
         batch=[r for r in records if ('mode' in r)==mobility]
         if batch or k in data:data[k]=batch
     data['operations'][:]=[o for o in data['operations'] if not set(o['sources'])<=reports]
+    # Чек подтверждает расход, даже если длительность и пробег взяли из отдельного отчёта.
     for op in data['operations']:
-        entry=next((old[s] for s in op['sources'] if s in old and 'mode' in old[s]),None)
-        if entry:op.update(title=entry['provider'],category='Транспорт')
+        provider=next((translated[s] for s in op['sources'] if s in translated),None)
+        if provider:op.update(title=provider,category='Транспорт')

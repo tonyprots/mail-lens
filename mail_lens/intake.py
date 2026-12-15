@@ -102,12 +102,19 @@ def normalize(row: dict) -> dict:
     _ozon_id(data)
     _schema_id(data)
     if not data['id'] and data.get('_fiscal_qr'):
-        # У писем без Message-ID текст кнопки часто один и тот же, чеки разные.
-        data['id'] = key('receipt', data['sender'], data['date'], data['subject'], data['text'],
-                         *sorted(key(c.fn, c.fd, c.fp) for c in data['_fiscal_qr']))
+        data['id'] = _local_id(data)
     data['id'] = key('mail', data['id']) if data['id'] else key('content', data['sender'], data['date'],
                                                                data['subject'], data['text'])
     return data
+
+
+def _local_id(row):
+    """Один ключ во всех разделах для импортированного письма без Message-ID."""
+    parts = [row.get(k, '').strip() for k in ('sender', 'date', 'subject', 'text')]
+    # У писем без Message-ID текст кнопки часто один и тот же, чеки разные.
+    if row.get('_fiscal_qr'):
+        return key('receipt', *parts, *sorted(key(c.fn, c.fd, c.fp) for c in row['_fiscal_qr']))
+    return key('content', *parts)
 
 
 def eml(data: bytes):
@@ -220,4 +227,8 @@ def read_local(data: bytes, kind: str) -> list[dict]:
                 html = ''
             _ozon_links(row, html if isinstance(html, str) else '')
             _schema_id(row)
+    for row in entries:
+        if (isinstance(row, dict) and all(isinstance(row.get(k, ''), str)
+                for k in ('id', 'sender', 'date', 'subject', 'text')) and not row.get('id', '').strip()):
+            row['id'] = _local_id(row)
     return entries

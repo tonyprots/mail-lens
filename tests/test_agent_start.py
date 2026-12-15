@@ -44,7 +44,7 @@ class AgentStartTests(unittest.TestCase):
     def test_default_scans_once_then_opens_the_saved_file(self):
         self.launch('--agent')
         self.connect.assert_called_once_with()
-        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=120, link=True, unsubscribe=True)
+        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True)
         self.save.assert_called_once_with(self.scan.return_value, output=self.path)
         self.assertEqual(self.stdout.getvalue().splitlines(), [str(self.path)])
         self.open.assert_called_once_with(self.path.as_uri())
@@ -54,15 +54,15 @@ class AgentStartTests(unittest.TestCase):
             self.launch('--start')
         self.connect.assert_called_once_with()
         prompt.assert_not_called()
-        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=120, link=True, unsubscribe=True)
+        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True)
         self.open.assert_called_once_with(self.path.as_uri())
 
     def test_explicit_choice_skips_the_saved_connection_entirely(self):
         with patch.object(agent, 'prompt_connection') as prompt:
             self.launch('--start', '--choose-account')
         self.connect.assert_not_called()
-        prompt.assert_called_once_with(120)
-        self.scan.assert_called_once_with(prompt.return_value, max_bodies=120, link=True, unsubscribe=True)
+        prompt.assert_called_once_with(None)
+        self.scan.assert_called_once_with(prompt.return_value, max_bodies=None, link=True, unsubscribe=True)
         self.open.assert_called_once_with(self.path.as_uri())
 
     def test_start_prompts_before_reading_and_keeps_the_requested_limit(self):
@@ -109,7 +109,7 @@ class AgentStartTests(unittest.TestCase):
         self.save.assert_not_called()
 
     def test_explicit_limit_and_output_without_a_browser(self):
-        for texts in (0, 500):
+        for texts in (0, 500, 501, 500_000):
             with self.subTest(texts=texts), patch.object(Path, 'exists', return_value=False), \
                     patch.object(Path, 'is_symlink', return_value=False):
                 self.launch('--agent', '--texts', str(texts), '--no-open', '--output', str(self.path))
@@ -120,7 +120,7 @@ class AgentStartTests(unittest.TestCase):
     def test_invalid_options_and_paths_stop_before_connecting(self):
         for args in (['--choose-account'], ['--agent','--choose-account'], ['--setup','--choose-account'],
                      ['--start','--setup'], ['--start','--agent'], ['--start','--token',_PRIVATE],
-                     ['--agent','--claude'], ['--agent','--texts','501'], ['--agent','--texts','-1'],
+                     ['--agent','--claude'], ['--start','--texts','1.5'], ['--agent','--texts','-1'],
                      ['--audit-templates'], ['--claude','--audit-templates'],
                      ['--agent','--token',_PRIVATE], ['--agent','--texts',_PRIVATE],
                      ['--output','a.html'], ['--no-open'], ['--claude','--no-open'],

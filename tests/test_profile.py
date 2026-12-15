@@ -3,10 +3,27 @@ from datetime import date, timedelta
 import json
 import unittest
 
-from mail_lens.profile import MailProfile
+from mail_lens.profile import MailProfile, service_domain
 
 
 TODAY = '2026-12-13'
+
+
+class ServiceDomainTests(unittest.TestCase):
+    def test_only_the_service_domain_can_be_used_as_a_label(self):
+        row = dict(subject='Ваш заказ доставлен',sender='Имя <orders@notice.store.example.co.uk>')
+        self.assertEqual(service_domain(row),'example.co.uk')
+        for sender in ('security@new-shop.example', 'promo@shop.example', 'orders@fixture.gmail.com',
+                       'orders@shop.gmail.com.example', 'orders@fixture.ozon.ru', 'friend@shop.example',
+                       'orders@a..example', 'orders@a_b.example', 'orders@-store.example',
+                       'orders@'+'a'*34+'.example'):
+            with self.subTest(sender=sender):
+                self.assertFalse(service_domain(dict(row,sender=sender)))
+        for patch in (dict(private=True),dict(text='Verification code 412312'),
+                      dict(text='Результаты анализов'),dict(subject='Заказ доставлен. Код получения 3212'),
+                      dict(subject=' Re : Ваш заказ доставлен'),dict(subject='Скидка. Ваш заказ доставлен')):
+            with self.subTest(patch=patch):
+                self.assertFalse(service_domain(dict(row,**patch)))
 
 
 def letter(day=TODAY, sender='news@shop.example', subject='Дайджест недели', **fields):

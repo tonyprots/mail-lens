@@ -48,9 +48,19 @@ const fields = {
   documents:'date received', lists:'kind first last',
 }
 export function validate(r, decisions = {}) {
+  validateReport(r, decisions, false)
+}
+
+// Источник определяет вызывающий код. Сам файл не может снять ограничения импорта.
+export function validateCollected(r, decisions = {}) {
+  validateReport(r, decisions, r?.mode==='general')
+}
+
+function validateReport(r, decisions, collected) {
   const check = condition => { if (!condition) throw new Error('Проверьте версию и структуру сводки.') }
   const count = v => Number.isSafeInteger(v) && v >= 0
-  const refs = v => Array.isArray(v) && v.length > 0 && v.length <= 50_000 && new Set(v).size === v.length
+  const rows = (v, limit=50_000) => Array.isArray(v) && (collected || v.length<=limit)
+  const refs = v => rows(v) && v.length > 0 && new Set(v).size === v.length
   check(object(r) && object(decisions) && r.schema === 1 && date(r.asof) && ['general','health'].includes(r.mode))
   check(object(r.sources) && object(r.coverage) && Object.values(r.coverage).every(v=>typeof v==='boolean'||count(v)))
   check(!Object.hasOwn(r, 'period') || (Array.isArray(r.period) && r.period.length===2
@@ -64,14 +74,15 @@ export function validate(r, decisions = {}) {
     for(const hint of r.travelHints)check(object(hint)&&typeof hint.year==='string'&&date(hint.year+'-01-01')&&count(hint.count))
   }
   if(r.marketOrders!=null){
-    check(r.mode==='general'&&Array.isArray(r.marketOrders)&&r.marketOrders.length<=2000)
+    // У каждого заказа может оказаться свой магазин, в том числе вне справочника.
+    check(r.mode==='general'&&rows(r.marketOrders,2000))
     for(const o of r.marketOrders)check(object(o)&&typeof o.title==='string'&&o.title.length>0&&o.title.length<=100&&
       typeof o.year==='string'&&date(o.year+'-01-01')&&o.year+'-01-01'<=r.asof&&count(o.count)&&count(o.receipts)&&
       (o.months==null||Array.isArray(o.months)&&o.months.length===12&&o.months.every(v=>count(v))&&
         o.months.reduce((a,b)=>a+b,0)===(o.count||o.receipts)))
   }
   if(Object.hasOwn(r,'shopRecords')){
-    check(r.mode==='general' && Array.isArray(r.shopRecords) && r.shopRecords.length<=50_000)
+    check(r.mode==='general' && rows(r.shopRecords))
     const used=new Set()
     for(const entry of r.shopRecords){
       const quoted=object(entry)&&Object.hasOwn(entry,'checkoutRUB')
@@ -111,7 +122,7 @@ export function validate(r, decisions = {}) {
   }
   const receiptSources=new Set()
   function checkReceipts(items,owned){
-    check(r.mode==='general'&&Array.isArray(items)&&items.length<=50000)
+    check(r.mode==='general'&&rows(items))
     for(const group of items){
       check(object(group)&&date(group.date)&&group.date<=r.asof&&refs(group.sources))
       for(const src of group.sources){
@@ -120,7 +131,7 @@ export function validate(r, decisions = {}) {
         receiptSources.add(src)
       }
       if(Object.hasOwn(group,'updates')){
-        check(!owned&&Array.isArray(group.updates)&&group.updates.length<=50000)
+        check(!owned&&rows(group.updates))
         for(const u of group.updates){
           check(object(u)&&['accepted','delayed','delivered'].includes(u.status)&&
             id(u.source)&&Object.hasOwn(r.sources,u.source)&&r.sources[u.source].date===u.date&&
@@ -134,7 +145,7 @@ export function validate(r, decisions = {}) {
   const rideSources=new Set()
   const validProvider=p=>typeof p==='string'&&/^[\p{L}0-9][\p{L}0-9 .-]{0,39}$/u.test(p)
   if(r.taxiRides!=null){
-    check(r.mode==='general'&&Array.isArray(r.taxiRides)&&r.taxiRides.length<=50000)
+    check(r.mode==='general'&&rows(r.taxiRides))
     for(const ride of r.taxiRides){
       check(object(ride)&&id(ride.source)&&Object.hasOwn(r.sources,ride.source)&&!rideSources.has(ride.source)&&
         (ride.provider==null||validProvider(ride.provider))&&
@@ -145,7 +156,7 @@ export function validate(r, decisions = {}) {
     }
   }
   if(r.cityRides!=null){
-    check(r.mode==='general'&&Array.isArray(r.cityRides)&&r.cityRides.length<=50000)
+    check(r.mode==='general'&&rows(r.cityRides))
     const allowed=new Set(['source','date','mode','provider','amount','currency','meters','minutes'])
     for(const ride of r.cityRides){
       check(object(ride)&&Object.keys(ride).every(k=>allowed.has(k))&&validProvider(ride.provider)&&
@@ -158,7 +169,7 @@ export function validate(r, decisions = {}) {
     }
   }
   if(Object.hasOwn(r,'cityMentions')){
-    check(r.mode==='general'&&Array.isArray(r.cityMentions)&&r.cityMentions.length<=50000)
+    check(r.mode==='general'&&rows(r.cityMentions))
     for(const entry of r.cityMentions){
       check(object(entry)&&id(entry.source)&&Object.hasOwn(r.sources,entry.source)&&!rideSources.has(entry.source))
       const size=Object.keys(entry).length
@@ -243,7 +254,7 @@ export function validate(r, decisions = {}) {
   const events = new Map()
   const payments = new Map()
   for (const g of groups) {
-    check(Array.isArray(r[g]) && r[g].length<=50000)
+    check(rows(r[g]))
     if ((g==='documents') !== (r.mode==='health')) check(!r[g].length)
     for (const row of r[g]) {
       check(object(row) && id(row.id) && !ids.has(row.id))

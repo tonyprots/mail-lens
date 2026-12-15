@@ -196,16 +196,16 @@ def remember(known,row,raw):
         return
 
 
-def enrich(api, rows, summary, budget, notify=None, *, known=None):
+def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=None):
     """Ищем ссылку только в уже прочитанном выпуске, не выходим за бюджет."""
-    if budget<=0 or not summary.get('mailLinks') or summary.get('mode')!='general':
+    if (budget is not None and budget<=0) or not summary.get('mailLinks') or summary.get('mode')!='general':
         return
-    from .yandex import _READ, _TextUnavailable, YandexError
+    from .yandex import _READ, _TextUnavailable, RateLimitError, YandexError
     from .intake import key
     from .insights import _RECEIPT
     links=summary['mailLinks']
     allowed=set(links.values())
-    seen={key('mail',r['id']) for r in rows if r.get('id') in allowed and _candidate(r)}
+    seen={key('mail',r['id']):r for r in rows if r.get('id') in allowed and _candidate(r)}
     usage=summary['coverage']
     schema=None
     for target in summary.get('lists',[]):
@@ -217,9 +217,15 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None):
         domain=summary['sources'][ref]['domain']
         try:
             usage['newsletters_checked']=usage.get('newsletters_checked',0)+1
-            budget-=1
+            if budget is not None:budget-=1
             if known is not None and (mid,domain) in known:
                 url,external=known[mid,domain]
+            elif checkpoint and (saved:=checkpoint.links(seen[ref])) is not None:
+                url,external=saved
+                usage['resumed_lists']=usage.get('resumed_lists',0)+1
+            elif usage.get('interrupted') or usage.get('reading_stopped'):
+                usage['newsletters_checked']-=1
+                continue
             else:
                 if schema is None:
                     schema=api._schema(_READ)
@@ -228,12 +234,17 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None):
                 usage['body_requests']=usage.get('body_requests',0)+1
                 raw=api._call(_READ,schema.arguments(message=mid,**guard))
                 url,external=_extract(raw,mid,domain)
+                if checkpoint:checkpoint.record_links(seen[ref],url,external)
+            if known is not None:known[mid,domain]=(url,external)
             if url:summary.setdefault('optOut',{})[target['id']]=url
             elif external:summary.setdefault('optOutReview',{})[target['id']]=external
         except (_TextUnavailable,ValueError,RecursionError,AssertionError):
             usage['read_errors']=usage.get('read_errors',0)+1
-        except YandexError:
+            usage['partial']=True
+        except YandexError as error:
             usage['reading_stopped']=True
-            break
-        if budget<=0:
+            usage['partial']=True
+            if isinstance(error,RateLimitError):usage['rate_limited']=True
+            if not checkpoint:break
+        if budget is not None and budget<=0:
             break

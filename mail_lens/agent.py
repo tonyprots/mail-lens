@@ -2,6 +2,7 @@
 import os
 import sys
 import webbrowser
+from contextlib import ExitStack
 from pathlib import Path
 
 from .connection import agent_connection
@@ -10,7 +11,7 @@ from .mailbox import scan
 from .server import prompt_connection
 from .standalone import _private_folder, save_report, write_new_file
 from . import templates
-from .yandex import YandexError, CertificateError, mail_session
+from .yandex import YandexError, CertificateError, RateLimitError, TemporaryError, mail_session
 
 
 def output_path(value: str | None) -> Path | None:
@@ -64,10 +65,20 @@ def _connection(texts, allow_prompt, choose_account):
     return prompt_connection(texts)
 
 
-def run(texts: int, output: Path | None, *, open_browser: bool, audit_templates: bool = False,
+def run(texts: int | None, output: Path | None, *, open_browser: bool, audit_templates: bool = False,
         allow_prompt: bool = False, choose_account: bool = False) -> None:
     """Печатаем только путь к сохранённому отчёту. Содержимое ошибок MCP остаётся локальным."""
+    with ExitStack() as cleanup:
+        try:
+            _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup)
+        except KeyboardInterrupt:
+            print('Сбор остановлен.', file=sys.stderr)
+            raise SystemExit(130) from None
+
+
+def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup):
     counts = []
+    checkpoint = None
     default_folder = output is None
     try:
         output = _choose_output(output, audit_templates)
@@ -81,10 +92,22 @@ def run(texts: int, output: Path | None, *, open_browser: bool, audit_templates:
     try:
         options = {'template_counts': counts} if audit_templates else {}
         with mail_session(_connection(texts, allow_prompt, choose_account)) as client:
+            if texts is None:
+                from .checkpoint import Checkpoint
+                checkpoint = Checkpoint(client)
+                if checkpoint:
+                    cleanup.callback(checkpoint.close)
+                    options['checkpoint'] = checkpoint
             report = scan(client, max_bodies=texts, link=True, unsubscribe=True, **options)
         del client
     except CertificateError:
         print(CertificateError.message, file=sys.stderr)
+        raise SystemExit(1) from None
+    except RateLimitError:
+        print('Яндекс временно ограничил запросы. Повторите сбор позже.',file=sys.stderr)
+        raise SystemExit(1) from None
+    except TemporaryError:
+        print('Связь с Почтой прервалась. Повторите сбор, когда связь восстановится.',file=sys.stderr)
         raise SystemExit(1) from None
     except (InputError, YandexError):
         print('Не удалось получить письма. Проверьте доступ к Яндекс Почте и права на чтение.',
@@ -111,6 +134,15 @@ def run(texts: int, output: Path | None, *, open_browser: bool, audit_templates:
     except Exception:
         print('Не удалось сохранить обзор. Проверьте доступ к папке и свободное место.', file=sys.stderr)
         raise SystemExit(1) from None
+    coverage = report.get('coverage', {})
+    stopped = coverage.get('interrupted') or coverage.get('reading_stopped')
+    if coverage.get('rate_limited'):
+        print('Яндекс временно ограничил запросы. Сбор остановлен.', file=sys.stderr)
+    if checkpoint:
+        saved = bool(checkpoint.index)
+        checkpoint.close(complete=not stopped)
+        if stopped and saved and not checkpoint.failed:
+            print('Чтобы продолжить, запустите сбор с тем же подключением в течение суток.',file=sys.stderr)
     print(path, flush=True)
     if audit_templates:
         try:

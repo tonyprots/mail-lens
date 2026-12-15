@@ -541,7 +541,22 @@ def walkthrough(browser,server,width,output,sweep,*,desktop=False):
         check(name)
         if name=='health': assert not page.locator('#lookup').count()
         if name=='access':
+            assert page.input_value('#bodies')=='0' and not page.is_checked('#allTexts')
+            page.fill('#token','local-test')
+            for value,expected in [('0','Тексты запрашивать не будем'),('801','не больше 801'),
+                                   (None,'все подходящие письма')]:
+                if value is None:
+                    page.check('#allTexts')
+                    assert not page.is_visible('#bodies') and page.is_disabled('#bodies')
+                else:
+                    page.fill('#bodies',value)
+                page.click('#connect [type=submit]')
+                assert expected in page.inner_text('dialog')
+                page.click('dialog [data-act=back]')
             page.select_option('#scope','focus')
+            assert not page.is_visible('#allTexts') and not page.is_checked('#allTexts')
+            assert page.is_enabled('#bodies') and page.input_value('#bodies')=='0'
+            page.fill('#token','')
             for topic,word in [('plans','Ozon Premium'),('shows','театр'),('orders','заказ отменён'),
                                ('taxi','отчёт о поездке'),('life','itinerary')]:
                 page.select_option('#topic',topic)

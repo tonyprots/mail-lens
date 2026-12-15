@@ -63,9 +63,10 @@ class FakeMail:
         self.folders_requested += 1
         return [{"id": "17", "name": "Путешествия"}]
 
-    def collect(self, start, end, queries, *, max_messages, max_bodies, allow_health, folder_id, progress):
+    def collect(self, start, end, queries, *, max_messages, max_bodies, allow_health, folder_id, progress, pause):
         self.args = (start, end, queries, max_messages, max_bodies, allow_health, folder_id)
         try:
+            pause(0)
             progress({"examined": 1})
             self.entered.set()
             if not self.release.wait(5):
@@ -157,6 +158,14 @@ class TestConnect(Loopback):
     @staticmethod
     def app_class(*, api):
         return server._Prompt(120, api=api)
+
+    def test_scope_keeps_unlimited_headers_and_explicit_limit_distinct(self):
+        for count in (None, 0, 7000):
+            self.app.texts = count
+            status, _, info = self.request('/connect', {'open': True})
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(info)['texts'], count)
+        self.assertEqual(self.fake.opened, 0)
 
     def test_only_the_local_connection_form_is_available(self):
         status, headers, data = self.request('/', method='GET')
@@ -352,6 +361,30 @@ class TestAccess(Loopback):
 
 
 class TestJobs(Loopback):
+    def test_whole_history_is_the_only_scope_that_accepts_explicit_null(self):
+        history = dict(mode='general', token=_TOKEN, history=True)
+        with patch.object(server, 'scan', return_value={}) as scan:
+            for count in (None, 0, 7000):
+                job = self.api('start', dict(history, bodies=count))['job']
+                self.assertEqual(self.finish(job)['state'], 'done')
+                self.assertEqual(scan.call_args.kwargs['max_bodies'], count)
+            self.assertEqual(scan.call_count, 3)
+            scan.reset_mock()
+            for spec in (history, dict(history, bodies=-1), dict(history, bodies=True),
+                         dict(history, bodies=None, mode='health'), dict(history, bodies=None, folder='17'),
+                         dict(_SPEC, bodies=None), dict(_SPEC, bodies=None, mode='health'),
+                         dict(_SPEC, bodies=11), dict(_SPEC, bodies=True)):
+                job = self.api('start', spec)['job']
+                self.assertEqual(self.finish(job)['state'], 'error')
+            scan.assert_not_called()
+            self.assertEqual(self.fake.opened, 3)
+            self.assertIsNone(self.fake.args)
+
+    def test_focused_scope_accepts_more_than_500_with_an_explicit_message_limit(self):
+        job = self.begin(limit=900, bodies=801)
+        self.assertEqual(self.finish(job)['state'], 'done')
+        self.assertEqual(self.fake.args[3:5], (900, 801))
+
     def test_running_status_busy_then_single_delivery(self):
         self.fake.release.clear()
         job = self.begin()

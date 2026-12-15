@@ -455,6 +455,45 @@ def _classify(domain: str, local: str) -> tuple[str, str, str] | None:
     return root, root, 'Другие сервисы'
 
 
+_TRANSACTIONAL = re.compile(
+    r'(?:no[._-]?reply|do[._-]?not[._-]?reply|robot|info|support|notify|notifications?|notices?|'
+    r'mail|shop|orders?|sales|receipts?|checks?|invoices?|bills?|billing|payments?|service|'
+    r'alerts?|updates?|delivery|shipping|dispatch|rides?|trips?|rentals?)'
+    r'(?:[._-](?:orders?|delivery|receipts?|billing|rides?|notify|noreply))?')
+_DNS_LABEL = re.compile(r'[a-zа-яё0-9](?:[a-zа-яё0-9-]{0,61}[a-zа-яё0-9])?')
+
+
+def service_domain(row: dict) -> str:
+    """Метка незнакомой службы для личного отчёта. Не доказывает саму операцию."""
+    from .templates import safe_header, _PRIVATE
+    address = safe_header(row)
+    if not address or not _TRANSACTIONAL.fullmatch(address[0]):
+        return ''
+    local, domain = address
+    brand = _classify(domain, local)
+    if not brand or brand[2] != 'Другие сервисы' or len(brand[1]) > 40:
+        return ''
+    labels = domain.split('.')
+    if not labels[-1].isalpha() or not all(_DNS_LABEL.fullmatch(label) for label in labels):
+        return ''
+    # Не принимать известный адрес внутри чужого домена, например shop.ozon.ru.example.
+    for stop in range(2, len(labels)):
+        for size in (2, 3):
+            if stop < size:
+                continue
+            part = '.'.join(labels[stop-size:stop])
+            if part in _DOMAINS or part in _PERSONAL:
+                return ''
+    head = (row.get('subject') or '').strip()
+    body = row.get('text') or ''
+    if (not isinstance(body, str) or health.is_health(dict(sender=row['sender'],subject=head,text=body))
+            or _PRIVATE.search(body)
+            or re.match(r'(?:re|fw|fwd|ответ|пересл)\s*:', head, re.I)
+            or _OFFER.search(head) or newsletters._PROMO.search(head) or newsletters._DIGEST.search(head)):
+        return ''
+    return brand[1]
+
+
 def _stream(subject: str, text: str) -> str:
     """Особое значение для защищённого письма. Обычная переписка даёт пустую строку."""
     if (newsletters._SERVICE.search(subject) or _SERVICE.search(subject)

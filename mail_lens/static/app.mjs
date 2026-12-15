@@ -11,7 +11,7 @@ import {billing,billingPeriod,reminderOn,spendingRows} from './billing.mjs'
 import {shows} from './shows.mjs'
 import {sectionView} from './sections.mjs'
 import {seal,unseal} from './vault.mjs'
-import {categoryOf,nights,renewals,labels,groups,marks,validate,compare,personal,leisure,sum,groupsBy,counted,effective,periods,annual,csv,calendar} from './model.mjs'
+import {categoryOf,nights,renewals,labels,groups,marks,validate,validateCollected,compare,personal,leisure,sum,groupsBy,counted,effective,periods,annual,csv,calendar} from './model.mjs'
 
 const $ = selector => document.querySelector(selector)
 const main = $('#reader')
@@ -167,8 +167,8 @@ function wipe(msg){
   navigate('access')
   if(msg) notice(msg)
 }
-function install(r,decisions={},live=false){
-  validate(r,decisions)
+function install(r,decisions={},live=false,verify=validate){
+  verify(r,decisions)
   resetContents()
   const firstView=live&&[true,'stamp'].includes(r.showWrapped)&&eligible(r,decisions)?'wrapped':'year'
   if(firstView==='wrapped'&&r.showWrapped==='stamp')story.id='stamp'
@@ -193,15 +193,16 @@ function install(r,decisions={},live=false){
   navigate(r.mode==='health'?'health':firstView)
 }
 function replace(r,decisions={},restored=false,live=false){
-  try{validate(r,decisions)}catch{throw new UserError('Формат сводки не поддерживается. Предыдущий обзор сохранён.')}
-  if(!report || (report.demo && !modified)) return install(r,decisions,live)
+  const verify=live?validateCollected:validate
+  try{verify(r,decisions)}catch{throw new UserError('Формат сводки не поддерживается. Предыдущий обзор сохранён.')}
+  if(!report || (report.demo && !modified)) return install(r,decisions,live,verify)
   const allow=!restored && !r.demo && !report.demo && report.mode===r.mode
   const delta=allow?compare(report,r,edits):null
   const data=allow?`<p>Новых записей — ${delta.added}, изменилось — ${delta.changed}, вне новой выборки — ${delta.removed}.</p>
     <label class="check"><input type="checkbox" id="carry">Это тот же ящик. Перенести пометки для неизменившихся записей (${Object.keys(delta.edits).length})</label>`:''
   ask('Заменить текущую сводку?',`<p>В окне останется только новый разбор. ${modified?'Есть несохранённые правки. ':''}Если нужна копия, вернитесь назад и сохраните её.</p>`+data,'Заменить',()=>{
     const carry=$('#carry')?.checked
-    install(r,carry?delta.edits:decisions,live)
+    install(r,carry?delta.edits:decisions,live,verify)
     modified=Boolean(carry && Object.keys(edits).length)
   })
 }
@@ -438,7 +439,10 @@ function access(){
         <label>Токен Яндекс Почты<input type="password" id="token" autocomplete="new-password" spellcheck="false" required maxlength="8192"></label>
         ${note('Токен нужен только локальному приложению. Не передавайте его в чат.')}
         ${medical?'':`<label>Период и папки<select id="scope"><option value="all">Вся история</option><option value="focus">Выбранные темы или папка</option></select></label>`}
-        <div id="allInfo" ${medical?'hidden':''}>Считаем входящие и отправленные по всем доступным папкам. Пропускаем спам, корзину и черновики. Большой ящик может занять десятки минут.</div>
+        <div id="allInfo" class="stack" ${medical?'hidden':''}>
+          <p>Посчитаем входящие и отправленные письма во всех доступных папках, кроме спама, корзины и черновиков.</p>
+          ${medical?'':'<label class="check"><input type="checkbox" id="allTexts">Разобрать все подходящие письма без ограничения</label>'}
+        </div>
         <div class="stack" id="focused" ${medical?'':'hidden'}>
           ${actions(btn('check','Получить папки'))}
           <p id="connection" role="status" hidden></p>
@@ -449,10 +453,10 @@ function access(){
             <label>С даты получения<input type="date" id="start" value="${day.slice(0,4)}-01-01" max="${day}"></label>
             <label>По дату включительно<input type="date" id="end" value="${day}" max="${day}"></label>
           </div>
-          <label>Лимит писем<input type="number" id="limit" min="1" max="5000" value="100"></label>
+          <label>Лимит писем<input type="number" id="limit" min="1" max="5000" value="100" required></label>
         </div>
-        <label>Сколько прочитанных писем разобрать по тексту<input type="number" id="bodies" min="0" max="500" value="0" required></label>
-        ${note('Укажите 0, чтобы использовать только заголовки. Для маршрутов, досуга и оплат пригодятся тексты сервисных писем. Статус письма может измениться между запросами. Вложения не открываются.')}
+        <label id="textLimit">Сколько прочитанных писем разобрать по тексту<input type="number" id="bodies" min="0" value="0" required></label>
+        <p id="textHint" class="note">Укажите 0, чтобы разобрать только заголовки. Вложения не откроем.</p>
         <button class="primary" type="submit">Собрать обзор</button>
       </form></section>
     ${actions(btn('restore','Открыть копию .lens')+btn('localJump','Загрузить письма'))}
@@ -621,9 +625,13 @@ function updateList(){
 }
 function query(){
   if(!$('#connect').reportValidity()) return
-  if($('#scope')?.value==='all'){
-    const bodies=Number($('#bodies').value)
-    ask('Разобрать всю историю?',`<p>Запросим заголовки входящих и отправленных писем. ${bodies?'Лимит запросов текста — '+bodies+'. Прочитаем только сообщения от сервисов и выпуски рассылок с отметкой о прочтении. Ссылки для отписки открывать не будем.':'Тексты запрашивать не будем.'}</p>`,'Собрать обзор',()=>{
+  const all=$('#scope')?.value==='all'
+  const bodies=all&&$('#allTexts').checked?null:Number($('#bodies').value)
+  if(bodies!==null&&!Number.isSafeInteger(bodies))throw new UserError('Укажите целое число писем или выберите разбор без ограничения.')
+  if(all){
+    const coverage=bodies===null?'Разберём все подходящие письма от сервисов и выпуски рассылок, которые вы уже прочитали. Это может занять много времени.':
+      bodies===0?'Тексты запрашивать не будем.':'Из писем от сервисов и выпусков рассылок, которые вы уже прочитали, откроем не больше '+bodies+'.'
+    ask('Разобрать всю историю?',`<p>Запросим заголовки входящих и отправленных писем. ${coverage} ${bodies===0?'':'Ссылки для отписки открывать не будем.'}</p>`,'Собрать обзор',()=>{
       const payload={token:$('#token').value,mode:'general',history:true,bodies}
       $('#token').value=''
       closeModal()
@@ -634,7 +642,6 @@ function query(){
   const folder=$('#folder').value
   const queries=folder?[]:$('#queries').value.split('\n').map(s=>s.trim()).filter(Boolean)
   const limit=Number($('#limit').value)
-  const bodies=Number($('#bodies').value)
   const start=$('#start').value
   const end=$('#end').value
   if(start>end||bodies>limit||(!folder&&!queries.length)||queries.length>50) throw new UserError('Проверьте даты. Число текстов не должно превышать лимит писем. Для поиска без папки укажите от 1 до 50 тем.')
@@ -1149,6 +1156,16 @@ document.addEventListener('change',e=>{
   if(id==='scope'){
     $('#focused').hidden=value==='all'
     $('#allInfo').hidden=value!=='all'
+    for(const input of $('#focused').querySelectorAll('input'))input.disabled=value==='all'
+    $('#allTexts').checked=false
+    $('#bodies').value='0'
+  }
+  if(id==='scope'||id==='allTexts'){
+    const allTexts=$('#scope').value==='all'&&$('#allTexts').checked
+    $('#textLimit').hidden=$('#bodies').disabled=allTexts
+    $('#textHint').textContent=allTexts?
+      'Разберём письма от сервисов и выпуски рассылок, которые вы уже прочитали. Это может занять много времени. Вложения не откроем.':
+      'Укажите 0, чтобы разобрать только заголовки. Вложения не откроем.'
   }
   if(id==='period-select'){
     selection.year=value
@@ -1265,7 +1282,7 @@ async function startWindow(){
     embedded.remove()
     // Прямая ссылка открывает галерею. При обновлении важнее последний экран вкладки.
     if(!saved?.view&&location.hash==='#stories')data.showWrapped='stamp'
-    install(data,{},true)
+    install(data,{},true,validateCollected)
     if(!saved?.view&&location.hash==='#avito'){
       const records=(data.shopRecords||[]).filter(o=>o.title==='Авито')
       if(records.length){

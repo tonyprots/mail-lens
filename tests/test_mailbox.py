@@ -48,6 +48,60 @@ class Fixture:
 
 
 class SelectionTests(unittest.TestCase):
+    def test_generic_rail_tickets_belong_in_travel(self):
+        for subject in ('Your train tickets', 'Rail tickets', 'Your railway tickets'):
+            self.assertEqual(mailbox.category(mail(85000,subject,'tickets@train.example')), 'trips')
+
+    def test_new_formats_get_a_sample_even_among_prioritized_receipts(self):
+        cash = [mail(i, 'Кассовый чек', 'checks@ofd.ru') for i in range(10,30)]
+        ride = mail(101,'Аренда завершена','notice@rent.example',day='2026-03-01')
+        order = mail(102,'Статус заказа','orders@different-shop.example',day='2026-03-01')
+        queue = cash + [ride,dict(ride,id='103'),order,dict(order,id='104')]
+        plan = mailbox.shortlist(queue,3,focus={m['id']:m['id'] for m in cash})
+        self.assertEqual([m['id'] for m in plan], ['101','102','10'])
+
+    def test_new_services_share_the_budget_and_reuse_the_mask_not_the_event(self):
+        from mail_lens import standalone, templates
+        rows = [mail(51001, 'Ваш заказ № 813271 доставлен', 'orders@orchard.example'),
+                mail(51002, 'Ваш заказ № 813271 доставлен', 'orders@orchard.example'),
+                mail(51003, 'Ваш заказ № 813272 доставлен', 'orders@orchard.example'),
+                mail(51004, 'Отчёт о поездке', 'rides@local-car.example'),
+                mail(51005, 'Отчёт о поездке', 'rides@local-car.example', is_read=False),
+                mail(51006, 'Статус заказа', 'delivery@other-shop.example')]
+        api = Fixture(texts={
+            '51004':'Каршеринг. Аренда № 92301. Пробег 9 км. Длительность 30 мин. Итого 540 ₽',
+            '51006':'Заказ № 813273 подтверждён',
+        })
+        audit = []
+        folder = dict(kind='inbox',count=len(rows),unread=1)
+        with patch.object(mailbox, 'inventory', return_value=[folder]), \
+                patch.object(mailbox, 'pages', return_value=[(rows,False,False)]):
+            report = mailbox.scan(api, today=DAY, max_bodies=2, template_counts=audit, pause=lambda _:None)
+        self.assertEqual([call[1]['message_id'] for call in api.calls], ['51004','51006'])
+        result = standalone.snapshot(report)
+        self.assertEqual([r['mode'] for r in result['cityRides']], ['car'])
+        self.assertEqual(result['order_count'], 3)
+        self.assertEqual(sum(sum(o['months']) for o in result['marketOrders']), 3)
+        self.assertEqual(len(result['shopRecords']), 3)
+        self.assertEqual({r['category']: (r['templates'], r['linked']) for r in audit},
+                         {'Заказы':(2,4), 'Городской транспорт':(1,1)})
+        self.assertEqual({r['service'] for r in audit}, {'Другой отправитель'})
+        encoded = templates.encode(audit).decode()
+        for token in ('@', '.example', '81327', '92301', 'Каршеринг'):
+            self.assertNotIn(token, encoded)
+
+    def test_header_only_run_does_not_infer_facts_from_similar_mail(self):
+        rows = [mail(51101, 'Ваш заказ № 813271 доставлен', 'orders@orchard.example'),
+                mail(51102, 'Ваш заказ № 813273', 'orders@orchard.example'),
+                mail(51103, 'Отчёт о поездке', 'billing@rental.example')]
+        api = Fixture()
+        with patch.object(mailbox, 'inventory', return_value=[dict(kind='inbox',count=len(rows),unread=0)]), \
+                patch.object(mailbox, 'pages', return_value=[(rows,False,False)]):
+            result = mailbox.scan(api, today=DAY, max_bodies=0, pause=lambda _:None)
+        self.assertFalse(api.calls)
+        self.assertEqual(result['order_count'], 1)
+        self.assertFalse(result.get('cityRides'))
+
     def test_priority_search_polls_progress_before_each_request(self):
         api = Fixture()
         api._tools = {mailbox._SEARCH: True}
@@ -66,7 +120,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_quota_is_explicit_and_checked_before_network(self):
         api = Fixture()
-        for n in (False, -1, 501, 2.5):
+        for n in (False, -1, '500', 2.5):
             with self.assertRaises(InputError):
                 mailbox.scan(api,max_bodies=n)
         self.assertFalse(api.calls)
@@ -138,17 +192,17 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(mailbox._focus(api,rows,12,DAY,stats),{r['id']:'Яндекс Лавка' for r in rows})
         self.assertEqual(stats['priority_searches'],1)
 
-    def test_metadata_limit_does_not_displace_a_selected_text(self):
+    def test_detail_analysis_includes_all_candidates_and_old_selected_texts(self):
         items = [mail(i) for i in range(5001)]
         items.append(mail(6000,day='2011-06-05',text='Оплачено 200 ₽'))
         with patch.object(mailbox,'report',return_value={}) as build:
             mailbox.detailed(items,DAY,{})
         selected = build.call_args.args[0]
-        self.assertEqual(len(selected),5000)
+        self.assertEqual(len(selected),5002)
         self.assertIn(items[-1],selected)
         stats = build.call_args.kwargs['coverage']
         self.assertEqual(stats['detail_candidates'],5002)
-        self.assertTrue(stats['detail_limited'])
+        self.assertFalse(stats['detail_limited'])
 
 
 class BodyTests(unittest.TestCase):

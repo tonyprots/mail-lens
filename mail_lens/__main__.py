@@ -8,7 +8,7 @@ def _text_count(value):
     try:
         return int(value)
     except ValueError:
-        raise argparse.ArgumentTypeError('Укажите целое число от 0 до 500.') from None
+        raise argparse.ArgumentTypeError('Укажите целое число от 0.') from None
 
 
 def main():
@@ -25,7 +25,11 @@ def main():
     source.add_argument('--claude',action='store_true',help='Открыть обзор через подключение yandex_mail в Claude Code')
     source.add_argument('--contribute',nargs='?',const='list',metavar='CASE',
                         help='Показать список или подготовить пример шаблона без доступа к почте и GitHub')
-    parser.add_argument('--texts',type=_text_count,help='Лимит текстов уже прочитанных писем и выпусков рассылок (0–500, по умолчанию 120 для --start и --agent, 0 для --claude)')
+    parser.add_argument('--texts',type=_text_count,metavar='N',
+                        help='Разобрать тексты не более N писем. Для одних заголовков укажите 0. '
+                             'По умолчанию --start и --agent разбирают все подходящие письма от сервисов '
+                             'и выпуски рассылок, которые вы уже прочитали. Это может занять много времени. '
+                             'С --claude по умолчанию нужны только заголовки.')
     parser.add_argument('--output', metavar='PATH', help='Сохранить обзор в новом файле .html (с --start или --agent)')
     parser.add_argument('--no-open', action='store_true', help='Не открывать готовый обзор (с --start или --agent)')
     parser.add_argument('--audit-templates', action='store_true', help='Сохранить рядом с HTML сводку по шаблонам писем (с --start или --agent)')
@@ -39,8 +43,8 @@ def main():
     standalone = args.agent or args.start
     if args.choose_account and not args.start:
         parser.error('Для выбора ящика используйте --start и --choose-account вместе.')
-    if args.texts is not None and (not 0<=args.texts<=500 or not (args.claude or standalone)):
-        parser.error('Выберите --start, --agent или --claude и укажите целое число от 0 до 500 после --texts.')
+    if args.texts is not None and (args.texts<0 or not (args.claude or standalone)):
+        parser.error('Выберите --start, --agent или --claude. После --texts укажите целое число от 0.')
     if not standalone:
         if args.no_open or args.output is not None or args.audit_templates:
             parser.error('Параметры --output, --no-open и --audit-templates доступны с --start или --agent.')
@@ -62,7 +66,7 @@ def main():
         output = agent.output_path(args.output)
     except InputError as error:
         parser.error(str(error))
-    agent.run(120 if args.texts is None else args.texts, output, open_browser=not args.no_open,
+    agent.run(args.texts, output, open_browser=not args.no_open,
               audit_templates=args.audit_templates, allow_prompt=args.start, choose_account=args.choose_account)
 
 

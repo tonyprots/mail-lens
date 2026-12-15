@@ -232,7 +232,7 @@ def _purchase(row, node):
     number = node.get('orderNumber')
     if not isinstance(number, (str, int)) or not re.fullmatch(r'[a-zа-я0-9_/-]{4,48}', str(number), re.I):
         return None
-    shop = market(row)
+    shop = market(row, structured=True)
     if not shop or shop == 'Авито':
         return None
     ids = _ids(f'Order #{number} confirmed', shop, True)

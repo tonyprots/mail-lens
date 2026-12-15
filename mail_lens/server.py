@@ -90,17 +90,23 @@ class Job:
     def run(self, req, api, *, from_claude=False):
         try:
             medical = _mode(req)
+            history = req.get('history') is True
+            bodies = req.get('bodies')
+            if history and (medical or any(k in req for k in ('folder','queries','start','end','limit'))):
+                raise InputError('Для выбранной папки, периода или раздела здоровья укажите отдельную подборку.')
+            if 'bodies' not in req or not (history and bodies is None or type(bodies) is int and bodies>=0):
+                raise InputError('Укажите, сколько текстов писем разобрать.')
+            if not history and (type(req.get('limit')) is not int or req['limit']<1 or bodies>req['limit']):
+                raise InputError('Число текстов не должно превышать лимит писем.')
             connector = claude_connection() if from_claude else _prepare(req,api)
             with mail_session(connector):
-                if req.get('history') is True:
-                    if medical:
-                        raise InputError('Для здоровья выберите отдельную подборку.')
-                    result = scan(connector, max_bodies=req['bodies'], progress=self.update,
+                if history:
+                    result = scan(connector, max_bodies=bodies, progress=self.update,
                                   link=True, pause=self.pause)
                     self.status = {'state': 'done', 'report': result}
                     return
                 found = connector.collect(req['start'], req['end'], req['queries'],
-                                          max_messages=req['limit'], max_bodies=req['bodies'],
+                                          max_messages=req['limit'], max_bodies=bodies, pause=self.pause,
                                           folder_id=req.get('folder') or None, progress=self.update,
                                           allow_health=medical)
             del connector
@@ -452,10 +458,10 @@ async function open(){
   const response=await send({open:true})
   if(!response.ok)return finish(expired)
   const {seconds,texts}=await response.json()
-  document.querySelector('#scope').textContent=(texts
-    ? 'Программа запросит заголовки писем и откроет не больше '+texts+' из тех, что вы уже прочитали.'
-    : 'Программа запросит заголовки. В них могут быть фрагменты писем.')+
-    ' Токен нужен только для этого разбора. Программа его не сохранит.'
+  let scope='Программа запросит только заголовки. В них могут быть фрагменты писем.'
+  if(texts===null)scope='Программа разберёт все подходящие письма от сервисов и по одному выпуску каждой рассылки. Откроет только уже прочитанные письма. Чтобы продолжить после сбоя, она может временно сохранить их тексты в зашифрованном виде на этом компьютере.'
+  else if(texts>0)scope='Программа запросит заголовки. Из писем от сервисов и выпусков рассылок, которые вы уже прочитали, откроет не больше '+texts+'.'
+  document.querySelector('#scope').textContent=scope+' Токен нужен только на время разбора. Программа его не сохранит.'
   timer=setTimeout(()=>finish(expired),seconds*1000)
   submit.onclick=connect
   input.onkeydown=e=>{if(e.key==='Enter')connect()}

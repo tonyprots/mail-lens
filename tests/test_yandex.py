@@ -1,5 +1,6 @@
 """Синтетический сервер. Ни доступа к сети, ни настоящей почты в тестах нет."""
 
+import hmac
 import io
 import http.client
 import json
@@ -8,7 +9,8 @@ import ssl
 import unittest
 from unittest.mock import Mock, patch
 
-from mail_lens.yandex import CertificateError, YandexMail, YandexError, _MAX_RESPONSE, _read_response, mail_session
+from mail_lens.yandex import (CertificateError, RateLimitError, TemporaryError, YandexMail, YandexError,
+                              _MAX_RESPONSE, _read_response, mail_session)
 
 SEARCH = "mail.search_messages"
 LIST = "mail.list_messages_in_folder"
@@ -70,13 +72,63 @@ class Fake:
         return rpc(payload, next(self.answers))
 
 
-def run(fake, *, queries=None, max_messages=10, max_bodies=0, **kwargs):
+def run(fake, *, queries=None, max_messages=10, max_bodies=0, pause=lambda _: None, **kwargs):
     return YandexMail(TOKEN, transport=fake).collect("2026-01-01", "2026-01-31",
         ["билет"] if queries is None else queries, max_messages=max_messages,
-        max_bodies=max_bodies, **kwargs)
+        max_bodies=max_bodies, pause=pause, **kwargs)
 
 
 class TestYandex(unittest.TestCase):
+    def test_resume_key_is_local_and_bound_to_token_and_salt(self):
+        transport = Mock()
+        client = YandexMail(TOKEN, transport=transport)
+        salt = b'fixture-local-salt'
+        expected = hmac.digest(TOKEN.encode('ascii'), b'mail-lens-resume-v1' + salt, 'sha256')
+        self.assertTrue(hmac.compare_digest(expected, client.resume_key(salt)))
+        self.assertFalse(hmac.compare_digest(expected, client.resume_key(salt + b'x')))
+        other = YandexMail(TOKEN + 'x', transport=transport)
+        self.assertFalse(hmac.compare_digest(expected, other.resume_key(salt)))
+        transport.assert_not_called()
+
+    def test_explicit_budget_above_500_for_search_and_folder(self):
+        rows = [dict(SAMPLE, messageId=n, isRead=True) for n in range(1000, 1505)]
+        rows[500]['isRead'] = False
+        rows[501]['subject'] = 'Клиника'
+        answers = []
+        for offset in range(0, len(rows), 50):
+            batch = rows[offset:offset+50]
+            answers.append(structured({'items':batch, 'hasMore':offset+50<len(rows)}))
+            answers.extend(content('Билет') for row in batch if row['messageId'] not in (1500, 1501, 1504))
+        for name, fields, options in ((SEARCH, {'text':TEXT}, {}),
+                                      (LIST, {'folder_id':TEXT}, {'folder_id':'9', 'queries':[]})):
+            with self.subTest(name=name):
+                fake = Fake([tool(name, offset=INT, **fields, **RANGE),
+                             tool(READ, id=INT, markAsRead=BOOL, peek=BOOL)], answers)
+                waits = []
+                data = run(fake, max_messages=505, max_bodies=502, pause=waits.append, **options)
+                coverage = data['coverage']
+                self.assertEqual((coverage['body_requests'], coverage['bodies']), (502, 502))
+                self.assertEqual((coverage['health_skipped'], coverage['unread_skipped']), (1, 1))
+                self.assertTrue(coverage['body_limited'])
+                self.assertEqual([args['limit'] for op,args in fake.calls if op == name], [50]*10+[5])
+                self.assertEqual([args for op,args in fake.calls if op == READ],
+                                 [dict(id=n, markAsRead=False, peek=True)
+                                  for n in [*range(1000, 1500), 1502, 1503]])
+                self.assertEqual(waits, [.65]*(len(fake.calls)-1))
+
+    @patch('mail_lens.yandex.time.sleep')
+    def test_pace_metadata_and_body_and_allow_cancelling_in_pause(self, wait):
+        tools = [tool(SEARCH, text=TEXT, **RANGE), tool(GET, messageId=TEXT), tool(READ, mid=INT)]
+        answers = [structured({'messageIds':[10]}), structured(dict(SAMPLE, isRead=True)), content('Билет')]
+        fake = Fake(tools, answers)
+        run(fake, max_bodies=1, pause=None)
+        self.assertEqual([op for op,_ in fake.calls], [SEARCH, GET, READ])
+        self.assertEqual([call.args for call in wait.call_args_list], [(.65,), (.65,)])
+        fake = Fake(tools, answers)
+        with self.assertRaises(InterruptedError):
+            run(fake, max_bodies=1, pause=Mock(side_effect=InterruptedError))
+        self.assertEqual([op for op,_ in fake.calls], [SEARCH])
+
     def test_discovery_only_advertises_read_tools_and_safe_types(self):
         fake = Fake([tool(SEARCH, text={"type": "string", "default": TOKEN}, limit=INT),
                      tool("mail.create_draft", body=TEXT)])
@@ -164,6 +216,30 @@ class TestYandex(unittest.TestCase):
         self.assertEqual(fake.calls[1:], [(GET, {"messageId": "10"})])
         self.assertNotIn("https:", repr(result))
 
+    def test_metadata_can_complete_an_id_after_the_hundredth_message(self):
+        answers = []
+        for start in range(1000, 1101, 50):
+            ids = list(range(start, min(start + 50, 1101)))
+            answers.append(structured({'messageIds':ids, 'hasMore':start<1100}))
+            answers.extend(structured(dict(SAMPLE, messageId=n, isRead=n == 1100)) for n in ids)
+        answers.append(content('Билет'))
+        fake = Fake([tool(SEARCH, text=TEXT, offset=INT, **RANGE),
+                     tool(GET, messageId=TEXT), tool(READ, id=INT)], answers)
+        result = run(fake, max_messages=101, max_bodies=1)
+        self.assertEqual(result['coverage']['metadata_requests'], 101)
+        self.assertEqual(result['coverage']['unread_skipped'], 100)
+        self.assertFalse(result['coverage']['partial'])
+        self.assertEqual(result['messages'][-1]['text'], 'Билет')
+        self.assertEqual(fake.calls[-1], (READ, {'id':1100}))
+
+    def test_metadata_cannot_override_an_unread_flag(self):
+        fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(GET, messageId=TEXT), tool(READ, id=INT)],
+                    [structured({'items':[{'messageId':10, 'isRead':False}]}),
+                     structured(dict(SAMPLE, isRead=True))])
+        result = run(fake, max_bodies=1)
+        self.assertEqual(result['coverage']['unread_skipped'], 1)
+        self.assertEqual([op for op,_ in fake.calls], [SEARCH, GET])
+
     def test_health_attachment_is_only_a_presence_indicator(self):
         row = {**SAMPLE, "subject": "Клиника", "attachments_count": 1,
                "attachments": [{"filename": "file-secret.pdf", "url": "https://example.invalid/"}]}
@@ -198,7 +274,8 @@ class TestYandex(unittest.TestCase):
             self.assertFalse(fake.calls)
         fake = Fake([])
         for kwargs in ({"queries": []}, {"queries": [" \n"]}, {"queries": ["врач"]},
-                       {"folder_id": "1"}, {"max_messages": 0}, {"max_bodies": 20}):
+                       {"folder_id": "1"}, {"max_messages": 0}, {"max_messages": 5001},
+                       {"max_bodies": True}, {"max_bodies": 20}):
             with self.assertRaises(YandexError):
                 run(fake, **kwargs)
         self.assertFalse(fake.methods)
@@ -289,6 +366,43 @@ class TestYandex(unittest.TestCase):
                 run(fake, max_bodies=1)
             self.assertNotIn("fixture", str(failure.exception))
 
+    def test_temporary_and_permanent_failures_stop_without_repeating_the_request(self):
+        for message, expected in (('429', RateLimitError), ('Rate limit exceeded', RateLimitError),
+                                  ('Квота исчерпана', RateLimitError), ('Network timeout', TemporaryError),
+                                  ('503 Service unavailable', TemporaryError), ('Сервис недоступен', TemporaryError),
+                                  ('403', YandexError), ('401 Unauthorized', YandexError),
+                                  ('subscription required', YandexError), ('Invalid arguments', YandexError),
+                                  ('certificate verification failed', CertificateError)):
+            with self.subTest(message=message):
+                error = message + ' ' + TOKEN
+                fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, id=INT)],
+                            [structured([dict(SAMPLE, isRead=True)]), dict(content(error), isError=True)])
+                with self.assertRaises(YandexError) as failure:
+                    run(fake, max_bodies=1)
+                self.assertIs(type(failure.exception), expected)
+                self.assertNotIn(TOKEN, str(failure.exception))
+                self.assertEqual([op for op,_ in fake.calls], [SEARCH, READ])
+                fake = Fake([tool(SEARCH, text=TEXT, **RANGE)], [structured({'error':error})])
+                with self.assertRaises(YandexError) as failure:
+                    run(fake)
+                self.assertIs(type(failure.exception), expected)
+                self.assertEqual(len(fake.calls), 1)
+
+    def test_rpc_and_network_errors_are_safe_to_classify(self):
+        for code, expected in ((429, RateLimitError), (502, TemporaryError), (-32602, YandexError)):
+            transport = Mock(return_value={'jsonrpc':'2.0', 'id':1, 'error':{'code':code, 'message':TOKEN}})
+            with self.assertRaises(YandexError) as failure:
+                YandexMail(TOKEN, transport=transport).inspect()
+            self.assertIs(type(failure.exception), expected)
+            self.assertNotIn(TOKEN, str(failure.exception))
+            self.assertEqual(transport.call_count, 1)
+        for error in (TimeoutError, ConnectionResetError, OSError):
+            transport = Mock(side_effect=error(TOKEN))
+            with self.assertRaises(TemporaryError) as failure:
+                YandexMail(TOKEN, transport=transport).inspect()
+            self.assertNotIn(TOKEN, str(failure.exception))
+            self.assertEqual(transport.call_count, 1)
+
     def test_public_mail_schema_search_and_folder(self):
         period = dict(min_received_at=TEXT, max_received_at=TEXT, folder_id=TEXT, limit=INT, cursor=TEXT)
         tools = [tool(SEARCH, **period, body_query=TEXT, subject_query=TEXT, from_query=TEXT,
@@ -332,8 +446,20 @@ class TestHTTP(unittest.TestCase):
         with patch('mail_lens.yandex.time.monotonic', return_value=29.75):
             self.assertEqual(_read_response(response, 1, sock, 30), {})
             sock.settimeout.assert_called_once_with(.25)
-            with self.assertRaises(YandexError):
+            with self.assertRaises(TemporaryError):
                 _read_response(Response(b'{}'), 1, sock, 29)
+
+    @patch("mail_lens.yandex.http.client.HTTPSConnection")
+    def test_http_quota_timeout_and_server_failures_are_separate_from_permissions(self, connection):
+        for status, expected in ((429, RateLimitError), (408, TemporaryError), (503, TemporaryError),
+                                 (401, YandexError), (403, YandexError)):
+            connection.reset_mock()
+            connection.return_value.getresponse.return_value = Response(TOKEN.encode(), status=status)
+            with self.assertRaises(YandexError) as failure:
+                YandexMail(TOKEN).inspect()
+            self.assertIs(type(failure.exception), expected)
+            self.assertNotIn(TOKEN, str(failure.exception))
+            self.assertEqual(connection.call_count, 1)
 
     def test_certificate_failure_keeps_private_details_out_of_the_diagnostic(self):
         transport = Mock(side_effect=ssl.SSLCertVerificationError(TOKEN))

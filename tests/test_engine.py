@@ -36,6 +36,24 @@ def wire_message():
 
 
 class LocalInputTests(unittest.TestCase):
+    def test_local_import_without_message_id_reaches_order_and_ride_details(self):
+        from mail_lens import engine, insights
+        from email.message import EmailMessage
+        email = EmailMessage()
+        email['Subject'] = 'Your bike ride receipt'
+        email['From'] = 'billing@ride-test.example'
+        email['Date'] = 'Sun, 1 Feb 2026 20:00:00 +0300'
+        email.set_content('Ride ID 5678. Vehicle type: bike. Duration 12 min. Distance 3 km. Total 2 EUR.')
+        order = dict(subject='Заказ № 829411 доставлен',sender='orders@local-shop.example',date='2026-02-02')
+        rows = intake.read_local(email.as_bytes(), 'eml')
+        rows += intake.read_local(json.dumps([order, order]).encode(), 'json')
+        data = insights.decorate(engine.report(rows,today='2026-03-01'),rows)
+        self.assertEqual(data['coverage']['repeated'], 1)
+        self.assertEqual(len(data['shopRecords']), 1)
+        self.assertEqual(len(data['cityRides']), 1)
+        self.assertEqual(set(data['sources']), {intake.normalize(row)['id'] for row in rows})
+        self.assertFalse(data.get('mailLinks'))
+
     def test_json_single_object_envelope_array_and_utf8_bom(self):
         row = letter("m", "Заказ")
         for value in (row, [row], {"messages": [row]}):

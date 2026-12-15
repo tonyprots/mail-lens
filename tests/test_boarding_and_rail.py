@@ -1,5 +1,6 @@
 """Выдуманные билеты от первичного отбора писем до карточки поездки."""
 
+from itertools import permutations
 import unittest
 
 from mail_lens import mailbox
@@ -13,6 +14,24 @@ def notice(domain, subject, body, date='2026-03-01'):
 
 
 class Tickets(unittest.TestCase):
+    def test_single_train_ticket_uses_labels_in_any_order(self):
+        fields = ('From: Amsterdam Centraal', 'To: Brussels Midi', 'Date: May 18, 2026', 'Time: 09:30')
+        for layout in permutations(fields):
+            with self.subTest(layout=layout):
+                row = notice('rail.example', 'Your train tickets', '\n'.join(layout))
+                event, = analyze([row])['events']
+                self.assertEqual((event['kind'], event['title'], event['date'], event['time'], event['status']),
+                                 ('train', 'Амстердам → Брюссель', '2026-05-18', '09:30', 'planned'))
+
+    def test_reverse_train_fields_do_not_borrow_date_from_another_leg(self):
+        for text in ('Date: May 18, 2026\nTo: Paris\nFrom: Amsterdam\nTo: Brussels\nDate: May 20, 2026',
+                     'Date: May 18, 2026\nTo: Paris\nTo: Brussels\nFrom: Amsterdam',
+                     'Payment date: May 18, 2026\nTo: Brussels\nFrom: Amsterdam'):
+            with self.subTest(text=text):
+                row = notice('rail.example', 'Your train tickets', text)
+                self.assertFalse(any(e['status']=='planned' and e['date']=='2026-05-18'
+                                     for e in analyze([row])['events']))
+
     def test_promoted_fare_does_not_make_an_unresolved_flight(self):
         row=notice('uralairlines.ru','Выгодные авиабилеты на май','Москва — Сочи, 20 мая 2026')
         self.assertFalse(mailbox.category(row))

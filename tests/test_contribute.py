@@ -9,6 +9,15 @@ from mail_lens import contribute as examples
 
 
 class LocalProposals(unittest.TestCase):
+    def test_generic_senders_work_without_new_catalogue_entries(self):
+        for name, form in examples._CASES.items():
+            if 'generic' not in examples._options(form):
+                continue
+            for layout in ('', '+table', '+stack', '+reverse'):
+                code = name + '+generic' + layout
+                with self.subTest(code=code):
+                    self.assertEqual(examples.replay(code), examples._expected(code))
+
     def test_examples_are_reproducible_and_contain_a_python_test(self):
         for code in examples._CASES:
             with self.subTest(code=code):

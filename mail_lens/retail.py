@@ -395,7 +395,7 @@ def attached_order(domain,subject,row):
 
 def add_records(report,rows,confirmed,*,link=False):
     """Подтверждённые номера, кассовые чеки без номера и сообщения Авито храним раздельно."""
-    from .orders import market, _day, _ids, order_fact
+    from .orders import market, _day, _ids, order_fact, _CATALOGUE, _new_stage
     from .life.schema_org import facts, Purchase
     result=[]
     payments={src:op for op in report.get('operations',[]) for src in op['sources']}
@@ -443,7 +443,7 @@ def add_records(report,rows,confirmed,*,link=False):
             # воскрешать отфильтрованный ранее заказ, например после отмены.
             if len(ids)>1 or (ids and side=='buyer'):continue
             bucket=(stage,shop,key('purchase',shop,ids.pop()) if ids else src)
-        elif receipt:
+        elif receipt and shop in _CATALOGUE:
             # В письме Ozon без реквизитов магазина может скрываться Premium.
             # Кассовый чек оператора с конкретным продавцом — отдельный случай.
             if shop=='Ozon':
@@ -492,6 +492,13 @@ def add_records(report,rows,confirmed,*,link=False):
                 delivered=delivered or any(re.search(r'\b(?:order|заказ)\b.{0,88}\b(?:delivered|доставлен|выдан|получен|вручен)\b',s)
                                            and not re.search(r'will be|to be|not delivered|будет|ожидается',s) for s in headings)
             ready=bool(re.search(r'заберите|готов к выдаче|ждет вас|ждет в',subjects))
+            paid_order='оплачен' in subjects
+            if shop not in _CATALOGUE:
+                stages={stage for head,text in zip(headings,texts)
+                        for sample in (head,text[:800]) for stage in _new_stage(sample)}
+                delivered='delivered' in stages
+                ready='ready' in stages
+                paid_order='paid' in stages
             delivered = delivered or any(p.status == 'OrderDelivered' for p in structured)
             ready = ready or any(p.status == 'OrderPickupAvailable' for p in structured)
             if shop=='Авито':
@@ -502,7 +509,7 @@ def add_records(report,rows,confirmed,*,link=False):
                     ready=True
             status=('delivered' if delivered else
                     'ready' if ready else
-                    'paid' if 'оплачен' in subjects else 'ordered')
+                    'paid' if paid_order else 'ordered')
         if kind in ('order','receipt','return') and (kind=='order' or not settled):
             paid={payments[s]['id']:payments[s] for s,t in zip(sources,documents) if s in payments and not settled_by_advance(t) and payments[s]['status']=='confirmed'
                   and payments[s]['category']!='Подписки'}
@@ -513,6 +520,7 @@ def add_records(report,rows,confirmed,*,link=False):
         for src in sources:
             row=selected[src]
             domain=newsletters.address(row['sender']).partition('@')[2]
+            if shop not in _CATALOGUE:domain=shop
             op=payments.get(src)
             if (op and not op.get('event') and op['category']!='Подписки' and
                     receipt_shop(domain,row.get('subject') or '',row.get('text') or '')):
@@ -530,4 +538,4 @@ def add_records(report,rows,confirmed,*,link=False):
             totals={v for s in sources for v in _checkout_amounts(shop,selected[s])}
             totals.update(p.kopecks for p in structured if p.kopecks is not None)
             if len(totals)==1 and 0 not in totals:result[-1]['checkoutRUB']=totals.pop()
-    report['shopRecords']=sorted(result,key=lambda r:r['date'],reverse=True)[:50000]
+    report['shopRecords']=sorted(result,key=lambda r:r['date'],reverse=True)

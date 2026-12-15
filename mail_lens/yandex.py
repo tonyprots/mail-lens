@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import http.client
 import json
 import re
@@ -28,15 +29,24 @@ _READ = "mail.read_message"
 _TOOLS = frozenset((_FOLDERS, _LIST, _SEARCH, _GET, _READ))
 _MAX_RESPONSE = 2 * 1024 * 1024
 _MAX_PAGES = 200
-_MAX_DETAILS = 100
 _MOSCOW = timezone(timedelta(hours=3))
 _SCHEMA = "Неизвестный формат MCP Почты. Обновите клиент или проверьте список инструментов."
 _LIMIT = "Ответ MCP Почты превысил безопасный размер. Сократите период поиска."
+_QUOTA = "Достигнут лимит запросов Почты. Повторите позже."
+_TEMPORARY = "Не удалось получить ответ от сервера Почты."
 _RECEIPT = re.compile(r"\bчек\b|квитанц|билет|бронирован|подтвержд|оплачен|возврат|receipt|ticket|invoice", re.I)
 
 
 class YandexError(RuntimeError):
     """Только безопасные локальные сообщения, без ответа сервера и параметров."""
+
+
+class RateLimitError(YandexError):
+    """Достигнута квота запросов. Продолжение возможно после паузы."""
+
+
+class TemporaryError(YandexError):
+    """Сетевой сбой, таймаут или временная ошибка сервера."""
 
 
 class CertificateError(YandexError):
@@ -52,22 +62,28 @@ class _TextUnavailable(YandexError):
     """Локальный отказ инструмента чтения для одного выбранного сообщения."""
 
 
-def _read_error(result):
+def _tool_error(result, *, body=False):
     # Некоторые отказы сервер передаёт внутри результата инструмента, а не в JSON-RPC.
     # Не возвращаем и не журналируем ни тексты, ни поля ошибок.
     details = json.dumps(result, ensure_ascii=False, default=str).casefold()
-    if re.search(r"\b(?:401|403|429)\b|auth|token|permission|forbidden|access.denied|"
-                 r"unauthori|quota|rate.limit|too.many.requests|доступ|прав[ао]|авторизац|"
-                 r"токен|квот|лимит запрос|подписк", details):
-        raise YandexError("Почта отклонила чтение. Проверьте права, подписку и лимиты.")
-    if re.search(r"\b5\d\d\b|network|timeout|timed.out|connect|gateway|server.error|"
-                 r"service.unavailable|transport|сеть|сетев|таймаут|соединен|сервер", details):
-        raise YandexError("Не удалось получить ответ от сервера Почты.")
+    if re.search(r"certificate|cert.verify|сертификат", details):
+        raise CertificateError()
+    if re.search(r"\b(?:401|403)\b|auth|token|permission|forbidden|access.denied|"
+                 r"subscription|\bдоступ|\bправ[ао]|авторизац|токен|подписк", details):
+        raise YandexError("Почта отклонила доступ. Проверьте аккаунт, подписку и токен.")
     if re.search(r"\b(?:400|422|3260[0123])\b|schema|argument|params|invalid.input|"
                  r"validation|missing.required|unsupported.tool|method.not.found|"
                  r"параметр|аргумент|схем|формат запроса", details):
         raise YandexError(_SCHEMA)
-    raise _TextUnavailable("Текст выбранного сообщения недоступен.")
+    if re.search(r"\b429\b|quota|rate.?limit|too.many.requests|квот|слишком много запрос|лимит запрос", details):
+        raise RateLimitError(_QUOTA)
+    if re.search(r"\b(?:408|5\d\d)\b|network|timeout|timed.out|connect|gateway|server.error|"
+                 r"service.unavailable|transport|сеть|сетев|таймаут|соединен|ошибка сервера|"
+                 r"(?:сервер|сервис) (?:временно )?недоступен", details):
+        raise TemporaryError(_TEMPORARY)
+    if body:
+        raise _TextUnavailable("Текст выбранного сообщения недоступен.")
+    raise YandexError("Почта отклонила операцию. Проверьте права и версию MCP.")
 
 
 def _validate(ok, message=_SCHEMA):
@@ -84,7 +100,8 @@ def _json(raw):
 
 def _set_timeout(sock, deadline):
     left = deadline - time.monotonic()
-    _validate(left > 0, "Сервер Почты отвечает слишком долго.")
+    if left <= 0:
+        raise TemporaryError("Сервер Почты отвечает слишком долго.")
     timeout = min(15, left)
     if sock is not None:
         sock.settimeout(timeout)
@@ -185,7 +202,9 @@ class _HTTPS:
                 if status in (401, 403):
                     raise YandexError("Почта отклонила доступ. Проверьте аккаунт, подписку и токен.")
                 if status == 429:
-                    raise YandexError("Достигнут лимит запросов Почты. Повторите позже.")
+                    raise RateLimitError(_QUOTA)
+                if status == 408 or 500 <= status < 600:
+                    raise TemporaryError(_TEMPORARY)
                 if 300 <= status < 400:
                     raise YandexError("Переадресация MCP Почты заблокирована.")
                 if "id" not in payload and status in (200, 202, 204):
@@ -340,12 +359,8 @@ class _Schema:
 
 
 def _unpack(result, *, body=False):
-    if body and isinstance(result, dict) and result.get("isError") is True:
-        _read_error(result)
-    if isinstance(result,dict) and result.get("isError") is True:
-        if re.search(r"rate.limit|too.many.requests|429|слишком много запрос|лимит запрос",
-                     json.dumps(result,ensure_ascii=False),re.I):
-            raise YandexError("Достигнут лимит запросов Почты. Повторите позже.")
+    if isinstance(result, dict) and result.get("isError") is True:
+        _tool_error(result, body=body)
     _validate(isinstance(result, dict) and not result.get("isError"),
               "Почта отклонила операцию. Проверьте права и версию MCP.")
     value = result.get("structuredContent")
@@ -365,7 +380,8 @@ def _unpack(result, *, body=False):
     for _ in range(3):
         if not isinstance(value, dict):
             break
-        _validate(not _field(value, "error", "errors"))
+        if error := _field(value, "error", "errors"):
+            _tool_error(error)
         inner = _field(value, "result", "data")
         if inner is None:
             break
@@ -434,7 +450,7 @@ def _metadata(row):
     }
 
 
-def _was_read(row):
+def _was_read(row, *, missing=False):
     row = _field(row, "message", "metadata", default=row)
     flags = []
     for field in ("read", "is_read", "seen", "is_seen", "unread", "is_unread"):
@@ -442,7 +458,7 @@ def _was_read(row):
         if value is not None:
             expected = "unread" not in field
             flags.append(value is expected)
-    return bool(flags) and all(flags)
+    return all(flags) if flags else missing
 
 
 def _has_attachment(row):
@@ -535,6 +551,10 @@ class YandexMail:
         self._counter = 0
         self._tools = None
 
+    def resume_key(self, salt: bytes) -> bytes:
+        """Отдельный ключ локального продолжения. Сам токен в файл не попадает."""
+        return hmac.digest(self._token.encode("ascii"), b"mail-lens-resume-v1" + salt, "sha256")
+
     def close(self):
         if isinstance(self._transport, _HTTPS):
             self._transport.close()
@@ -555,6 +575,10 @@ class YandexMail:
             response = self._transport(payload, headers)
         except ssl.SSLCertVerificationError:
             raise CertificateError() from None
+        except ssl.SSLError:
+            raise YandexError("Не удалось установить защищённое соединение с Почтой.") from None
+        except (OSError, http.client.IncompleteRead):
+            raise TemporaryError(_TEMPORARY) from None
         except YandexError:
             raise
         except Exception:
@@ -563,7 +587,8 @@ class YandexMail:
             return None
         _validate(isinstance(response, dict) and response.get("jsonrpc") == "2.0" and
                   type(response.get("id")) is int and response["id"] == payload["id"])
-        _validate("error" not in response, "Яндекс MCP отклонил запрос. Проверьте права и версию сервера.")
+        if "error" in response:
+            _tool_error(response["error"])
         _validate(isinstance(response.get("result"), dict))
         return response["result"]
 
@@ -636,12 +661,12 @@ class YandexMail:
 
 
     def collect(self, start: str, end: str, queries: list[str], *, max_messages: int,
-                max_bodies: int, allow_health: bool = False, progress=None, folder_id=None) -> dict:
+                max_bodies: int, allow_health: bool = False, progress=None, folder_id=None, pause=None) -> dict:
         """Период включает обе даты. Запросы и папка взаимно исключают друг друга."""
         _validate(all(isinstance(x, str) and len(x) == 10 and _date(x) == x for x in (start, end))
                   and start <= end, "Укажите даты периода в формате ГГГГ-ММ-ДД.")
         _validate(type(max_messages) is int and 1 <= max_messages <= 5000 and
-                  type(max_bodies) is int and 0 <= max_bodies <= min(max_messages, 500)
+                  type(max_bodies) is int and 0 <= max_bodies <= max_messages
                   and type(allow_health) is bool, "Проверьте лимиты писем и текстов. Текстов не может быть больше, чем писем.")
         _validate(isinstance(queries, list) and len(queries) <= 50 and
                   all(isinstance(q, str) and q.strip() and q.isprintable() and len(q) <= 256
@@ -678,6 +703,13 @@ class YandexMail:
             if progress is not None:
                 progress(dict(stats))
 
+        def request(tool, arguments):
+            # Как в общем обзоре, выдерживаем паузу между обращениями к Почте.
+            # До первой страницы и после последнего запроса ждать незачем.
+            if stats["pages"]:
+                (pause or time.sleep)(.65)
+            return self._call(tool, arguments)
+
         consecutive_errors = 0
 
         def accept(row):
@@ -700,17 +732,19 @@ class YandexMail:
                 return
             known_read = _was_read(row)
             attachment = allow_health and _has_attachment(row)
-            if (not item["date"] or not item["sender"]) and _GET in self._tools:
-                if stats["metadata_requests"] < min(_MAX_DETAILS, max_messages):
-                    notify()
-                    stats["metadata_requests"] += 1
-                    extra = _single_item(self._call(_GET, self._schema(_GET).arguments(message=mid)), mid)
-                    attachment = attachment or (allow_health and _has_attachment(extra))
-                    detail = _metadata(extra)
-                    _validate(not detail["id"] or detail["id"] == mid)
-                    for key in ("date", "sender", "subject"):
-                        item[key] = detail[key] or item[key]
-                    known_read = _was_read(extra)
+            if ((not item["date"] or not item["sender"]) and _GET in self._tools
+                    and stats["metadata_requests"] < max_messages):
+                notify()
+                stats["metadata_requests"] += 1
+                extra = _single_item(request(_GET, self._schema(_GET).arguments(message=mid)), mid)
+                attachment = attachment or (allow_health and _has_attachment(extra))
+                detail = _metadata(extra)
+                _validate(not detail["id"] or detail["id"] == mid)
+                for key in ("date", "sender", "subject"):
+                    item[key] = detail[key] or item[key]
+                # Метаданные могут дополнить голый ID, но не отменить явную
+                # пометку «не прочитано» из первой выдачи.
+                known_read = _was_read(extra) and _was_read(row, missing=True)
             if not item["date"] or not item["sender"]:
                 stats["skipped"] += 1
                 stats["partial"] = True
@@ -735,7 +769,7 @@ class YandexMail:
                     notify()
                     stats["body_requests"] += 1
                     try:
-                        raw = self._call(_READ, args)
+                        raw = request(_READ, args)
                     except _TextUnavailable:
                         stats["read_errors"] += 1
                         stats["partial"] = True
@@ -786,7 +820,7 @@ class YandexMail:
                     requested = min(50, maximum, remain)
                 args = (schema.arguments(**state) if "cursor" in state and not schema.required
                         else schema.arguments(start=start, end=end, limit=requested, **target, **state))
-                result = self._call(name, args)
+                result = request(name, args)
                 rows = _field(result, "messages", "items", "results", "emails", "letters",
                               "message_ids", default=result)
                 _validate(isinstance(rows, list))
