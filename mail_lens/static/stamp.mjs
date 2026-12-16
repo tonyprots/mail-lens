@@ -1,6 +1,7 @@
 import {mailSign,stampShape} from './art.mjs'
 import {orbit,parcels,bridge,stageLights} from './scenes.mjs'
 import {logo} from './brands.mjs'
+import {taxiTotals} from './everyday.mjs'
 import {detailOptions,refinement,phrase,playbill,stores,dailyLabels} from './highlights.mjs'
 
 const valid=value=>Number.isSafeInteger(value)&&value>0
@@ -18,8 +19,8 @@ const options=[
   ['routes','Маршрутов',d=>lengthOf(d.travel?.trips)],
   ['nights','Ночей в отелях',d=>d.travel?.nights],
   ['rides','Поездок на такси',d=>lengthOf(d.everyday?.all)],
-  ['hours','Часов в такси по отчётам',d=>valid(d.everyday?.minutes)&&Math.floor(d.everyday.minutes/60)],
-  ['distance','Километров на такси по отчётам',d=>Number.isFinite(d.everyday?.distance)&&Math.round(d.everyday.distance)],
+  ['hours','Часов в такси по отчётам',(_,t)=>valid(t.minutes)&&t.minutes>=60&&Math.round(t.minutes/60)],
+  ['distance','Километров на такси по отчётам',(_,t)=>Number.isFinite(t.distance)&&Math.round(t.distance)],
   ['tickets','Событий по билетам',d=>lengthOf(d.culture?.items)],
   ['genres','Жанров',genres],
   ['orders','Заказов с номером',d=>d.everyday?.orderCount],
@@ -27,7 +28,8 @@ const options=[
 ]
 
 export function choices(data){
-  return options.map(([key,label,read])=>({key,label,value:read(data)})).filter(x=>valid(x.value))
+  const taxi=taxiTotals(data.everyday)
+  return options.map(([key,label,read])=>({key,label,value:read(data,taxi)})).filter(x=>valid(x.value))
 }
 
 function monthly(series){
@@ -77,6 +79,8 @@ const labels={
 }
 const plural=new Intl.PluralRules('ru')
 const extended={
+  rideDays:['день с поездками','дня с поездками','дней с поездками'],
+  ridePeak:['рекорд за день','рекорд за день','рекорд за день'],
   mailPeak:['максимум за день','максимум за день','максимум за день'],
   journeys:['поездка','поездки','поездок'],
   bike:['велопоездка','велопоездки','велопоездок'],
@@ -427,7 +431,7 @@ const stories=[
   {label:'Письма',keys:['received','sent','activeDays','rhythm']},{label:'Билет'},{label:'Ночь'},
   {label:'Путешествия',title:'Год в пути',keys:['cities','routes','nights'],paper:'#071d50',ink:'#f7feff'},
   {label:'Покупки',title:'Покупки года',keys:['orders','shops'],paper:'#2045dc',ink:'#fff'},
-  {label:'По городу',title:'По городу',keys:['hours','rides','distance','cityRides'],paper:'#ff9864',ink:'#281331'},
+  {label:'По городу',title:'По городу',keys:['hours','rides','distance','rideDays','ridePeak','cityRides'],paper:'#ff9864',ink:'#281331'},
   {label:'Афиша',title:'Год в билетах',keys:['tickets','genres'],paper:'#670c28',ink:'#fff0cc'},
 ]
 export function designsFor(data){
@@ -446,6 +450,18 @@ export function selectionFor(data,design){
   if(data.mail?.series?.some(m=>valid(m.received)))all.push({key:'rhythm',label:'График входящих по месяцам'})
   if(!scope)return all
   const options=all.filter(o=>scope.includes(o.key))
+  if(design===5&&data.everyday?.all?.length){
+    const {all:rides,days,ridePeak}=data.everyday
+    // Заменяем пропуски фактами по датам писем. Выбор пользователя
+    // применяется позже, чтобы снятые галочки не открывали другие данные.
+    let slots=3-options.filter(o=>o.key!=='cityRides').length
+    for(const [key,label,value] of [['rideDays','Дней с поездками на такси',days],['ridePeak','Максимум поездок на такси за день',ridePeak]]){
+      if(slots&&valid(value)&&value>1&&value<rides.length){
+        options.push({key,label,value})
+        slots--
+      }
+    }
+  }
   for(const item of options){
     if(design===3&&item.key==='routes')item.label='Поездок по билетам и броням'
     const kind=refinement(data,item.key,item.value)
@@ -473,7 +489,7 @@ export function selectedFacts(data,state,index){
   const facts=publicFacts(data,allowed.map(o=>o.key))
   if(cardYear(data))facts.year=data.year
   for(const item of allowed){
-    if(item.key==='shops')facts.stats.shops=item.value
+    if(['shops','rideDays','ridePeak'].includes(item.key))facts.stats[item.key]=item.value
     if(item.detail||item.kind)(facts.extra??={})[item.key]=item.detail||item.kind
   }
   return {source,allowed,facts}

@@ -67,7 +67,7 @@ class AgentStartTests(unittest.TestCase):
     def test_default_scans_once_then_opens_the_saved_file(self):
         self.launch('--agent')
         self.connect.assert_called_once_with()
-        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True)
+        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True,template_hints=set())
         self.save.assert_called_once_with(self.scan.return_value, output=self.path)
         self.assertEqual(self.stdout.getvalue().splitlines(), [str(self.path)])
         self.open.assert_called_once_with(self.path.as_uri())
@@ -77,7 +77,7 @@ class AgentStartTests(unittest.TestCase):
             self.launch('--start')
         self.connect.assert_called_once_with()
         prompt.assert_not_called()
-        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True)
+        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True,template_hints=set())
         self.open.assert_called_once_with(self.path.as_uri())
 
     def test_explicit_choice_skips_the_saved_connection_entirely(self):
@@ -85,7 +85,7 @@ class AgentStartTests(unittest.TestCase):
             self.launch('--start', '--choose-account')
         self.connect.assert_not_called()
         prompt.assert_called_once_with(None)
-        self.scan.assert_called_once_with(prompt.return_value, max_bodies=None, link=True, unsubscribe=True)
+        self.scan.assert_called_once_with(prompt.return_value, max_bodies=None, link=True, unsubscribe=True,template_hints=set())
         self.open.assert_called_once_with(self.path.as_uri())
 
     def test_start_prompts_before_reading_and_keeps_the_requested_limit(self):
@@ -136,12 +136,16 @@ class AgentStartTests(unittest.TestCase):
             with self.subTest(texts=texts), patch.object(Path, 'exists', return_value=False), \
                     patch.object(Path, 'is_symlink', return_value=False):
                 self.launch('--agent', '--texts', str(texts), '--no-open', '--output', str(self.path))
-                self.scan.assert_called_with(self.connect.return_value, max_bodies=texts, link=True, unsubscribe=True)
+                options={'template_hints':set()} if texts else {}
+                self.scan.assert_called_with(self.connect.return_value, max_bodies=texts, link=True, unsubscribe=True,**options)
                 self.save.assert_called_with(self.scan.return_value, output=self.path)
         self.open.assert_not_called()
 
     def test_invalid_options_and_paths_stop_before_connecting(self):
         for args in (['--choose-account'], ['--agent','--choose-account'], ['--setup','--choose-account'],
+                     ['--check-templates'], ['--check-templates','order-ru',_PRIVATE],
+                     ['--check-templates','ride-ru','--start'], ['--agent','--check-templates','taxi-ru'],
+                     ['--check-templates','receipt-ru','--texts','2'], ['--no-template-hints'],
                      ['--manual','--start'], ['--manual','--agent'], ['--manual','--claude'],
                      ['--manual','--texts','0'], ['--manual','--no-open'], ['--manual','--choose-account'],
                      ['--start','--setup'], ['--start','--agent'], ['--start','--token',_PRIVATE],
@@ -163,6 +167,40 @@ class AgentStartTests(unittest.TestCase):
         self.scan.assert_not_called()
         self.save.assert_not_called()
         self.open.assert_not_called()
+
+    def test_agent_gets_only_catalogue_checks_after_a_successful_save(self):
+        def scan(*args,**kwargs):
+            kwargs['template_hints'].update({'taxi-ru+columns','order-ru+generic+stack',_PRIVATE,
+                                             'receipt-ru+refund','order-ru+copy','taxi-ru\n'+_PRIVATE})
+            return self.scan.return_value
+        self.scan.side_effect=scan
+        with patch.object(agent,'prompt_connection') as prompt, patch.object(agent,'write_new_file') as write:
+            self.launch('--start')
+        self.assertEqual(self.stdout.getvalue().splitlines(),[str(self.path)])
+        self.assertEqual(self.stderr.getvalue().splitlines(),['MAIL_LENS_CHECK order-ru+generic+stack taxi-ru+columns'])
+        prompt.assert_not_called()
+        write.assert_not_called()
+        self.assertEqual(self.scan.call_count,1)
+        self.stderr.seek(0)
+        self.stderr.truncate(0)
+        self.save.side_effect=OSError(_PRIVATE)
+        with self.assertRaises(SystemExit):
+            self.launch('--agent')
+        self.assertNotIn('MAIL_LENS_CHECK',self.stderr.getvalue())
+
+    def test_no_hints_is_explicit_and_never_creates_a_sidecar(self):
+        self.launch('--start','--no-template-hints')
+        self.scan.assert_called_once_with(self.connect.return_value,max_bodies=None,link=True,unsubscribe=True)
+        self.assertEqual(self.stderr.getvalue(),'')
+
+    def test_batch_does_not_connect_or_start_a_browser(self):
+        self.launch('--check-templates','taxi-ru+columns','taxi-ru+columns','order-ru+generic+stack')
+        self.assertEqual(self.stdout.getvalue().splitlines(),
+                         ['taxi-ru+columns — совпало','order-ru+generic+stack — совпало'])
+        self.connect.assert_not_called()
+        self.scan.assert_not_called()
+        self.open.assert_not_called()
+        self.save.assert_not_called()
 
     def test_audit_writes_only_safe_counts_beside_html_and_never_opens_json(self):
         counts = dict(service='Другой отправитель', category='Заказы', candidates=2,

@@ -12,7 +12,7 @@ function synthetic(tag){
   return {
     year:'2026',slides:['stamp'],mail:{received:51,sent:13,daily:[12,0,39],series:[{received:12},{received:39}],senders:rows(3)},
     travel:{cities:rows(4),trips:rows(3),nights:7},
-    everyday:{all:rows(5),minutes:188,distance:32.7,orderCount:16,
+    everyday:{all:rows(5),timeCount:5,distanceCount:5,minutes:188,distance:32.7,orderCount:16,
       shops:[{...record,count:10,receipts:21},{...record,title:tag+'2',count:6,receipts:8}]},
     city:{rides:rows(9)},
     culture:{items:rows(8),categories:[{name:tag},{name:tag},{name:tag+'2'},{name:'Жанр не указан'}]},

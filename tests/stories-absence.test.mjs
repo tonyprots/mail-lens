@@ -103,7 +103,7 @@ test('Смешанный транспорт не сливается с такс�
 
 test('Три дизайна и оба формата вмещают все показатели, включая отдельный счётчик аренд',()=>{
   const full={mail:{received:2,sent:1,daily:[1,1]},travel:{cities:[1],trips:[1],nights:1},
-    culture:{items:[1],categories:[{name:'Кино'}]},everyday:{all:[1],distance:1,minutes:60,orderCount:1},city:{rides:[ride]}}
+    culture:{items:[1],categories:[{name:'Кино'}]},everyday:{all:[1],distanceCount:1,timeCount:1,distance:1,minutes:60,orderCount:1},city:{rides:[ride]}}
   const keys=choices(full).map(f=>f.key)
   assert.equal(keys.length,13)
   for(const portrait of [false,true])for(const design of [0,1,2]){

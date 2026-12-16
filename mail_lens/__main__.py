@@ -26,6 +26,8 @@ def main():
     source.add_argument('--claude',action='store_true',help='Открыть обзор через подключение yandex_mail в Claude Code')
     source.add_argument('--contribute',nargs='?',const='list',metavar='CASE',
                         help='Показать список или подготовить пример шаблона без доступа к почте и GitHub')
+    source.add_argument('--check-templates',nargs='+',metavar='CASE',
+                        help='Проверить коды шаблонов на вымышленных примерах без доступа к Почте')
     parser.add_argument('--texts',type=_text_count,metavar='N',
                         help='Разобрать тексты не более N писем. Для одних заголовков укажите 0. '
                              'По умолчанию --start и --agent разбирают все подходящие письма от сервисов '
@@ -34,6 +36,8 @@ def main():
     parser.add_argument('--output', metavar='PATH', help='Сохранить обзор в новом файле .html (с --start или --agent)')
     parser.add_argument('--no-open', action='store_true', help='Не открывать готовый обзор (с --start или --agent)')
     parser.add_argument('--audit-templates', action='store_true', help='Сохранить рядом с HTML сводку по шаблонам писем (с --start или --agent)')
+    parser.add_argument('--no-template-hints',action='store_true',
+                        help='Не выводить агенту коды шаблонов для проверки (с --start или --agent)')
     # Не повторяем неизвестные аргументы в терминале, в них могут оказаться данные доступа.
     try:
         args, unknown = parser.parse_known_args()
@@ -47,8 +51,15 @@ def main():
     if args.texts is not None and (args.texts<0 or not (args.claude or standalone)):
         parser.error('Выберите --start, --agent или --claude. После --texts укажите целое число от 0.')
     if not standalone:
-        if args.no_open or args.output is not None or args.audit_templates:
-            parser.error('Параметры --output, --no-open и --audit-templates доступны с --start или --agent.')
+        if args.no_open or args.output is not None or args.audit_templates or args.no_template_hints:
+            parser.error('Параметры сохранения и проверки при сборе доступны с --start или --agent.')
+        if args.check_templates:
+            from .contribute import check_cases
+            try:
+                print(check_cases(args.check_templates))
+            except ValueError:
+                parser.error('Проверьте коды шаблонов. Список доступен по --contribute.')
+            return
         if args.setup:
             from importlib.resources import files
             print(files('mail_lens').joinpath('setup.md').read_text(encoding='utf-8').rstrip())
@@ -72,6 +83,7 @@ def main():
     except InputError as error:
         parser.error(str(error))
     agent.run(args.texts, output, open_browser=not args.no_open,
+              template_hints=standalone and not args.no_template_hints and args.texts!=0,
               audit_templates=args.audit_templates, allow_prompt=direct or args.start,
               choose_account=direct or args.choose_account)
 

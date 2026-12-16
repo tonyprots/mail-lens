@@ -24,15 +24,15 @@ _CASES = {
         (('Место проведения','Музей приливов'),('Дата посещения','18 мая 2030'),('Номер заказа','DX401')),
         'paid separate copy cancel promo'),
     'receipt-en': _Format('Квитанция', 'receipts', 'cashier.example', 'Your receipt',
-        (('Order number','DX401'),('Amount paid','EUR 25.00')), 'copy failed refund'),
+        (('Order number','DX401'),('Amount paid','EUR 25.00')), 'copy failed refund columns'),
     'receipt-ru': _Format('Кассовый чек', 'checks', 'cashier.example', 'Кассовый чек',
-        (('Номер заказа','DX401'),('Оплачено','1200 ₽')), 'copy failed refund'),
+        (('Номер заказа','DX401'),('Оплачено','1200 ₽')), 'copy failed refund columns'),
     'renewal-ru': _Format('Продление подписки', 'billing', 'ivi.ru', 'Подписка успешно продлена',
         (('Срок','на месяц'),('Следующее продление','4 июня 2030')), 'generic cancel'),
     'renewal-en': _Format('Продление подписки', 'billing', 'notion.so', 'Test plan subscription renewed',
         (('Subscription','Monthly plan'),('Next billing date','June 4, 2030')), 'generic cancel'),
     'order-ru': _Format('Заказ без чека', 'orders', 'wildberries.ru', 'Заказ № 12345678 принят',
-        (('Статус','Оформлен'),('Доставка','Самовывоз')), 'generic copy cancel'),
+        (('Статус','Оформлен'),('Доставка','Самовывоз')), 'generic copy cancel columns'),
     'train-en': _Format('Билет на поезд', 'tickets', 'omio.com', 'Your train tickets',
         (('From','Amsterdam Centraal'),('To','Brussels Midi'),('Date','May 18, 2030'),('Time','09:30')), 'generic copy'),
     'flight-en': _Format('Авиабилет', 'tickets', 'airfrance.fr', 'Your flight ticket',
@@ -40,13 +40,17 @@ _CASES = {
     'hotel-en': _Format('Бронь отеля', 'booking', 'hilton.com', 'Reservation confirmed',
         (('Hotel','City Inn'),('City','Paris'),('Check-in','18 May 2030'),('Check-out','20 May 2030')), 'generic copy'),
     'ride-ru': _Format('Завершённая аренда автомобиля', 'notice', 'citydrive.ru', 'Аренда завершена',
-        (('Транспорт','Автомобиль'),('Пробег','12 км'),('Длительность аренды','15 мин')), 'generic'),
+        (('Транспорт','Автомобиль'),('Пробег','12 км'),('Длительность аренды','15 мин')), 'generic columns'),
+    'taxi-ru': _Format('Отчёт Яндекс Go', 'notify', 'taxi.yandex.ru', 'Отчёт о поездке',
+        (('Длительность поездки','23 мин'),('Расстояние','9,5 км')), 'columns clock'),
     'newsletter-ru': _Format('Два выпуска рассылки', 'digest', 'digest.example', 'Дайджест недели', ()),
 }
 _OPTIONS = {
     'generic':'отправитель вне справочника', 'paid':'подтверждена оплата',
     'separate':'чек пришёл отдельно', 'reverse':'обратный порядок полей',
     'stack':'подпись и значение на разных строках', 'table':'поля в HTML-таблице',
+    'columns':'заголовки в первой строке, значения во второй',
+    'clock':'длительность в часах и минутах через двоеточие',
     'copy':'второе письмо с копией документа', 'cancel':'затем пришла отмена',
     'failed':'отказ в оплате', 'refund':'затем пришёл возврат', 'promo':'предложение купить билет',
 }
@@ -67,7 +71,7 @@ def _select(code):
     form=_CASES.get(name)
     if not form or not set(flags)<=set(_options(form)) or len(set(flags))!=len(flags):
         raise ValueError(_BAD)
-    if (('stack' in flags and 'table' in flags)
+    if (len({'stack','table','columns'}.intersection(flags))>1
         or ('separate' in flags and 'paid' not in flags)
         or ('promo' in flags and len(flags)>1)
         or ('failed' in flags and 'refund' in flags)):
@@ -79,6 +83,8 @@ def _select(code):
 def _layout(fields,flags):
     if 'reverse' in flags:
         fields=fields[::-1]
+    if 'columns' in flags:
+        return '\n'.join(' | '.join(row) for row in zip(*fields))
     if 'table' in flags:
         return '<table>'+''.join(f'<tr><td>{k}:</td><td>{v}</td></tr>' for k,v in fields)+'</table>'
     separator=':\n' if 'stack' in flags else ': '
@@ -90,6 +96,18 @@ def _examples(code,form):
     ru=name.endswith('-ru')
     fields=form.fields
     subject=form.subject
+    prefix=''
+    if 'clock' in flags:
+        fields=((fields[0][0],'00:23'),fields[1])
+    if 'columns' in flags:
+        if name=='order-ru':
+            subject='Ваш заказ оформлен'
+            fields=(('Номер заказа','12345678'),('Статус','Оформлен'))
+        if name=='ride-ru':
+            prefix='Транспорт: Автомобиль\n'
+            fields=fields[1:]
+        if name.startswith('receipt-'):
+            fields=((fields[0][0],'DX40123'),fields[1])
     charge=('Оплачено','1200 ₽') if ru else ('Amount paid','EUR 25.00')
     if 'promo' in flags:
         subject='Купите билеты в музей со скидкой' if ru else 'Buy museum tickets now'
@@ -98,7 +116,7 @@ def _examples(code,form):
         fields=fields[:1]+((('Ошибка оплаты','1200 ₽') if ru else ('Payment failed','EUR 25.00')),)
     if 'paid' in flags and 'separate' not in flags:
         fields=(*fields,charge)
-    result=[(form.role,subject,_layout(fields,flags))]
+    result=[(form.role,subject,prefix+_layout(fields,flags))]
     if 'copy' in flags:
         result.append(result[0])
     if 'separate' in flags:
@@ -110,7 +128,7 @@ def _examples(code,form):
         result.append((form.role,closing[name],''))
     if 'refund' in flags:
         result.append((form.role,'Возврат выполнен' if ru else 'Refund issued',
-                       'Номер заказа: DX401. Возвращено 1200 ₽' if ru else 'Order number: DX401. Amount refunded EUR 25.00'))
+                       f'Номер заказа: {fields[0][1]}. Возвращено 1200 ₽' if ru else f'Order number: {fields[0][1]}. Amount refunded EUR 25.00'))
     if name=='newsletter-ru':
         result.append((form.role,'Дайджест недели. Выпуск 2',''))
     return result
@@ -136,6 +154,8 @@ def _expected(code):
         expected['orders']=int('cancel' not in flags)
     if name=='ride-ru':
         expected['rides']=[('car',15)]
+    if name=='taxi-ru':
+        expected['taxi']=[(23,9500)]
     if name=='newsletter-ru':
         expected['issues']=[2]
     return expected
@@ -145,12 +165,17 @@ def replay(case: str) -> dict:
     """Прогнать только заново созданные примеры через отбор и локальный анализатор."""
     from . import insights, mailbox
     code,form=_select(case)
-    domain='fixture.example' if 'generic' in code.split('+') else form.domain
+    flags=code.split('+')[1:]
+    domain='fixture.example' if 'generic' in flags else form.domain
     examples=_examples(code,form)
     rows=[dict(id=str(10001+i),sender=role+'@'+domain,date=f'2030-05-0{4+i}',
                subject=subject,text='',is_read=True) for i,(role,subject,_) in enumerate(examples)]
     for row in mailbox.shortlist(rows,len(rows)):
         row['text']=examples[int(row['id'])-10001][2]
+    if 'columns' in flags:
+        from .template_checks import recover_rows
+        recovered=recover_rows((r,mailbox.category(r)) for r in rows)
+        rows=[recovered.get(r['id'],r) for r in rows]
     data=insights.decorate(mailbox.detailed(rows,'2030-05-12',{}),rows)
     events=[e for e in data['events'] if e['status'] in ('planned','changed')]
     paid=[o for o in data['operations'] if o['status']=='confirmed']
@@ -161,14 +186,30 @@ def replay(case: str) -> dict:
         'plans':sorted((p['status'],p['next_date']) for p in data['subscriptions']),
         'orders':data['order_count'],
         'rides':sorted((r['mode'],r['minutes']) for r in data.get('cityRides',[])),
+        'taxi':sorted((r['minutes'],r['meters']) for r in data.get('taxiRides',[])),
         'issues':sorted(r['count'] for r in data['lists']),
     }
     return {k:facts[k] for k in _expected(code)}
 
 
+def check_cases(cases: list[str]) -> str:
+    """Проверить весь список до разбора. В ответе только коды из каталога и статусы."""
+    if type(cases) is not list or not cases:
+        raise ValueError(_BAD)
+    codes=dict.fromkeys(_select(case)[0] for case in cases)
+    lines=[]
+    for code in codes:
+        try:
+            status='совпало' if replay(code)==_expected(code) else 'расхождение'
+        except Exception:
+            status='не удалось проверить'
+        lines.append(f'{code} — {status}')
+    return '\n'.join(lines)
+
+
 def _catalog():
     lines=['Выберите тип письма и добавьте варианты через «+». Например, admission-en+paid+copy.',
-           'Отдельный чек требует +paid. Выберите один из +stack и +table. У +promo нет дополнений.',
+           'Отдельный чек требует +paid. Варианты +stack, +table и +columns несовместимы друг с другом. У +promo нет дополнений.',
            'При отказе в оплате возврат невозможен. Ничего не отправляется.','']
     for name,form in _CASES.items():
         lines.append(' · '.join((name,form.title,*('+'+f for f in _options(form)))))

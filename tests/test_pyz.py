@@ -41,6 +41,10 @@ class PortableApplication(unittest.TestCase):
             run(build_pyz.__file__, app)
             self.assertEqual(run(app, '--version').decode().strip(), __version__)
             self.assertIn('--audit-templates', run(app, '--help').decode())
+            checks=run(app,'--check-templates','order-ru+generic+columns','taxi-ru+columns+reverse')
+            self.assertEqual(checks.decode().splitlines(),['order-ru+generic+columns — совпало',
+                                                          'taxi-ru+reverse+columns — совпало'])
+            self.assertEqual(list(app.parent.iterdir()),[app])
             run('-c', """
 import sys
 from types import SimpleNamespace

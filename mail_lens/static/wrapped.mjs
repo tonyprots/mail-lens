@@ -1,5 +1,5 @@
 import {eligible,mailYear,expenseLinks} from './annual.mjs'
-import {cabArt,rides,orders,shopRows,duration} from './everyday.mjs'
+import {cabArt,rides,orders,shopRows,duration,taxiTotals} from './everyday.mjs'
 import {brandMark} from './brands.mjs'
 import {labels} from './model.mjs'
 import {momentMap} from './journeys.mjs'
@@ -132,15 +132,15 @@ function travel({travel:t},s){
   return intro(count,facts,jump('life','Мои поездки'))+
     `<div class="wr-routes">${route}${switcher}</div>`
 }
-function cabTime(a){
-  const total=a.minutes/1440
-  if(total<1||a.timeCount<a.all.length*.8)return ''
+function cabTime(minutes){
+  const total=minutes/1440
+  if(total<1)return ''
   const rounded=Math.ceil(total)
   const names=['','','двое','трое','четверо','пять','шесть','семь','восемь','девять','десять']
   if(total<rounded&&rounded-total<=.2&&names[rounded])return 'Почти '+names[rounded]+' суток в такси'
   if(total===1)return 'Сутки в такси'
   if(total<2)return 'Больше суток в такси'
-  const hours=Math.floor(a.minutes/60)
+  const hours=Math.floor(minutes/60)
   return words(hours,'час','часа','часов')+' в такси'
 }
 function ranks(items,action=''){
@@ -154,13 +154,14 @@ function ranks(items,action=''){
 
 function everyday({everyday:a,mail:m}){
   const count=a.all.length
+  const {minutes,distance:km}=taxiTotals(a)
   const elapsed=1+(Date.parse(m.through)-Date.parse(m.year+'-01-01'))/86400000
-  const title=cabTime(a)||(elapsed>=30&&a.days>=elapsed*.8?'Такси почти каждый день':
+  const title=cabTime(minutes)||(elapsed>=30&&a.days>=elapsed*.8?'Такси почти каждый день':
     a.days>182?'На такси чаще, чем через день':count===1?'Одна поездка на такси':'Год на такси')
   const providers=new Set(a.all.map(t=>t.provider||'Яндекс Go'))
   const source=providers.size===1?' в '+esc([...providers][0]):''
   const lead=rides(count)+source+(a.days<count?' за '+days(a.days):'')+'.'
-  const facts=[a.minutes?duration(a.minutes)+' в пути':'',distance(a.distance)].filter(Boolean)
+  const facts=[minutes?duration(minutes)+' в пути':'',distance(km)].filter(Boolean)
   const peak=Math.max(...a.hours)
   const hourNames=['Ночь','Утро','День','Вечер']
   const bands=peak?`<div class="wr-hours">${a.hours.map((v,i)=>`<div><b>${n(v)}</b>
@@ -347,7 +348,7 @@ function next({actions:a,brands}){
 const factsGroups=[
   ['Почта',['received','sent','activeDays','rhythm','mailPeak']],
   ['Путешествия',['cities','routes','nights','flights','trains','routeKm']],
-  ['По городу',['rides','hours','distance','cityRides','band','typical']],
+  ['По городу',['rides','hours','distance','rideDays','ridePeak','cityRides','band','typical']],
   ['Афиша',['tickets','genres','programme']],
   ['Покупки',['orders','shops','brands','orderPeak']],
 ]

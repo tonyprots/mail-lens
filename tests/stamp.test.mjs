@@ -29,7 +29,7 @@ const full={
   mail:{...data.mail,daily:[1,0,133,267]},
   travel:{...data.travel,trips:[hidden,hidden],routes:[{origin:hidden,city:hidden,count:2}],nights:6},
   culture:{...data.culture,categories:[{name:'Кино'},{name:'Кино'},{name:'Жанр не указан'},{name:'Театр'}]},
-  everyday:{all:[hidden,hidden,hidden],minutes:151,distance:74.8,spent:93939,orderCount:7,
+  everyday:{all:[hidden,hidden,hidden],timeCount:3,distanceCount:3,minutes:151,distance:74.8,spent:93939,orderCount:7,
     shops:[{title:hidden,count:7,receipts:26},{title:hidden,count:0,receipts:49}]},
 }
 const list=choices(full)
@@ -39,7 +39,7 @@ test('У открытки двенадцать разрешённых показ
   assert.equal(list.length,12)
   assert.equal(new Set(keys).size,12)
   assert.deepEqual(publicFacts(full,keys),{stats:{
-    received:401,sent:9,activeDays:3,cities:1,routes:2,nights:6,rides:3,hours:2,distance:75,tickets:2,genres:2,orders:7,
+    received:401,sent:9,activeDays:3,cities:1,routes:2,nights:6,rides:3,hours:3,distance:75,tickets:2,genres:2,orders:7,
   },series:[]})
   assert.deepEqual(publicFacts(full,['rhythm']),{stats:{},series:[401]})
   assert.doesNotMatch(JSON.stringify(list),/PRIVATE_EXAMPLE|93939/)
@@ -60,14 +60,14 @@ test('Открытка повторяет число поездок на кар�
   assert.deepEqual(publicFacts(deck,['routes','cities']).stats,{routes:2,cities:1})
 })
 
-test('Годовая история не подменяет заказы чеками и учитывает только известные длительности',()=>{
+test('Открытка не подменяет заказы чеками и не выдаёт часть времени и расстояния за годовой итог',()=>{
   const report={mode:'general',asof:'2026-12-10',sources:{},events:[],trips:[],lists:[],operations:[],subscriptions:[],
     marketOrders:[{title:hidden,year:'2026',count:0,receipts:134},{title:hidden,year:'2025',count:11,receipts:21}],
     taxiRides:[{date:'2026-02-02',minutes:66,meters:7300},{date:'2026-02-03'},{date:'2025-12-23',minutes:300,meters:99400}]}
   const values=()=>publicFacts(assemble(report),keys).stats
-  assert.deepEqual(values(),{rides:2,hours:1,distance:7})
+  assert.deepEqual(values(),{rides:2})
   report.marketOrders.push({title:hidden,year:'2026',count:4,receipts:65})
-  assert.deepEqual(values(),{rides:2,hours:1,distance:7,orders:4})
+  assert.deepEqual(values(),{rides:2,orders:4})
 })
 
 test('В трёх темах и обоих форматах любой набор от 0 до 12 полей умещается на открытке',()=>{

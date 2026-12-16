@@ -22,8 +22,19 @@ const buckets=(list,size,key)=>{const a=Array(size).fill(0);for(const row of lis
 function rideMetrics(selected){
   const priced=inRubles(selected.filter(t=>t.amount>0&&t.currency)).items
   const km=selected.filter(t=>t.meters>0),times=selected.filter(t=>t.minutes>0)
-  return {selected,priced,days:new Set(selected.map(t=>t.date)).size,spent:sum(priced,'amount'),
+  const days=new Map()
+  for(const t of selected)days.set(t.date,(days.get(t.date)||0)+1)
+  return {selected,priced,days:days.size,ridePeak:Math.max(0,...days.values()),spent:sum(priced,'amount'),
     distance:sum(km,'meters')/1000,distanceCount:km.length,minutes:sum(times,'minutes'),timeCount:times.length}
+}
+// В разделе «Такси» у частичных сумм есть знаменатель. В историях и на
+// открытках без такой подписи допустимы только полные итоги за год.
+export function taxiTotals(activity){
+  const count=activity?.all?.length
+  return {
+    minutes:count&&activity.timeCount===count?activity.minutes:0,
+    distance:count&&activity.distanceCount===count?activity.distance:0,
+  }
 }
 export function activity(r,year=r.asof.slice(0,4),month=''){
   const shops=(r.marketOrders||[]).filter(s=>s.year===year&&s.count>0).sort((a,b)=>b.count-a.count||a.title.localeCompare(b.title,'ru'))

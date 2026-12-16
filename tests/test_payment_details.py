@@ -69,6 +69,49 @@ class Documents(unittest.TestCase):
         self.assertNotIn('Вымышленного',json.dumps(data,ensure_ascii=False))
         self.assertNotIn('12:52',json.dumps(data))
 
+    def test_taxi_metrics_are_independent_of_order_and_format(self):
+        examples=[
+            ('Время в пути 1 час 12 минут. Расстояние 12 км',72,12000),
+            ('Время в пути 1 час и 12 минут 35 секунд, 31 км',72,31000),
+            ('Время в пути 1ч12мин 9км',72,9000),
+            ('Время в пути 1 ч 30 м (15,2 км)',90,15200),
+            ('Время в пути 14 мин (8,5 км)',14,8500),
+            ('Расстояние 18,5 км. Длительность поездки: 25 минут',25,18500),
+            ('9,8 км · Время поездки 22 мин',22,9800),
+            ('До подачи 9 км. Время в пути 5 мин',5,0),
+            ('Время в поездке 2 ч. 5 мин. · 30.75 км',125,30750),
+            ('Продолжительность поездки — 01:02:45. Длина маршрута 22 км',62,22000),
+            ('Время в пути 00:25',25,0),
+            ('Расстояние поездки: 740 м',0,740),
+            ('Пробег 1,4 км. Время ожидания 4 мин',0,1400),
+            ('Тариф Эконом. Время в пути 1 час. Скидка на следующие 15 км',60,0),
+        ]
+        for text,minutes,meters in examples:
+            with self.subTest(text=text):
+                ride=details('test','2024-06-11',text)
+                self.assertEqual((ride['minutes'],ride['meters']),(minutes,meters))
+
+    def test_taxi_metrics_ignore_ambiguous_values_and_advertising(self):
+        for text in ('Время начала поездки 10:25. Ожидание 3 мин. До подачи 5 км',
+                     'Время поездки 15:10. Длительность ожидания 6 минут',
+                     'Время в пути 11:35 — 11:55', 'Время в пути 00:25:99',
+                     'Длительность 15:06 (мин:сек)', 'Время в пути 1 ч 95 мин',
+                     'Время в пути 250 метров', 'Расстояние 12 минут', 'Время в пути 12 м',
+                     'Скидка на следующую поездку. Первые 5 км бесплатно',
+                     'Реклама: время в пути 15 минут, расстояние 9 км',
+                     'Расстояние 5 км. Расстояние 4 км. Время в пути 3 мин. Длительность 4 мин'):
+            with self.subTest(text=text):
+                ride=details('test','2024-06-11',text)
+                self.assertEqual((ride['minutes'],ride['meters']),(0,0))
+
+    def test_duration_clock_is_not_a_departure_or_arrival(self):
+        body='Дата 11 июня 2024 года. Длительность 00:30. Время подачи 12:00. Стоимость 900 ₽'
+        ride=details('test','2024-06-11',body)
+        self.assertEqual((ride['minutes'],ride['hour'],ride['fingerprint']),(30,None,'test'))
+        route=body.replace('12:00','12:00 – 12:30')
+        self.assertEqual(details('test','2024-06-11',route)['hour'],12)
+        self.assertIsNone(details('test','2024-06-11',body+' Время оплаты 00:30')['hour'])
+
     def test_uncertain_sources_and_other_services(self):
         for host in ('taxi.yandex.ru.example.com','example.org'):
             self.assertFalse(report(row('Отчёт о поездке',host=host)).get('taxiRides'))

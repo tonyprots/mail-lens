@@ -9,6 +9,42 @@ from mail_lens import contribute as examples
 
 
 class LocalProposals(unittest.TestCase):
+    def test_taxi_cases_require_both_duration_and_distance(self):
+        for layout in ('','+stack','+table','+reverse','+columns','+reverse+columns'):
+            code='taxi-ru'+layout
+            with self.subTest(layout=layout):
+                self.assertEqual(examples.replay(code),{'payments':[],'taxi':[(23,9500)]})
+                self.assertEqual(examples.check_cases([code]),code+' — совпало')
+        self.assertIn('Длительность поездки | Расстояние\n23 мин | 9,5 км',
+                      examples.render('taxi-ru+columns'))
+
+    def test_batch_validates_every_code_before_replay(self):
+        with patch.object(examples,'replay') as run:
+            for cases in ([],None,'order-ru',['list'],['order-ru','PRIVATE_MARKER'],
+                          ['receipt-ru','receipt-en+failed+refund'],['ride-ru',{}]):
+                with self.subTest(cases=cases):
+                    with self.assertRaises(ValueError) as err:
+                        examples.check_cases(cases)
+                    self.assertEqual(str(err.exception),examples._BAD)
+            run.assert_not_called()
+
+    def test_batch_returns_one_status_per_distinct_synthetic_case(self):
+        cases=['order-ru+copy+generic','receipt-en+failed','order-ru+generic+copy']
+        with (patch('mail_lens.mailbox.scan',side_effect=AssertionError),
+              patch('socket.socket.connect',side_effect=AssertionError),
+              patch('subprocess.Popen',side_effect=AssertionError),
+              patch.object(examples,'replay',wraps=examples.replay) as run):
+            self.assertEqual(examples.check_cases(cases),
+                             'order-ru+generic+copy — совпало\nreceipt-en+failed — совпало')
+            self.assertEqual(run.call_count,2)
+
+    def test_batch_hides_parser_output_and_continues_after_failure(self):
+        results=[RuntimeError('PRIVATE_MARKER'),{'events':['PRIVATE_MARKER']},{'issues':[2],'payments':[]}]
+        with patch.object(examples,'replay',side_effect=results):
+            result=examples.check_cases(['receipt-ru','hotel-en','newsletter-ru'])
+        self.assertEqual(result.splitlines(),['receipt-ru — не удалось проверить',
+                                             'hotel-en — расхождение','newsletter-ru — совпало'])
+
     def test_generic_senders_work_without_new_catalogue_entries(self):
         for name, form in examples._CASES.items():
             if 'generic' not in examples._options(form):
@@ -35,6 +71,7 @@ class LocalProposals(unittest.TestCase):
                      'admission-en+separate','admission-en+paid+promo','admission-en+paid+paid',
                      'admission-en+table+stack','receipt-en+failed+refund','newsletter-ru+paid',
                      'receipt-ru+unknown','receipt-ru+','receipt-en\n','renewal-en+copy',
+                     'taxi-ru+stack+columns','taxi-ru+columns+table','hotel-en+columns',
                      'order-ru\u200b','admission-en+(.+)+','admission-en+paid+copy\x00'):
             with self.subTest(code=code):
                 with self.assertRaises(ValueError) as error:
@@ -43,6 +80,13 @@ class LocalProposals(unittest.TestCase):
                 self.assertFalse(examples.verify(code,''))
                 with self.assertRaises(ValueError):
                     examples.replay(code)
+
+    def test_columns_replay_against_real_parsers_for_orders_rides_and_receipts(self):
+        cases=['order-ru+generic+columns+copy','order-ru+columns+cancel','receipt-ru+columns+refund',
+               'receipt-en+columns+reverse','receipt-en+columns+failed','ride-ru+generic+columns']
+        for case in cases:
+            with self.subTest(case=case):
+                self.assertEqual(examples.replay(case),examples._expected(case))
 
     def test_verify_rejects_all_extra_data_including_ordinary_words(self):
         code='admission-en+paid+copy'

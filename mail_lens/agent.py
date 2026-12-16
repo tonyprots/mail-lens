@@ -66,18 +66,19 @@ def _connection(texts, allow_prompt, choose_account):
 
 
 def run(texts: int | None, output: Path | None, *, open_browser: bool, audit_templates: bool = False,
-        allow_prompt: bool = False, choose_account: bool = False) -> None:
-    """Печатаем только путь к сохранённому отчёту. Содержимое ошибок MCP остаётся локальным."""
+        allow_prompt: bool = False, choose_account: bool = False, template_hints: bool = True) -> None:
+    """В stdout попадает только путь. Предупреждения и коды проверок идут отдельно."""
     with ExitStack() as cleanup:
         try:
-            _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup)
+            _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup, template_hints)
         except KeyboardInterrupt:
             print('Сбор остановлен.', file=sys.stderr)
             raise SystemExit(130) from None
 
 
-def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup):
+def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup, template_hints):
     counts = []
+    hints = set()
     checkpoint = None
     default_folder = output is None
     try:
@@ -91,6 +92,8 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
         raise SystemExit(1) from None
     try:
         options = {'template_counts': counts} if audit_templates else {}
+        if template_hints:
+            options['template_hints'] = hints
         with mail_session(_connection(texts, allow_prompt, choose_account)) as client:
             if texts is None:
                 from .checkpoint import Checkpoint
@@ -144,6 +147,13 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
         if stopped and saved and not checkpoint.failed:
             print('Чтобы продолжить, запустите сбор с тем же подключением в течение суток.',file=sys.stderr)
     print(path, flush=True)
+    if coverage.get('template_check_failed'):
+        print('Обзор сохранён. Не все форматы удалось проверить.', file=sys.stderr)
+    if hints:
+        from .template_checks import safe_codes
+        codes = safe_codes(hints)
+        if codes:
+            print('MAIL_LENS_CHECK', *codes, file=sys.stderr)
     if audit_templates:
         try:
             payload = templates.encode(counts)

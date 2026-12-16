@@ -3,7 +3,8 @@ import test from 'node:test'
 import {activity,taxiPage,ordersPage,hasOrders,shopYears,shopSpending} from '../mail_lens/static/everyday.mjs'
 import {highlights} from '../mail_lens/static/hub.mjs'
 import {assemble} from '../mail_lens/static/annual.mjs'
-import {newStory,wrapped,information} from '../mail_lens/static/wrapped.mjs'
+import {newStory,wrapped,information,stampOptions} from '../mail_lens/static/wrapped.mjs'
+import {selectedFacts,postcard} from '../mail_lens/static/stamp.mjs'
 import {billing} from '../mail_lens/static/billing.mjs'
 import {logo} from '../mail_lens/static/brands.mjs'
 
@@ -247,11 +248,49 @@ test('В старой сводке одни уведомления не созд
   assert.ok(!assemble({...sample,taxiRides:rides}).slides.includes('shopping'))
 })
 
+test('Письмо без подробностей подтверждает поездку, но не её длительность и расстояние',()=>{
+  const taxiRides=Array.from({length:157},(_,i)=>({
+    source:String(i),date:new Date(Date.UTC(2026,0,1+Math.floor(i/2))).toISOString().slice(0,10),
+    minutes:i<5?23:0,meters:i<5?12000:0,
+  }))
+  const r={...empty,taxiRides},data=assemble(r),state={...newStory(),design:5}
+  assert.match(taxiPage(r),/60 км.*Расстояние · 5 из 157.*1 ч 55 мин.*Время в пути · 5 из 157/)
+  const slide=wrapped(data,{...state,id:'everyday'})
+  assert.match(slide,/157 поездок/)
+  assert.doesNotMatch(slide,/в пути|60 км/)
+  assert.doesNotMatch(stampOptions(data,state),/data-print="(hours|distance)"/)
+  for(const design of [1,2,5]){
+    const themes={[design]:['rides','hours','distance']}
+    const {facts}=selectedFacts(data,{themes},design)
+    assert.deepEqual(facts.stats,{rides:157})
+  }
+  const {facts}=selectedFacts(data,state,5)
+  assert.deepEqual(facts.stats,{rides:157,rideDays:79,ridePeak:2})
+  for(const portrait of [true,false]){
+    const svg=postcard(facts,portrait,5)
+    assert.match(svg,/157<.*поездок на такси/s)
+    assert.match(svg,/79<.*дней с поездками/s)
+    assert.doesNotMatch(svg,/час в такси|км на такси/)
+  }
+})
+
+test('Время и расстояние проверяются независимо даже при одном пропуске',()=>{
+  const rows=Array.from({length:5},(_,i)=>({...taxi,minutes:23,meters:2000,source:String(i)}))
+  const stats=patch=>{
+    const data=assemble({...empty,taxiRides:[...rows.slice(1),{...rows[0],...patch}]})
+    return selectedFacts(data,{themes:{5:['rides','hours','distance']}},5).facts.stats
+  }
+  assert.deepEqual(stats({minutes:0}),{rides:5,distance:10})
+  assert.deepEqual(stats({meters:null}),{rides:5,hours:2})
+  assert.deepEqual(stats({}),{rides:5,hours:2,distance:10})
+})
+
 test('Длительность объясняется числом отчётов. Для неполных выборок остаётся нейтральный заголовок',()=>{
   const taxiRides=Array.from({length:120},(_,i)=>({...taxi,source:'s'+i,minutes:70}))
   const show=items=>wrapped(assemble({...empty,taxiRides:items}),{...newStory(),id:'everyday'})
   assert.match(show(taxiRides),/Почти шесть суток в такси/)
   assert.match(show(taxiRides),/140 ч в пути/)
+  assert.doesNotMatch(show([...taxiRides,{...taxi,minutes:0}]),/суток|140 ч/)
   assert.doesNotMatch(show(taxiRides.concat(taxiRides.map(t=>({...t,minutes:0})))),/суток/)
 })
 

@@ -326,7 +326,7 @@ class _Retry:
 
 
 def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscribe=True,
-         template_counts=None, pause=None, checkpoint=None) -> dict:
+         template_counts=None, template_hints=None, pause=None, checkpoint=None) -> dict:
     """None — все подходящие письма. Для прямого вызова без выбора оставляем только заголовки."""
     if max_bodies is not None and (type(max_bodies)!=int or max_bodies<0):
         raise InputError('Укажите целое число текстов от 0.')
@@ -418,8 +418,16 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     # Вторая стадия уточняет суммы по заголовкам, в том числе без загруженного текста.
     # Обе стадии получают одну выборку. Общая статистика по-прежнему учитывает весь ящик.
     # Текст мог выявить медицинское письмо, даже если тема была нейтральной.
-    eligible=[r for r in eligible if not r.get('medical')]
-    analysis=_detail_report([r for r,_ in candidates if not r.get('medical')],today,coverage)
+    from . import template_checks
+    details=[(r,k) for r,k in candidates if not r.get('medical')]
+    try:
+        recovered=template_checks.recover_rows(details)
+    except Exception:
+        # Дополнительная проверка не должна лишать владельца обычного обзора.
+        recovered={}
+        coverage['template_check_failed']=True
+    eligible=[recovered.get(r['id'],r) for r in eligible if not r.get('medical')]
+    analysis=_detail_report([recovered.get(r['id'],r) for r,_ in details],today,coverage)
     from .insights import decorate
     # Итоговые рассылки строит decorate с учётом платежей, броней и заказов.
     answer=assemble(rows,today,analysis,snapshot,headers_complete,include_lists=False)
@@ -432,5 +440,13 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
         enrich(api,eligible,answer,quota,notify,known=opt_out,**options)
     if template_counts is not None:
         template_counts.extend(templates.audit(rows,answer))
+    if template_hints is not None:
+        # Исходные столбцы нужны только для выбора вымышленного примера.
+        # Письма без текста не содержат сведений о разметке.
+        samples=(r for r,_ in details if r.get('text') and r.get('is_read') is True)
+        try:
+            template_hints.update(template_checks.discover(samples,answer,recovered))
+        except Exception:
+            answer['coverage']['template_check_failed']=True
     return answer
 

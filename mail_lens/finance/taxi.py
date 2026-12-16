@@ -76,10 +76,46 @@ def _ride_type(text):
         if other:return None
         names.add(_TYPES[found[0]])
     return names.pop() if len(names)==1 else ''
-_DURATION = re.compile(r'\bвремя в (?:пути|поездке) *:? *(?:(\d{1,2}) *(?:ч|час\w*)\.? *)?'
-                       r'(?:(\d{1,3}) *(?:мин\w*|м)\.?)?')
-_DISTANCE = re.compile(r'\b(\d{1,4}(?:[.,]\d{1,3})?) *км\b')
+
+
+# ЧЧ:ММ считаем длительностью только после явной метки. «Время поездки»
+# может обозначать время начала. Секунды отбрасываем, как и для проката.
+_DURATION = re.compile(r'\b(?:время в (?:пути|поездке)|время поездки(?! *[:–—-]? *\d{1,2}:)|'
+                       r'(?:длительность|продолжительность)(?: поездки)?)\b'
+                       r' *[:–—-]? *(?:(\d{1,2}):([0-5]\d)(?::[0-5]\d)?\b(?!:| *[–—-] *\d{1,2}:)|'
+                       r'(?:(\d{1,2}) *ч(?:ас(?:а|ов)?)?(?=\b|\d)\.? *(?:и )?)?'
+                       r'(?:(\d{1,3}) *(мин(?:ут(?:а|ы|у)?)?|м)\b\.?)?)')
+_MIN_SEC = re.compile(r' *\(? *(?:мин|мм|mm) *: *(?:сек|сс|ss)\b')
+_DISTANCE = re.compile(r'\b(?:расстояние(?: поездки)?|дистанция|пробег|длина маршрута)\b *[:–—-]? *'
+                       r'(\d{1,4}(?:[.,]\d{1,3})?) *(км|м)\b')
+_BEFORE_DURATION = re.compile(r'(?:^|[|;·•]) *(\d{1,4}(?:[.,]\d{1,3})?) *км\b[ .,;·•|–—-]*$')
+_AFTER_DURATION = re.compile(r'(?: *\d{1,2} *сек(?:унд(?:а|ы|у)?)?\b)?[ .,;·•|–—-]*\(? *'
+                             r'(\d{1,4}(?:[.,]\d{1,3})?) *км\b')
 _COST = re.compile(r'\b(?:общая |итоговая )?стоимость(?: поездки)? *[:—-]? *')
+
+
+def _metrics(words):
+    def advertised(match):
+        prefix=re.split(r'[.!?;]',words[max(0,match.start()-90):match.start()])[-1]
+        return _PROMO.search(prefix)
+
+    times,distances=set(),set()
+    for duration in _DURATION.finditer(words):
+        if not any(duration.groups()) or advertised(duration):continue
+        if duration[1] and _MIN_SEC.match(words,duration.end()):continue
+        # «1 ч 30 м» однозначно, отдельные «30 м» могут означать метры.
+        if duration[5]=='м' and not duration[3]:continue
+        if duration[3] and int(duration[4] or 0)>=60:continue
+        times.add(int(duration[1] or duration[3] or 0)*60+int(duration[2] or duration[4] or 0))
+        # Пробег без подписи допустим только вплотную к полю длительности.
+        before=_BEFORE_DURATION.search(words,max(0,duration.start()-32),duration.start())
+        for km in (before,_AFTER_DURATION.match(words,duration.end())):
+            if km:distances.add(int(Decimal(km[1].replace(',','.'))*1000))
+    for distance in _DISTANCE.finditer(words):
+        if advertised(distance):continue
+        factor=1000 if distance[2]=='км' else 1
+        distances.add(int(Decimal(distance[1].replace(',','.'))*factor))
+    return (times.pop() if len(times)==1 else 0,distances.pop() if len(distances)==1 else 0)
 
 
 def report_subject(host, subject):
@@ -97,10 +133,7 @@ def details(source, day, body):
     kind = _ride_type(text)
     if kind is None or re.search(r'\b(?:заказ|поездка) отменен',words):
         return None
-    duration = _DURATION.search(words)
-    distance = _DISTANCE.search(words, duration.end()) if duration else None
-    minutes = int(duration[1] or 0)*60 + int(duration[2] or 0) if duration else 0
-    meters = int(Decimal(distance[1].replace(',','.'))*1000) if distance else 0
+    minutes,meters = _metrics(words)
     cost = _COST.search(words)
     price = None
     if cost:
@@ -110,12 +143,14 @@ def details(source, day, body):
     actual = _when(SimpleNamespace(day=date.fromisoformat(day), words=words),r'\bдата(?: поездки)?')
     if actual and not 0 <= (date.fromisoformat(day)-date.fromisoformat(actual)).days <= 7:
         actual = ''
-    clocks = re.findall(r'\b(?:[01]?\d|2[0-3]):[0-5]\d\b',words)
+    # Длительность вида 00:25 не является временем подачи или прибытия.
+    clock_text = _DURATION.sub(lambda m:' '*len(m[0]),words)
+    clocks = re.findall(r'\b(?:[01]?\d|2[0-3]):[0-5]\d\b',clock_text)
     amount, currency = (price.amount,price.currency) if price else (0,'')
     fingerprint = source
     if actual and len(clocks)>=2 and amount and (minutes or meters):
         fingerprint = key('ride',actual,*clocks[:2],str(amount),currency,str(minutes),str(meters),kind)
-    hour = int(clocks[0].split(':')[0]) if cost and actual and len(clocks)==2 and words.find(clocks[1]) < cost.start() else None
+    hour = int(clocks[0].split(':')[0]) if cost and actual and len(clocks)==2 and clock_text.find(clocks[1]) < cost.start() else None
     return dict(source=source,date=actual or day,type=kind,amount=amount,currency=currency,hour=hour,
                 minutes=minutes,meters=meters,fingerprint=fingerprint)
 

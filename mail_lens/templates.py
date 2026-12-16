@@ -43,6 +43,8 @@ _MONTH = re.compile(r'\b(?:января|февраля|марта|апреля|�
                     r'руб(?:ля|лей)?|р|доллар\w*|евро|коп\w*|rub|eur|usd|kzt|byn|aed|gbp)\b')
 _VARIABLE = re.compile(r'https?://\S+|\S+@\S+|(?:[a-zа-я0-9]+[./_-])*[a-zа-я]*\d[a-zа-я0-9./_-]*')
 _GROUPS = ('events','trips','operations','subscriptions','shopRecords','ozonOrders','cityRides','taxiRides','cityMentions')
+_TAXI_COUNTS = ('taxi_reports','taxi_with_time','taxi_with_distance',
+                'taxi_missing_time_with_text','taxi_missing_distance_with_text')
 
 
 def normalize(subject):
@@ -74,18 +76,28 @@ def safe_header(row):
 
 def encode(counts):
     """Проверить поля и словарные значения до создания файла."""
-    numbers={'candidates','bodies','linked','unlinked','templates'}
+    base={'candidates','bodies','linked','unlinked','templates'}
     services={record[0] for record in _DOMAINS.values()} | {'Другой отправитель'}
     labels={name for name,_ in _RULES} | set(_FALLBACK.values()) | {'Городской транспорт'}
     if not isinstance(counts,list):
         raise ValueError('Некорректный формат сводки.')
     for row in counts:
+        taxi=isinstance(row,dict) and 'taxi_reports' in row
+        numbers=base.union(_TAXI_COUNTS) if taxi else base
         if (not isinstance(row,dict) or set(row) != numbers | {'service','category'} or row['service'] not in services
                 or row['category'] not in labels or any(type(row[k]) is not int or row[k]<0 for k in numbers)):
             raise ValueError('Некорректная запись сводки.')
         if (row['linked']+row['unlinked'] != row['candidates']
                 or max(row['bodies'],row['templates']) > row['candidates']):
             raise ValueError('Некорректные счётчики сводки.')
+        if taxi:
+            total=row['taxi_reports']
+            if not 0<total<=row['linked']:
+                raise ValueError('Некорректное число отчётов о поездках.')
+            for field in ('time','distance'):
+                missing=row[f'taxi_missing_{field}_with_text']
+                if missing>row['bodies'] or row[f'taxi_with_{field}']+missing>total:
+                    raise ValueError('Некорректные счётчики поездок.')
     return (json.dumps(counts,ensure_ascii=False,indent=2)+'\n').encode('utf-8')
 
 
@@ -131,10 +143,9 @@ def _classify_header(sender,subject,address):
     return service,label,_signature(domain,head)
 
 
-def audit(rows,report):
-    """Сгруппировать уникальные входящие письма общего отчёта, не читая внешние источники."""
-    if report.get('mode')!='general' or report.get('documents'):return []
-    linked=_linked_sources(report)
+def _samples(rows,report,*,skip=()):
+    """Общий отсев для личной сводки и проверки форматов. Строки остаются в памяти."""
+    if report.get('mode')!='general' or report.get('documents'):return {}
     seen={}
     blocked=set()
     for row in rows:
@@ -142,7 +153,7 @@ def audit(rows,report):
         raw=row.get('id')
         if not isinstance(raw,(str,int)) or not raw:continue
         mid=key('mail',str(raw))
-        if mid in blocked:continue
+        if mid in blocked or mid in skip:continue
         address=safe_header(row)
         if not address:
             blocked.add(mid)
@@ -162,15 +173,37 @@ def audit(rows,report):
         kind=_classify_header(sender,subject,address)
         if kind:
             previous=seen.get(mid)
-            seen[mid]=(*kind,bool(text.strip()) or bool(previous and previous[-1]))
+            if text.strip() or not previous:
+                seen[mid]=(*kind,row)
+    return seen
+
+
+def audit(rows,report):
+    """Сгруппировать уникальные входящие письма общего отчёта, не читая внешние источники."""
+    seen=_samples(rows,report)
+    if not seen:return []
+    linked=_linked_sources(report)
     groups=defaultdict(lambda:[0,0,0,set()])
-    for mid,(service,label,signature,body) in seen.items():
+    taxis={ride['source']:ride for ride in report.get('taxiRides') or ()
+           if isinstance(ride,dict) and isinstance(ride.get('source'),str)}
+    fields=defaultdict(lambda:dict.fromkeys(_TAXI_COUNTS,0))
+    for mid,(service,label,signature,row) in seen.items():
+        body=bool((row.get('text') or '').strip())
         counts=groups[service,label]
         counts[0]+=1
         counts[1]+=body
         counts[2]+=mid in linked
         counts[3].add(signature)
+        if mid in taxis:
+            # Связь по заголовку не гарантирует, что в отчёте есть детали.
+            taxi=fields[service,label]
+            taxi['taxi_reports']+=1
+            for field,unit in (('time','minutes'),('distance','meters')):
+                if (taxis[mid].get(unit) or 0)>0:
+                    taxi[f'taxi_with_{field}']+=1
+                elif body:
+                    taxi[f'taxi_missing_{field}_with_text']+=1
     result=[dict(service=service,category=label,candidates=total,bodies=texts,linked=hits,
-                 unlinked=total-hits,templates=len(masks))
+                 unlinked=total-hits,templates=len(masks),**fields.get((service,label),{}))
             for (service,label),(total,texts,hits,masks) in groups.items()]
     return sorted(result,key=lambda g:(-g['unlinked'],-g['candidates'],g['service'],g['category']))

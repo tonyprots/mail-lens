@@ -1,6 +1,7 @@
 """Полный проход от списка папок до данных автономной сводки. Только синтетика."""
 import json
 import unittest
+from unittest.mock import patch
 
 from mail_lens import mailbox, standalone
 from mail_lens.yandex import _FOLDERS, _LIST, _READ, _Schema
@@ -58,6 +59,71 @@ class Inbox:
 
 
 class FullScanTests(unittest.TestCase):
+    def test_extra_checks_cannot_discard_the_scan_or_return_raw_errors(self):
+        for stage in ('recover_rows','discover'):
+            api=Inbox([header(80000,sender='notify@taxi.yandex.ru')],
+                      {'80000':'Время в пути 23 мин. Расстояние 9 км'})
+            with self.subTest(stage=stage),patch('mail_lens.template_checks.'+stage,
+                                                  side_effect=ValueError('PRIVATE_MARKER')):
+                hints=set()
+                data=mailbox.scan(api,today=DAY,max_bodies=None,template_hints=hints,pause=lambda _:None)
+                self.assertEqual(api.read,['80000'])
+                self.assertTrue(data['coverage']['template_check_failed'])
+                self.assertEqual(data['taxiRides'][0]['minutes'],23)
+                self.assertNotIn('PRIVATE_MARKER',json.dumps(data))
+                self.assertFalse(hints)
+
+    def test_column_rules_work_in_one_pass_even_without_an_agent(self):
+        body='Длительность поездки | Расстояние\n{} мин | 9,5 км'
+        rows=[header(45000+i,sender='notify@taxi.yandex.ru') for i in range(10)]
+        bodies={r['id']:body.format(i+15) for i,r in enumerate(rows)}
+        bodies['45000']=('<table><tr><th>Расстояние</th><th>Время в пути</th></tr>'
+                         '<tr><td>9,5 км</td><td>15 мин</td></tr></table>')
+        api=Inbox(rows,bodies)
+        hints=set()
+        counts=[]
+        report=mailbox.scan(api,today=DAY,max_bodies=None,link=True,pause=lambda _:None,
+                            template_hints=hints,template_counts=counts)
+        self.assertCountEqual(api.read,bodies)
+        self.assertEqual(hints,{'taxi-ru+columns'})
+        self.assertEqual(counts[0]['taxi_with_time'],10)
+        self.assertEqual(counts[0]['taxi_with_distance'],10)
+        result=standalone.snapshot(report)
+        self.assertEqual(sorted(r['minutes'] for r in result['taxiRides']),list(range(15,25)))
+        self.assertTrue(all(r['meters']==9500 for r in result['taxiRides']))
+        self.assertNotIn('taxi-ru',json.dumps(result))
+        self.assertEqual(result,Inbox(rows,bodies).scan(None))
+
+    def test_a_missing_body_is_not_a_new_format(self):
+        rows=[header(46000+i,sender='notify@taxi.yandex.ru',read=i==0) for i in range(3)]
+        api=Inbox(rows,{'46000':'Время в пути 20 мин. Расстояние 8 км'})
+        hints=set()
+        mailbox.scan(api,today=DAY,max_bodies=None,template_hints=hints,pause=lambda _:None)
+        self.assertFalse(hints)
+        self.assertEqual(api.read,['46000'])
+
+    def test_ride_table_with_footer_and_duration_clock(self):
+        rows=[header(47000+i,sender='notify@taxi.yandex.ru') for i in range(3)]
+        table='Длительность поездки | Расстояние\n00:23 | 9,5 км\n'
+        bodies={'47000':table,'47001':table+'Скидка на следующую поездку','47002':table+'Условия возврата'}
+        hints=set()
+        report=mailbox.scan(Inbox(rows,bodies),today=DAY,max_bodies=None,template_hints=hints,pause=lambda _:None)
+        self.assertEqual([(t['minutes'],t['meters']) for t in report['taxiRides']],[(23,9500)]*3)
+        self.assertEqual(hints,{'taxi-ru+columns+clock'})
+
+    def test_taxi_links_are_not_a_measure_of_field_coverage(self):
+        rows=[header(30000+i,sender='notify@taxi.yandex.ru',read=i<5) for i in range(157)]
+        bodies={r['id']:'Время в пути 23 мин. Расстояние 12 км' for r in rows[:5]}
+        api=Inbox(rows,bodies)
+        counts=[]
+        result=mailbox.scan(api,today=DAY,max_bodies=None,link=True,template_counts=counts,pause=lambda _:None)
+        self.assertCountEqual(api.read,bodies)
+        self.assertEqual(len(result['taxiRides']),157)
+        row,=counts
+        self.assertEqual((row['linked'],row['bodies'],row['unlinked']),(157,5,0))
+        self.assertEqual((row['taxi_reports'],row['taxi_with_time'],row['taxi_with_distance']),(157,5,5))
+        self.assertEqual((row['taxi_missing_time_with_text'],row['taxi_missing_distance_with_text']),(0,0))
+
     def test_all_eligible_years_and_repeated_templates_survive_the_snapshot(self):
         rows=[header(i,DAY if i<10500 else OLD) for i in range(10000,10503)]
         bodies={r['id']:ride(r['id']) for r in rows}
