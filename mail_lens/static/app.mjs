@@ -7,7 +7,7 @@ import {overview,fitChart} from './dashboard.mjs'
 import {listsPage,library,directory,unsubscribeTargets,sectionsFor,transportTitle} from './hub.mjs'
 import {journeys} from './journeys.mjs'
 import {taxiPage,ordersPage} from './everyday.mjs'
-import {billing,billingPeriod,reminderOn,spendingRows} from './billing.mjs'
+import {billing,billingPeriod,paymentChecks,reminderOn,spendingRows} from './billing.mjs'
 import {shows} from './shows.mjs'
 import {sectionView} from './sections.mjs'
 import {seal,unseal} from './vault.mjs'
@@ -498,10 +498,18 @@ function access(){
       ${fold('Пример записи JSON','<pre>'+esc(JSON.stringify([{id:'demo-1',date:'2026-03-11',sender:'shop@example.org',subject:'Чек за покупку',text:'Оплачено 350 ₽.'}],null,2))+'</pre>')}
     </section>${actions(btn("mode",medical?"К обычной почте":"Отдельно о здоровье",medical?"general":"health"))}`
 }
+function detailCounts(c){
+  if(c.detail_linked==null||c.detail_unlinked==null)return []
+  return [['Писем для подробного разбора',c.detail_linked+c.detail_unlinked],
+    ['Связаны с карточками',c.detail_linked],['Остались без карточки',c.detail_unlinked]]
+}
 function privacy(){
   const c=report?.coverage
   const p=report?.profile
-  const stats=c?[['Получено по датам писем',p?.received],['Отправлено по датам писем',p?.sent],['Папок в обзоре',p?.totals?.folders],['Непрочитанных по счётчикам',p?.totals?.unread],[c.local_snapshot?'Заголовков в истории':'Писем для разбора событий и покупок',c.selected],[c.local_snapshot?'Новых текстов для разбора':'Из них с текстом',c.texts],['Отдельно проверено чеков',c.additional_receipts],['Связано с записями',c.classified],['Без распознанных событий и рассылок',c.unclassified],['Пропущено',c.invalid+(c.skipped||0)],['Повторов',c.repeated+(c.duplicates||0)],
+  const counts=c&&detailCounts(c)
+  const stats=c?[['Получено по датам писем',p?.received],['Отправлено по датам писем',p?.sent],['Папок в обзоре',p?.totals?.folders],['Непрочитанных по счётчикам',p?.totals?.unread],
+    ...(counts.length?counts:[[c.local_snapshot?'Заголовков в истории':'Писем для разбора событий и покупок',c.selected],['Связано с записями',c.classified],['Без распознанных событий и рассылок',c.unclassified]]),
+    [c.local_snapshot?'Новых текстов для разбора':'Из них с текстом',c.texts],['Отдельно проверено чеков',c.additional_receipts],['Пропущено',c.invalid+(c.skipped||0)],['Повторов',c.repeated+(c.duplicates||0)],
     ['Запросов поиска',c.queries],['Страниц',c.pages],['Строк выдачи',c.examined],['Запросов текста',c.body_requests],
     ['Писем без отметки о прочтении',c.unread_skipped],['Рекламных тем без чтения',c.promo_skipped],['Ошибок чтения',c.read_errors],['Отсеяно по режиму',c.health_skipped]]
     .filter(([,n])=>n!=null).map(([name,value])=>`<div class="row"><span>${name}</span><b>${formatter.format(value)}</b></div>`).join(''):''
@@ -1013,13 +1021,14 @@ async function handle(button){
     case 'share-link':return shareProject(modal)
     case 'scope':{
       const p=report.profile,c=report.coverage
-      const summary=[['Входящие',p?.received],['Отправленные',p?.sent],['Папки',p?.totals?.folders]]
+      const summary=[['Входящие',p?.received],['Отправленные',p?.sent],['Папки',p?.totals?.folders],...detailCounts(c)]
         .filter(([,n])=>Number.isSafeInteger(n))
         .map(([label,n])=>`<div class="row"><span>${label}</span><b>${formatter.format(n)}</b></div>`).join('')
       closeModal()
       modal.innerHTML=`<h2 id="modal-heading">Что попало в обзор</h2>
         <p>Данные Яндекс Почты на ${date(report.asof)}. ${p?.totals?'Спам, корзину и черновики пропустили.':''}</p>
         ${summary}
+        ${c.detail_unlinked?'<p>Среди писем без карточки могут быть реклама и напоминания. По их числу нельзя судить о количестве пропущенных покупок.</p>':''}
         ${c.missing_sources?'<p>Для части записей не удалось восстановить ссылки на письма. Открыть их из обзора не получится.</p>':''}
         <p>Курсы доллара и евро по данным Банка России доступны по ${date(rateEnd)} включительно. Покупки без курса показаны отдельно в разделе «Деньги».</p>
         <p>Письма считаем по заголовкам. Поездки, покупки и подписки ищем в подтверждениях и чеках${c.since_year?' с '+Number(c.since_year)+' года':''}. Часть писем могла остаться без подробностей.</p>
@@ -1112,7 +1121,8 @@ async function handle(button){
     case 'shop-filter':selection.orders={year:selection.orders?.year,shop:val};return render(true)
     case 'shop-more':{
       const state=selection.orders||{}
-      selection.orders={...state,limit:(state.limit||12)+20}
+      const field=val==='shipment'?'shipmentLimit':'limit'
+      selection.orders={...state,[field]:(state[field]||12)+20}
       return render(true)
     }
     case 'journey-country':journey={year:journey.year,country:journey.country===val?'':val};return render(true)
@@ -1161,7 +1171,7 @@ async function handle(button){
     case 'csv':{
       const active=counted(report,edits)
       const chosen=spendingRows(report,edits,{year,month:billMonth,basis,currency,category:selection.expense})
-      const period=billingPeriod(active,{year,basis,month:billMonth})
+      const period=billingPeriod(selection.expense?active:[...active,...paymentChecks(report)],{year,basis,month:billMonth})
       return exportText(period.month?'Операции за '+new Intl.DateTimeFormat('ru-RU',{year:'numeric',month:'long',timeZone:'UTC'}).format(new Date(period.month+'-01')):period.year?'Операции за '+period.year+' год':'Операции за все годы',csv(chosen,edits,basis),'payments.csv','text/csv')
     }
     case 'more':pageSize+=40;return updateList()

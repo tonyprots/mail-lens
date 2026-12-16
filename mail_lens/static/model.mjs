@@ -23,7 +23,9 @@ export const currencySymbols = new Map([
   ['RUB','₽'],['USD','$'],['EUR','€'],['KZT','₸'],['BYN','BYN'],['AED','AED'],['GBP','£'],
 ])
 const optionalCurrency = code => code==='' || currencySymbols.has(code)
-const checkoutStores = new Set(['PiterGSM','Мир Кубиков','SimpleWine','Золотое Яблоко'])
+const checkoutStores = new Set(['PiterGSM','Мир Кубиков','SimpleWine','Золотое Яблоко','SELA','befree','ZARINA','Periodica'])
+const carriers = new Set(['СДЭК','Boxberry','Почта России','Яндекс Доставка'])
+const shipmentSteps = ['accepted','sent','ready','delivered','cancelled','returned']
 const bikeNotices = new Map([
   ['Велобайк',['velobike.ru']], ['nextbike',['nextbike.de','nextbike.net','nextbike.at','nextbike.pl']],
   ['Donkey Republic',['donkey.bike']], ['Citi Bike',['citibikenyc.com']], ['velOH',['veloh.lu']],
@@ -35,6 +37,7 @@ const statuses = {
   subscriptions:['possible','active','review','cancelled','trial'], documents:['review','cancelled'],
 }
 const shopStatuses = new Map([
+  ['shipment',shipmentSteps],
   ['notice',['attached']],
   ['order',['ordered','ready','paid','delivered']],
   ['receipt',['receipt','advance','settled']],
@@ -81,9 +84,18 @@ function validateReport(r, decisions, collected) {
       (o.months==null||Array.isArray(o.months)&&o.months.length===12&&o.months.every(v=>count(v))&&
         o.months.reduce((a,b)=>a+b,0)===(o.count||o.receipts)))
   }
+  if(Object.hasOwn(r,'paymentNotices')){
+    check(r.mode==='general' && rows(r.paymentNotices) && rows(r.operations))
+    const assigned=new Set(r.operations.flatMap(o=>o?.sources||[]))
+    for(const entry of r.paymentNotices){
+      check(object(entry)&&Object.keys(entry).length===2&&['receipt','refund'].includes(entry.kind)&&
+        id(entry.source)&&Object.hasOwn(r.sources,entry.source)&&!assigned.has(entry.source))
+      assigned.add(entry.source)
+    }
+  }
   if(Object.hasOwn(r,'shopRecords')){
     check(r.mode==='general' && rows(r.shopRecords))
-    const used=new Set()
+    const used=new Map(),shared=new Set()
     for(const entry of r.shopRecords){
       const quoted=object(entry)&&Object.hasOwn(entry,'checkoutRUB')
       if(quoted)check(entry.kind==='order'&&entry.amount===null&&amount(entry.checkoutRUB)&&entry.checkoutRUB>0&&
@@ -94,7 +106,19 @@ function validateReport(r, decisions, collected) {
         typeof entry.summary==='string' && entry.summary.length<=150 &&
         ['Покупки','Продукты'].includes(entry.category) && shopStatuses.get(entry.kind)?.includes(entry.status) &&
         date(entry.date) && entry.date<=r.asof && refs(entry.sources))
-      if(updates){
+      if(entry.kind==='shipment'){
+        check(carriers.has(entry.title)&&entry.category==='Покупки'&&entry.amount===null&&updates&&
+          rows(entry.updates,shipmentSteps.length)&&entry.updates.length>0&&entry.updates.at(-1)?.status===entry.status)
+        let previous=-1,stage=-1
+        for(const u of entry.updates){
+          check(object(u)&&Object.keys(u).length===3&&u.date===r.sources[u.source]?.date&&
+            shipmentSteps.indexOf(u.status)>stage)
+          const index=entry.sources.indexOf(u.source,previous+1)
+          check(index>=0&&(previous>=0||index===0))
+          previous=index
+          stage=shipmentSteps.indexOf(u.status)
+        }
+      }else if(updates){
         const kinds=['order','delivery','sale']
         check(entry.title==='Авито'&&kinds.includes(entry.kind)&&Array.isArray(entry.updates)&&
           entry.sources.length>1&&entry.updates.length===entry.sources.length&&entry.updates.every((u,i)=>
@@ -112,13 +136,20 @@ function validateReport(r, decisions, collected) {
       // Один заказ может объединять несколько писем. Первое задаёт дату записи.
       let previous=entry.date
       for(const src of entry.sources){
-        check(id(src) && Object.hasOwn(r.sources,src) && !used.has(src))
+        check(id(src) && Object.hasOwn(r.sources,src))
+        if(used.has(src)){
+          check([entry,used.get(src)].every(o=>o.kind==='order'&&o.title==='Яндекс Маркет')&&
+            /(?:^|\.)(?:market\.yandex\.(?:ru|com)|beru\.ru)$/i.test(r.sources[src].domain))
+          shared.add(src)
+        }
         const stamp=r.sources[src].date
         check(src===entry.sources[0] ? stamp===entry.date : stamp>=previous)
-        used.add(src)
+        used.set(src,entry)
         previous=stamp
       }
     }
+    // У каждого заказа должно остаться собственное подтверждение.
+    if(shared.size)check(r.shopRecords.every(o=>o.sources.some(src=>!shared.has(src))))
   }
   const receiptSources=new Set()
   function checkReceipts(items,owned){

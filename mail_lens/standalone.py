@@ -17,7 +17,7 @@ from .unsubscribe import checked, reviewed
 # Отбираем поля для просмотра. Новая информация из анализатора не должна
 # автоматически попадать в файл, который можно скопировать без пароля.
 _ROOT = """schema asof mode period profile events trips lists subscriptions operations
-           documents marketOrders shopping order_count taxiRides cityRides cityMentions travelHints ozonOrders shopRecords""".split()
+           documents marketOrders shopping order_count taxiRides cityRides cityMentions travelHints ozonOrders shopRecords paymentNotices""".split()
 _FIELDS = frozenset("""
     active_days complete earliest first first_received first_sent last last90 last_received
     last_sent latest_lists latest_services list_count list_messages lists months previous

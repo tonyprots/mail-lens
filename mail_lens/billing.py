@@ -8,12 +8,12 @@ import re
 from statistics import median_low
 
 from . import admissions, health, newsletters, memberships, retail
-from .finance.extract import extract
+from .finance.extract import extract, unpriced_document
 from .finance.ledger import operations
-from .finance.renewals import history, receipt_description
+from .finance.renewals import history, receipt_description, plan as renewal_plan
 from .finance.subscriptions import _BILL, _CANCEL, _CYCLES, _FOOTER, _NEWS, _PLAN, _guess_cycle, _when, renewal_terms
 from .finance import plan_changes, taxi
-from .finance.receipts import avito_payment, booking_category, line_items, settled_by_advance, wallet_payment
+from .finance.receipts import avito_payment, booking_category, gateway, line_items, settled_by_advance, wallet_payment
 from .intake import key, normalize
 from .profile import _classify, _ROLE
 
@@ -181,7 +181,7 @@ def _merchant(host,words,subject='',text=''):
     return (brand[0] if brand else ''),''
 
 
-def _evidence(rows,report):
+def _evidence(rows,report,notices=None):
     marks={src for g in ('operations','subscriptions') for item in report[g] for src in item['sources']}
     result={}
     ride_sources={}
@@ -215,6 +215,13 @@ def _evidence(rows,report):
             continue
         item=extract(row)
         name,cat=(store,retail.expense_category(store,item.category)) if store else _merchant(host,item.words,row['subject'],row['text'])
+        if item.order_seller and gateway(host):
+            name,cat=item.order_seller,retail.expense_category(item.order_seller)
+        if notices is not None and not item.amount and row['id'] not in marks:
+            kind=unpriced_document(row,item)
+            if kind:
+                from .templates import safe_header
+                if safe_header(raw):notices[row['id']]=kind
         result[row['id']]=(item,host,name,cat,row['subject'],bool(row['text']))
     if rides:
         report['taxiRides']=list(taxi.unique_rides(rides.values()))
@@ -349,7 +356,8 @@ def _ledger(report,data):
     for op in ledger:
         found=[data[src] for src in op['sources'] if src in data]
         if not found:continue
-        names=[v[2] for v in sorted(found,key=lambda v:(v[3]!='Подписки',not memberships.named_tier(v[0].vendor,v[2])))
+        names=[v[2] for v in sorted(found,key=lambda v:(v[3]!='Подписки',not memberships.named_tier(v[0].vendor,v[2]),
+                                                      not v[0].order_seller))
                if v[2] and v[2]!='Кассовый чек']
         name=next((x for x in names if '.' not in x),names[0] if names else '')
         category='Подписки' if any(v[3]=='Подписки' for v in found) else next((v[3] for v in found if v[3]),'')
@@ -460,6 +468,7 @@ def _plans(report,data):
     activated=defaultdict(list)
     changes=[]
     reminders=defaultdict(list)
+    unknown_renewals=[]
     ended={}
     duplicates=set()
     for op in report['operations']:
@@ -489,6 +498,10 @@ def _plans(report,data):
                 reminders[name,notice[0]].append((item,notice[1]))
                 continue
         product=memberships.receipt_plan(host,words) or memberships.product(words)
+        if memberships.yandex_renewal(host,subject,words) and not product and name not in ('Яндекс Плюс','Яндекс 360'):
+            if not (_FAILED.search(words) or _CANCEL.search(words) or _ENDED.search(words)):
+                unknown_renewals.append(dict(source=source,date=item.day.isoformat(),confirmed=True,amount=None,currency=''))
+            continue
         terms=renewal_terms(item)
         activation=bool(product and not paid.get(source) and memberships.activation(subject)==product
                         and not re.search(r'\b(?:продлен[аоы]?|продлили|renewed)\b',words[:280]))
@@ -602,6 +615,8 @@ def _plans(report,data):
                 cadence='каждые 30 дней' if gaps=={30} else 'каждые 90 дней' if gaps=={90} else 'раз в месяц'
             reason='В письме есть сведения о платной подписке. Следующую дату оплаты определить не удалось.'
             trial=single and previous['status']=='trial'
+            named=memberships.product(item.words) or (name in ('Яндекс Плюс','Яндекс 360') and
+                  memberships.yandex_renewal(data[item.source][1],data[item.source][4],item.words))
             if cancelled:
                 status,reason='cancelled','В письме указана отмена продления.'
             elif failed or max(ended.get((name,plan),date.min),ended.get((name,''),date.min))>=latest:
@@ -620,10 +635,10 @@ def _plans(report,data):
             elif len(dates)>=2 and (today-latest).days<=366:
                 status='possible'
                 reason='Известны только прошлые продления. Сверьте дату следующего платежа в сервисе.'
-            elif (today-latest).days>75 and not contract and not (dates and (amount or len(dates)>=2 or cycle in ('year','halfyear') or terms.get('access_until') or memberships.product(item.words))):
+            elif (today-latest).days>75 and not contract and not (dates and (amount or len(dates)>=2 or cycle in ('year','halfyear') or terms.get('access_until') or named)):
                 continue
             dated_access=bool((cycle in ('year','halfyear') or terms.get('access_until')) and dates)
-            exact=bool(dates and memberships.product(item.words) and re.search(r'продлен[аоы]?\b|продлили|renewed',item.words[:220]))
+            exact=bool(dates and named and re.search(r'продлен[аоы]?\b|продлили|renewed',item.words[:220]))
             if not amount and not due and status in ('possible','review') and len(dates)<2 and not dated_access and not contract and not exact:continue
             if not (amount or due or trial or cancelled or len(dates)>=2 or dated_access or contract or exact):continue
             if not (dates or due or trial or cancelled or failed or contract):continue
@@ -689,6 +704,13 @@ def _plans(report,data):
              plan_changes.no_forecast(data[p['renewals'][-1]['source']][0].words)}
     plan_changes.apply_changes(plans,changes,report,_forecast,blocked)
     plan_changes.link_reminders(plans,reminders,report['asof'],blocked)
+    if unknown_renewals:
+        # Такие письма могут описывать разные продукты. Не строим общий график.
+        unknown=renewal_plan('Яндекс · тариф не указан',unknown_renewals,report['asof'])
+        unknown.update(status='review',history_only=False,cycle='',sources=[r['source'] for r in unknown_renewals],
+                       reason='Яндекс подтвердил продление. По письму не удалось определить подписку.',
+                       action='Откройте письмо и уточните, какой тариф продлили.')
+        plans.append(unknown)
     for p in plans:
         for src in p['sources']:
             _add_source(report,src,data)
@@ -779,7 +801,8 @@ def reclassify(report):
 def enhance(report,rows):
     """Дополнить только обычную сводку. Исходные адреса и тексты не сохраняются."""
     if report.get('mode')!='general':return report
-    data=_evidence(rows,report)
+    notices={}
+    data=_evidence(rows,report,notices)
     _ledger(report,data)
     admissions.link_receipts(report,data)
     from .finance import matching
@@ -790,5 +813,12 @@ def enhance(report,rows):
     from .finance import registrar
     registrar.enhance(report,rows)
     _remove_reservations(report,_journey_sources(report))
+    if notices:
+        linked={s for op in report['operations'] for s in op['sources']}
+        report['paymentNotices']=[]
+        for src,kind in notices.items():
+            if src in linked:continue
+            _add_source(report,src,data)
+            report['paymentNotices'].append(dict(source=src,kind=kind))
     return report
 

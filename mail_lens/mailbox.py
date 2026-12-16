@@ -31,7 +31,10 @@ _ITINERARY = re.compile(r'itinerary|reservation (?:is )?(?:confirmed|confirmatio
     r'your (?:sncb purchase|travel documents|rail journey)|purchase confirmation|boarding card|'
     r'online check[ -]?in successful|check[ -]?in confirmation|успешная регистрация|покупка проездных документов|информация о заказе|'
     r'подтверждени[ея] (?:заказа|брони)|контрольный купон|проездной документ|ваш маршрут|билет на автобус',re.I)
-_PURCHASE = re.compile(r'\b(?:заказ\w*|order|доставк[аиу]|посылк[аиу])\b',re.I)
+_PURCHASE = re.compile(r'\b(?:заказ\w*|order|доставк[аиу]|посылк[аиу]|отправлени[еяю]|накладн[а-яё]+|'
+                       r'shipment|parcel)\b',re.I)
+_PAYMENT_NOTICE = re.compile(r'\b(?:сч[её]т (?:на|для) оплат[уы]|выставлен сч[её]т|подтверждение (?:оплаты|плат[её]жа)|'
+                             r'вы оплатили|оплата (?:получена|подтверждена)|фискальный документ|кассовый приход)\b',re.I)
 _RESERVATION = re.compile(r'(?:your\s+)?(?:(?:hotel|room)\s+)?reservation\s+'
                           r'(?:confirmation|(?:(?:is|has\s+been)\s+)?confirmed)[.!]?',re.I)
 
@@ -91,7 +94,7 @@ def _category(item,address):
     # Тема не доказывает проживание. У неизвестного отправителя проверяем только письма службы бронирования.
     if brand[2]=='Другие сервисы' and local=='booking' and _RESERVATION.fullmatch(subject.strip()):
         return 'trips'
-    if brand[2] in ('Покупки','Еда') and _PURCHASE.search(subject):
+    if brand[2] in ('Покупки','Еда') and (_PURCHASE.search(subject) or orders._PURCHASE_CONFIRMATION.match(subject)):
         return 'money'
     if _SHOW.search(subject) and (brand[2]=='Досуг' or re.search('кино|сеанс|экскурс|спектакл|театр|концерт|выставк',subject,re.I)):
         return 'film'
@@ -99,7 +102,7 @@ def _category(item,address):
         return 'trips'
     if _SHOW.search(subject):
         return 'film'
-    if _MONEY.search(subject) or admissions.PAYMENT.search(subject):
+    if _MONEY.search(subject) or _PAYMENT_NOTICE.search(subject) or admissions.PAYMENT.search(subject):
         return 'money'
     return ''
 
@@ -432,6 +435,12 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     # Итоговые рассылки строит decorate с учётом платежей, броней и заказов.
     answer=assemble(rows,today,analysis,snapshot,headers_complete,include_lists=False)
     decorate(answer,eligible,link=link)
+    # Счётчик engine.report относится к ранней классификации. К этому моменту
+    # добавлены заказы, перевозчики и остальные карточки, включая разбор чеков.
+    linked=templates._linked_sources(answer)
+    selected={key('mail',str(r['id'])) for r,_ in details if r.get('id') and r.get('date','')<=today}
+    matched=len(selected.intersection(linked))
+    answer['coverage'].update(detail_linked=matched,detail_unlinked=len(selected)-matched)
     if headers:headers.attach(answer,eligible)
     if reserve!=0 and (checkpoint or not (interrupted or coverage.get('reading_stopped'))):
         from .unsubscribe import enrich

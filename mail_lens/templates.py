@@ -42,7 +42,7 @@ _FALLBACK = {'trips':'Поездки','film':'Билеты и события','s
 _MONTH = re.compile(r'\b(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря|'
                     r'руб(?:ля|лей)?|р|доллар\w*|евро|коп\w*|rub|eur|usd|kzt|byn|aed|gbp)\b')
 _VARIABLE = re.compile(r'https?://\S+|\S+@\S+|(?:[a-zа-я0-9]+[./_-])*[a-zа-я]*\d[a-zа-я0-9./_-]*')
-_GROUPS = ('events','trips','operations','subscriptions','shopRecords','ozonOrders','cityRides','taxiRides','cityMentions')
+_GROUPS = ('events','trips','operations','subscriptions','shopRecords','ozonOrders','cityRides','taxiRides','cityMentions','paymentNotices')
 _TAXI_COUNTS = ('taxi_reports','taxi_with_time','taxi_with_distance',
                 'taxi_missing_time_with_text','taxi_missing_distance_with_text')
 

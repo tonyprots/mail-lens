@@ -118,6 +118,8 @@ def one_time(words):
 # У платёжного посредника продавец указан в теме и в строках счёта.
 # Только фиксированные имена. Не переносим название произвольного аккаунта на карточку.
 _ONLINE = (
+    ('Suno', r'suno(?:\.com|\.ai)?'),
+    ('Lovable', r'lovable(?:\.dev)?'),
     ('OpenRouter', r'open[ -]?router(?:\.ai)?'),
     ('TwitterAPI.io', r'twitterapi\.io'),
     ('X API', r'(?:x|twitter)(?:\.com)? (?:developer(?: platform)?|api)|twitter dev'),
@@ -140,6 +142,7 @@ _ONLINE = (
 )
 _ONLINE = [(title,re.compile(r'\b(?:'+rx+r')\b')) for title,rx in _ONLINE]
 _DIRECT = {'openai.com':'OpenAI','chatgpt.com':'ChatGPT','anthropic.com':'Claude','claude.ai':'Claude',
+           'suno.com':'Suno','suno.ai':'Suno','lovable.dev':'Lovable',
            'openrouter.ai':'OpenRouter','bitrix24.ru':'Битрикс24','bitrix24.com':'Битрикс24',
            'mts-link.ru':'МТС Линк','webinar.ru':'МТС Линк','telemetr.me':'Telemetr',
            'direct.yandex.ru':'Яндекс Директ','direct.yandex.com':'Яндекс Директ',
@@ -315,6 +318,25 @@ def online_service(host,words):
             if rx.search(scope) and (stripe or title==direct or direct=='X' and title=='X API'):
                 return title
     return direct
+
+
+_YANDEX_PLAN = re.compile(r'(?:^|\.)(?:mail|plus|360|id|passport)\.yandex\.(?:ru|com)$')
+_RENEWED = re.compile(r'\b(?:подписка(?: [^.!?\n]{1,48})? (?<!не )(?:успешно )?продл[её]на|'
+                      r'продл[её]на (?:ваша )?подписка|мы продлили (?:вашу )?подписку)\b',re.I)
+
+
+def notice_text(host,body):
+    """Цена и название следующего предложения не относятся к продлению."""
+    if _YANDEX_PLAN.search(host) and _RENEWED.search(body[:350]):
+        from .finance.receipts import before_promo
+        return before_promo(body)
+    return body
+
+
+def yandex_renewal(host,subject,words):
+    """Домен Почты подтверждает отправителя, но не конкретный тариф."""
+    return bool(_YANDEX_PLAN.search(host) and _RENEWED.search(subject) and '?' not in subject
+                and not re.search(r'\b(?:не продлена|будет продлена|рассылк\w*|новости|уведомления)\b',words[:200]))
 
 
 def no_charge(words):

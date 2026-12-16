@@ -305,6 +305,11 @@ def read(message: dict) -> list[Observation]:
                                                 f'{a} → {b}',start,end,b,a,clock))
             return observations
     kind = next((k for part in (subject, body[:2000]) for k, pattern in _KINDS.items() if re.search(pattern, part, re.I)), "")
+    if order and not provider and kind in ("cinema","culture","excursion",""):
+        # Иначе чек по первому из нескольких заказов прикрепится ещё до сверки билетов.
+        from .. import admissions, culture
+        if culture.provider(vendor)[0] and len(admissions.order_numbers(text,subject))>1:
+            order=""
     if provider:kind=international.kind_hint(subject,'') or kind
     if not kind:kind=international.kind_hint(subject,body)
     travel=provider or kind in MODES|{'hotel'}

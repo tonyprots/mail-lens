@@ -6,7 +6,7 @@ from datetime import date
 import re
 from typing import NamedTuple
 from . import retail
-from .finance.receipts import before_promo
+from .finance.receipts import before_promo, gateway
 from .life.schema_org import facts as structured_facts, Purchase
 from .health import is_health
 from .intake import key, text_only
@@ -18,6 +18,9 @@ from .memberships import product, subscription_notice
 _MARKETS=({'Лабиринт'} | set(_BRANDS['Покупки']) | set(_BRANDS['Еда'])) - {
     'Яндекс Доставка','Почта России','СДЭК','Boxberry','Пакет от X5','Ярмарка Мастеров'}
 _CATALOGUE=_MARKETS | retail.RECEIPT_SELLERS | {'Магазин ВКонтакте','crpo.su'}
+# В этих магазинах номер бывает в предложении оплатить или оформить заказ.
+# Сохраняем те же требования к явному статусу, что и у нового продавца.
+_CHECK_STAGE={'Airalo','Periodica','SELA','ZARINA','befree'}
 # Не выхватывать целую часть цены, дату, кусок длинного номера или номер чека.
 _END=r'(?![\w/]|[.,-]\d|\s*(?:₽|%|[$€]|руб|р\.|RUB\b|USD\b|EUR\b|балл|бонус)|\s+\d{3}\b)'
 _NUMBER=re.compile(
@@ -26,17 +29,22 @@ _NUMBER=re.compile(
     r'(?:яндекс[ .-]*(?:лавк[аиуе]|маркет|ед[аые])|лавк[ие]|вкус[ -]?вилл[ае]?|м[. ]?видео|'
     r'самокат[ае]?|перекр[её]ст(?:ок|ке|ка)|лент[аеы](?:[ .-]?онлайн)?|впрок|wildberries|вайлдберриз|wb|ozon|'
     r'мир[ае]? кубиков|подписные издания|подписных изданиях|585[ *.-]*(?:золотой|gold)|piter[ -]?gsm|'
+    r'sela|zarina|befree|periodica|airalo|'
     r'simple[ .-]?wine|вконтакте|vk(?: store)?|'+retail._GOLD_APPLE+r')["»]?(?=\s*[:№#]))?'
     r'[\s:.,№#–—-]*(?:(?:(?:с |под )?номер(?:ом)?|number|id|no\.?)\s*[:.#№]?\s*)?(?:№|#|n[oº]?[. ]*)?\s*'
     r'((?:[a-zа-я]{1,3}[-_]?)?\d{3,20}(?:[-_/][a-zа-я\d]{1,14}){0,4})'+_END,re.I)
 _OZON=re.compile(r'(?<![\w-])(\d{6,12}-\d{3,7})(?:-\d{1,4})?(?!-)'+_END,re.I)
+_MARKET_LIST=re.compile(
+    r'\bзаказ(?:ы|ов|ам|а)?\b\s*[:–—-]?\s*([№#]\s*\d{5,20}'
+    r'(?:\s*(?:,|;|и)\s*[№#]?\s*\d{5,20})+)'+_END,re.I)
 _DATE=re.compile(r'(?:\d{4}[-_/]\d{1,2}[-_/]\d{1,2}|\d{1,2}[-_/]\d{1,2}[-_/]\d{2,4})$')
 _PITER=re.compile(r'\b(?:ваш заказ|номер заказа)\b'
                   r'(?: (?:успешно )?(?:принят|оформлен|подтвержд[её]н)(?: (?:в обработку|в работу|менеджером|на сайте))?)?'
                   r'[ !:.,–—-]{0,8}[№#] *(\d{5,20})'+_END,re.I)
 _CUBES=re.compile(r'\bзаказ[ау]?\b *[№#] *(\d *- *\d{3} *- *\d{4})'+_END,re.I)
-_GOLD_REF=re.compile(r'\bзаказ (?:успешно )?(?:принят|оформлен|собран|доставлен|отмен[её]н|готов к выдаче)'
-                     r'[ :.!—–-]{0,8}[№#] *((?:[a-zа-я]{1,3}[-_]?)?\d{5,20})'+_END,re.I)
+_POSTFIX_REF=re.compile(r'\bзаказ (?:успешно )?(?:принят|оформлен|собран|оплачен|выдан|доставлен|'
+                        r'подтвержд[её]н|отмен[её]н|готов к (?:выдаче|получению))'
+                        r'[ :.!—–-]{0,8}[№#] *((?:[a-zа-я]{1,3}[-_]?)?\d{5,20})'+_END,re.I)
 _STOP=re.compile(r'отмен[её]н|отменил[аи]?\b|отмена заказа|аннулирован|не удалось оформить|не выкуплен|cancel(?:l?ed|lation)',re.I)
 _EXCLUDE=re.compile(r'не оплачен|возврат|вернули деньги|ошибк|отказ|не удалось (?!оформить)|попробуйте|можно отменить|'
                     r'повторите заказ|завершите заказ|предзаказ|пример заказа|заказ.+\?\s*$|заказ.{0,42}будет отмен[её]н|'
@@ -66,31 +74,47 @@ _OTHER=re.compile(
     r'заказ покупател\w*|для продавца|вы продали|seller|buyer|customer order|purchase order)\b',re.I)
 _CONDITION=re.compile(r'\b(?:если|в случае|частичн\w*|if|partially)\b',re.I)
 _UNPAID=re.compile(
-    r'\b(?:не (?:оплачен|принят|доставлен|подтвержд[её]н|отмен[её]н)|ожидает оплаты|'
+    r'\b(?:не (?:оплачен|принят|доставлен|выдан|получен|получили|готов|подтвержд[её]н|отмен[её]н)|ожидает оплаты|'
     r'оплата не прошла|отклон[её]н|требуется подтверждение|подтвердите заказ|'
     r'confirmation (?:required|pending)|not (?:yet )?(?:confirmed|delivered|paid|cancelled)|'
-    r'awaiting payment|payment (?:due|failed|declined|pending)|unpaid)\b',re.I)
+    r'awaiting payment|payment (?:was |is |has been )?(?:due|failed|declined|pending|unsuccessful|required)|unpaid)\b',re.I)
 _REVERSAL=re.compile(
     r'\b(?:отмен(?:а|или) (?:ваш(?:его)? )?order|'
     r'возврат (?:денег |средств )?по order (?:выполнен|заверш[её]н|оформлен)|'
     r'(?:деньги|средства) за order возвращены|refund (?:completed|issued) for (?:your )?order)\b',re.I)
 _CONFIRMATION=re.compile(r'^(?:подтверждение (?:вашего )?заказа|(?:your )?order confirmation)\b',re.I)
 _CONFIRM_NUMBER=re.compile(r'\border confirmation(?=\s*:?\s*[#№])',re.I)
-_ORDER_STAGE=re.compile(
-    r'\b(?:заказ|order)\s*[:–—-]?\s*(?:(?:успешно|был|has been|is|was) )?'
+_PURCHASE_CONFIRMATION=re.compile(
+    r'^(?:(?:thank you|thanks) for your purchase|purchase confirmation|your purchase (?:was successful|is confirmed)|'
+    r'спасибо за (?:вашу )?покупку)(?=$|[\s.!,:])',re.I)
+_PAYMENT_CONFIRMATION=re.compile(
+    r'^(?:оплата (?:заказа )?(?:прошла|получена|подтверждена|успешна)|'
+    r'плат[её]ж (?:получен|принят|выполнен)|payment (?:received|confirmed|successful)|amount paid)\b',re.I)
+_STAGE=(
     r'(?:(?P<cancelled>отмен[её]н|аннулирован|возвращ[её]н|cancelled|canceled|refunded|returned)|'
-    r'(?P<delivered>доставлен|выдан|вруч[её]н|delivered)|'
-    r'(?P<ready>готов к (?:выдаче|получению)|ready for pick[ -]?up)|'
-    r'(?P<paid>оплачен|paid)|'
-    r'(?P<ordered>принят|оформлен|подтвержд[её]н|отправлен|собран|в пути|confirmed|shipped|placed))\b',re.I)
+    r'(?P<ready>готов к (?:выдаче|получению|самовывозу)|жд[её]т вас|ready for pick[ -]?up|'
+    r'доставлен в (?:пункт (?:выдачи|самовывоза)|пвз|магазин|постамат))|'
+    r'(?P<delivered>доставлен|выдан|получен(?! (?:нами|магазином|продавцом))|вруч[её]н|delivered|вы (?:забрали|получили))|'
+    r'(?P<paid>оплачен|вы оплатили|paid)|'
+    r'(?P<ordered>принят|оформлен|подтвержд[её]н|отправлен|собран|в пути|confirmed|shipped|placed))\b')
+_ORDER_STAGE=re.compile(
+    r'\b(?:(?:заказ|order)\s*[:–—-]?|(?:статус|status)\s*:)\s*(?:(?:успешно|был|has been|is|was) )?'+_STAGE,re.I)
+_STAGE_FIRST=re.compile(
+    r'(?:^|[:–—-])\s*(?:успешно )?'+_STAGE+r'\s+(?:(?:ваш|свой) )?(?:заказ|order)\b',re.I)
+
+
+def _requires_stage(shop):
+    return shop not in _CATALOGUE or shop in _CHECK_STAGE
+
+
+def _skip_subject(head):
+    return ('?' in head or _PROMO.search(head) or _NO.search(head) or _OTHER.search(head)
+            or _UNPAID.search(head) or _CONDITION.search(head)
+            or (_EXCLUDE.search(head) and 'cancelled' not in _new_stage(head)))
 
 
 def _new_shop(row):
-    head=row.get('subject') or ''
-    if ('?' in head or _PROMO.search(head) or _NO.search(head) or _OTHER.search(head)
-            or _UNPAID.search(head) or _CONDITION.search(head)
-            or (_EXCLUDE.search(head) and 'cancelled' not in _new_stage(head))):
-        return ''
+    if _skip_subject(row.get('subject') or ''):return ''
     domain=service_domain(row)
     if not domain or retail._CASHBOX.search(domain) or _SELLER.search(address(row['sender']).partition('@')[2]):return ''
     return domain
@@ -99,7 +123,8 @@ def _new_shop(row):
 def new_candidate(row):
     """По теме можно выбрать письмо для проверки. Сам заказ требует номера и статуса."""
     head=row.get('subject') or ''
-    return bool((_ORDER_HEAD.search(head) or _DELIVERY_HEAD.search(head)) and _new_shop(row))
+    return bool((_ORDER_HEAD.search(head) or _DELIVERY_HEAD.search(head)
+                 or _PURCHASE_CONFIRMATION.match(head)) and _new_shop(row))
 
 
 def _new_stage(text):
@@ -110,14 +135,17 @@ def _new_stage(text):
         if _CONDITION.search(sentence):continue
         if _UNPAID.search(sentence):stages.add('unpaid')
         if _CONFIRMATION.match(sentence.strip()):stages.add('ordered')
+        if _PURCHASE_CONFIRMATION.match(sentence.strip()):stages.add('ordered')
+        if _PAYMENT_CONFIRMATION.match(sentence.strip()):stages.add('paid')
         plain=_NUMBER.sub('order',sentence)
         if _REVERSAL.search(plain):stages.add('cancelled')
         stages.update(match.lastgroup for match in _ORDER_STAGE.finditer(plain))
+        stages.update(match.lastgroup for match in _STAGE_FIRST.finditer(plain))
     return stages
 
 
 def market(row,*,structured=False):
-    if row.get('medical') or row.get('sent') or _NO.search(row.get('subject') or ''):return ''
+    if any(row.get(k) for k in ('medical','sent','private','draft','spam','trash')) or _NO.search(row.get('subject') or ''):return ''
     local,_,domain=address(row.get('sender') or '').partition('@')
     if _SELLER.search(domain):return ''
     if retail.attached_order(domain,row.get('subject') or '',row):return '' if is_health(row) else 'crpo.su'
@@ -135,7 +163,7 @@ def market(row,*,structured=False):
     brand=_classify(domain,local)
     if brand and brand[2]=='Другие сервисы':
         # У уже загруженного письма тема не всегда описывает содержимое.
-        if not structured and not _ORDER_HEAD.search(head):
+        if not structured and not _ORDER_HEAD.search(head) and not _PURCHASE_CONFIRMATION.match(head):
             raw=(row.get('text') or '')[:120_000]
             if not ((_RECEIPT.search(head) or _DELIVERY_HEAD.search(head)) and _ORDER_HEAD.search(raw[:6500])):
                 if not row.get('_schema_org') and not ('<' in raw and 'Order' in raw):return ''
@@ -161,6 +189,7 @@ class _Notice(NamedTuple):
     dispatch: str
     order: str
     verified_code: str = ''
+    shared: frozenset[str] = frozenset()
 
 
 def _notice(row,shop):
@@ -184,12 +213,15 @@ def _notice(row,shop):
     receipt=bool(_RECEIPT.search(subject)) or retail.has_receipt(address(row['sender']).partition('@')[2],subject,body)
     ref=row.get('ozon_ref')
     order=row.get('ozon_order','')
-    if receipt and not ref and not order:
+    strict=_requires_stage(shop)
+    if (receipt or strict) and not ref and not order:
         body=before_promo(body)
-    if shop not in _CATALOGUE:
+    if strict:
+        if shop in _CHECK_STAGE and _skip_subject(subject):return None
         if _OTHER.search(body) or ref or order:return None
         stages=_new_stage(subject) | _new_stage(body[:800])
         cancelled='cancelled' in stages
+        if receipt and _BAD_BODY.search(body[:600]):return None
         if not cancelled and ('unpaid' in stages or _STOP.search(subject)):return None
     elif (is_promo(subject) or _PROMO.search(subject) or _EXCLUDE.search(subject)
             or _BAD_BODY.search(body if ref else body[:600])
@@ -233,10 +265,23 @@ def _notice(row,shop):
             cancelled = True
         elif not statuses <= {'OrderProcessing', 'OrderDelivered', 'OrderInTransit', 'OrderPickupAvailable'}:
             return None
-    elif shop not in _CATALOGUE:
+    elif strict:
         numbers=_ids(subject,shop,False) | _ids(body,shop,False)
-        if not stages or len(numbers)!=1:return None
+        if len(numbers)!=1 or not (stages or receipt and shop in _CHECK_STAGE):return None
         verified_code=key('purchase',shop,numbers.pop())
+    if shop=='Яндекс Маркет':
+        # Общая сумма или дата письма о нескольких заказах не доказывает
+        # отдельные покупки. Привязка возможна только по уже знакомым номерам.
+        text=subject+' '+before_promo(body)
+        numbers=market_numbers(text)
+        if len(numbers)>1:
+            local,_,domain=address(row['sender']).partition('@')
+            sender=_classify(domain,local)
+            if (not sender or sender[0]!=shop or cancelled or _UNPAID.search(text) or
+                    _CONDITION.search(subject) or not (receipt or _POSITIVE.search(text)
+                                                       or _PAYMENT_CONFIRMATION.match(subject))):return None
+            shared=frozenset(key('purchase',shop,n) for n in numbers)
+            return _Notice(subject,body,receipt,False,None,'','',shared=shared)
     return _Notice(subject,body,receipt,cancelled,ref,dispatch,order,verified_code)
 
 
@@ -249,10 +294,11 @@ def ozon_receipt(row):
 
 def _ids(text,shop,allow_bare):
     ids=set()
-    if shop not in _CATALOGUE:
+    strict=_requires_stage(shop)
+    if strict:
         text=_CONFIRM_NUMBER.sub('order',text)
-    if shop=='Золотое Яблоко':
-        ids.update(m[1].upper() for m in _GOLD_REF.finditer(text))
+    if strict or shop=='Золотое Яблоко':
+        ids.update(m[1].upper() for m in _POSTFIX_REF.finditer(text))
     if shop=='PiterGSM':
         ids.update(m[1] for m in _PITER.finditer(text))
     if shop=='Мир Кубиков':
@@ -260,7 +306,7 @@ def _ids(text,shop,allow_bare):
     for match in _NUMBER.finditer(text):
         ident=match[1]
         short=(ident.isdigit() and len(ident)==4 and ('№' in match[0] or '#' in match[0])
-               and (shop not in _CATALOGUE or _POSITIVE.search(text)))
+               and (strict or _POSITIVE.search(text)))
         if _DATE.fullmatch(ident) or (not short and sum(c.isdigit() for c in ident)<5):continue
         part=_OZON.fullmatch(ident) if shop=='Ozon' else None
         ids.add(part[1] if part else ident.upper())
@@ -270,8 +316,17 @@ def _ids(text,shop,allow_bare):
     return ids
 
 
+def market_numbers(text):
+    """Номера отдельных заказов и перечисления в общем письме Яндекс Маркета."""
+    numbers=_ids(text,'Яндекс Маркет',False)
+    for group in _MARKET_LIST.finditer(text):
+        numbers.update(re.findall(r'\d{5,20}',group[1]))
+    return numbers
+
+
 def _fact(shop,notice,day):
-    subject,body,receipt,cancelled,ref,dispatch,order,verified_code=notice
+    subject,body,receipt,cancelled,ref,dispatch,order,verified_code,shared=notice
+    if shared:return None
     if dispatch:
         if dispatch=='delayed':return None
         return dict(title=shop,code=order,date=day,cancelled=False)
@@ -319,7 +374,19 @@ def summary(facts,asof):
     return [dict(year=y,title=name,count=n) for (y,name),n in sorted(groups.items())]
 
 
-def orders_by_year(rows,asof,extra=None,*,monthly=False,details=None,confirmed=None,records=None,elsewhere=()):
+def _partial_refunds(payments):
+    """Копии одного возврата учитываем один раз. Несколько возвратов могут погасить всю оплату."""
+    paid={p['id']:p for p in (payments or {}).values() if p['status']=='confirmed'}
+    refunded=Counter()
+    for op in paid.values():
+        original=paid.get(op.get('refund_of'))
+        if original and op['amount']<0 and op['currency']==original['currency']:
+            refunded[original['id']]-=op['amount']
+    return {i for i,total in refunded.items() if total<paid[i]['amount']}
+
+
+def orders_by_year(rows,asof,extra=None,*,monthly=False,details=None,confirmed=None,records=None,
+                   elsewhere=(),shared=None,payments=None):
     """Месяц первого подтверждения. Отмены и письма без номера в сводку не попадают."""
     from . import templates
     seen=set()
@@ -329,14 +396,23 @@ def orders_by_year(rows,asof,extra=None,*,monthly=False,details=None,confirmed=N
     notices=[]
     lavka_orders={}
     sources=defaultdict(list)
+    grouped=defaultdict(dict)
+    via_gateway=defaultdict(dict)
     documents=defaultdict(dict)
     dispatches=defaultdict(list)
     receipts=defaultdict(lambda:[0]*12)
     orders=defaultdict(lambda:[0]*12)
+    partial=_partial_refunds(payments)
     for row in rows:
         if not row.get('id') or not _day(row.get('date')) or row['date']>asof:continue
         shop=market(row)
-        if not shop:continue
+        if not shop:
+            if payments and gateway((row.get('sender') or '').rpartition('@')[2].strip(' >').lower()):
+                source=key('mail',str(row['id']))
+                if source in payments and source not in elsewhere and templates.safe_header(row):
+                    target=retail.gateway_order(row,payments[source])
+                    if target:via_gateway[target][source]=row
+            continue
         source=key('mail',str(row['id']))
         if shop not in _CATALOGUE and elsewhere:
             subject=row.get('subject') or ''
@@ -356,6 +432,11 @@ def orders_by_year(rows,asof,extra=None,*,monthly=False,details=None,confirmed=N
             continue
         notice=_notice(row,shop)
         note=(extra or {}).get(source,{})
+        if notice and notice.shared:
+            if not (note.get('subscription') or note.get('return')):
+                for code in notice.shared:
+                    grouped[shop,code][source]=row
+            continue
         if records is not None and not note.get('subscription') and not (note.get('return') and notice):
             records.append(row)
         if not notice or note.get('return'):continue
@@ -372,6 +453,12 @@ def orders_by_year(rows,asof,extra=None,*,monthly=False,details=None,confirmed=N
         candidate=note.get('fact')
         if candidate and (candidate.get('title')!=shop or candidate.get('date')!=row['date']):candidate=None
         fact=_fact(shop,notice,row['date']) or candidate
+        # «Refund issued» подтверждает возврат денег, но не отмену всего заказа.
+        if (fact and fact['cancelled'] and partial and (op:=payments.get(source))
+                and op.get('refund_of') in partial and op['status']=='confirmed'
+                and not _STOP.search(notice.subject+' '+notice.body[:800])
+                and re.search(r'\b(?:refund\w*|возврат\w*)\b',notice.subject+' '+notice.body[:800],re.I)):
+            continue
         eda=shop in ('Яндекс Еда','Яндекс Лавка') and address(row['sender']).partition('@')[2]=='eda.yandex.ru'
         if eda and fact and shop=='Яндекс Лавка':
             ids=_ids(notice.subject,shop,False) | _ids(notice.body,shop,False)
@@ -393,8 +480,20 @@ def orders_by_year(rows,asof,extra=None,*,monthly=False,details=None,confirmed=N
     for fact in _confirmed(facts,asof):
         day=fact['date']
         idx=(fact['title'],fact['code'])
+        if idx in grouped:
+            day=min(day,min(r['date'] for r in grouped[idx].values()))
+            if shared is not None:shared[idx]=grouped[idx]
         # У чеков Ozon уже есть отдельная лента с событиями доставки.
         if confirmed is not None and not (idx[0]=='Ozon' and ('order',idx[1]) in documents):
+            # Платёжный посредник может уточнить уже известный заказ.
+            # Другие суммы, валюты или разные списания оставляем раздельно.
+            if idx in via_gateway and records is not None:
+                options=via_gateway[idx]
+                matching={payments[s]['id'] for s in options}
+                if len(matching)==1 and all(s not in payments or payments[s]['id'] in matching for s in sources[idx]):
+                    records.extend(options.values())
+                    sources[idx].extend(options)
+                    day=min(day,min(r['date'] for r in options.values()))
             confirmed.update((src,idx) for src in sources[idx])
         if fact['title']=='Ozon':accepted[fact['code']]=day
         orders[day[:4],fact['title']][int(day[5:7])-1]+=1
@@ -415,15 +514,20 @@ def orders_by_year(rows,asof,extra=None,*,monthly=False,details=None,confirmed=N
 def attach(report,rows,extra=None,*,details=None,link=False):
     """Главная, итог года и подробности используют один календарный срез."""
     confirmed={}
+    shared={}
     records=[]
     # Для незнакомого отправителя «заказ» иногда означает билет или аренду.
     elsewhere={src for group in ('events','trips','subscriptions','cityRides','taxiRides')
                for item in report.get(group,()) for src in (*item.get('sources',()), item.get('source')) if src}
-    totals=orders_by_year(rows,report['asof'],extra,monthly=True,details=details,confirmed=confirmed,records=records,elsewhere=elsewhere)
+    payments={s:op for op in report.get('operations',()) for s in op['sources']}
+    totals=orders_by_year(rows,report['asof'],extra,monthly=True,details=details,confirmed=confirmed,
+                          records=records,elsewhere=elsewhere,shared=shared,payments=payments)
     year=report['asof'][:4]
     shops=sorted((dict(title=o['title'],count=o['count']) for o in totals if o['year']==year),
                  key=lambda o:-o['count'])
     report.update(marketOrders=totals,shopping=shops[:12],order_count=sum(o['count'] for o in shops))
-    retail.add_records(report,records,confirmed,link=link)
+    retail.add_records(report,records,confirmed,link=link,shared=shared,payments=payments)
+    from . import shipments
+    shipments.attach(report,rows,confirmed)
     from .billing import inherit_refunds
     inherit_refunds(report)

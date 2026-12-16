@@ -47,14 +47,18 @@ def _case(label,row):
 def _missing_fields(report):
     from .billing import _UNKNOWN
     from .life.read import LABELS
+    # Карточка для сверки связывает письмо с разделом, но не восстанавливает сумму.
+    for item in report.get('paymentNotices',()):
+        yield item['source']
     for op in report.get('operations',()):
         if op.get('category') in _UNKNOWN:
             yield from op.get('sources',())
     for event in report.get('events',()):
-        if event.get('kind')=='hotel' and event.get('title') in (None,'',LABELS['hotel']):
+        if (event.get('kind')=='hotel' and event.get('title') in (None,'',LABELS['hotel']) or
+                event.get('ticket') and event.get('status')=='review' and not event.get('date')):
             yield from event.get('sources',())
     for plan in report.get('subscriptions',()):
-        if plan.get('status')=='active' and not plan.get('amount'):
+        if plan.get('status') in ('active','review') and not plan.get('amount'):
             yield from plan.get('sources',())
     for section in ('taxiRides','cityRides'):
         for ride in report.get(section,()):
@@ -73,6 +77,8 @@ def discover(rows,report,recovered):
     taxis={ride['source'] for ride in report.get('taxiRides',())}
     hotels={src for event in report.get('events',()) if event.get('kind')=='hotel'
             for src in event.get('sources',())}
+    tickets={src for event in report.get('events',()) if event.get('ticket') and event.get('status')=='review'
+             and not event.get('date') for src in event.get('sources',())}
     checks=set()
     for mid,(service,label,_,row) in samples.items():
         columns=row['id'] in recovered
@@ -80,6 +86,7 @@ def discover(rows,report,recovered):
         if not text.strip() or row.get('is_read') is not True:continue
         if _SKIP.search(row['subject']):continue
         if not columns and (_SKIP.search(text) or taxi._PROMO.search(text.casefold()[:180])):continue
+        if mid in tickets:label='Билеты и события'
         name='taxi-ru' if mid in taxis else 'hotel-en' if mid in hotels else _case(label,row)
         if not name:continue
         flags=_options(_CASES[name])

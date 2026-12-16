@@ -4,7 +4,7 @@ import {rides,duration,orders as orderLabel,shopYears,hasOrders,shopStages} from
 import {brandMark} from './brands.mjs'
 import {latestShow,hasShows} from './shows.mjs'
 import {journeySummary} from './journeys.mjs'
-import {upcoming} from './billing.mjs'
+import {upcoming,paymentChecks} from './billing.mjs'
 import {esc} from './model.mjs'
 const n=v=>new Intl.NumberFormat('ru-RU').format(v)
 const plural=new Intl.PluralRules('ru')
@@ -135,7 +135,7 @@ export function sectionsFor(r,d={}){
   if([r.profile?.services,r.profile?.yearActivity?.services,r.profile?.previousActivity?.services].some(rows=>rows?.some(s=>s.count>0)))sections.add('services')
   if(r.lists.length)sections.add('lists')
   if(r.subscriptions.length)sections.add('subscriptions')
-  if(counted(r,d).some(o=>o.currency&&o.amount))sections.add('money')
+  if(counted(r,d).some(o=>o.currency&&o.amount)||paymentChecks(r).length)sections.add('money')
   if(journeySummary(r,d))sections.add('life')
   if(hasShows(r,d))sections.add('film')
   if(hasOrders(r))sections.add('orders')
@@ -163,6 +163,7 @@ function taxiCard(r){
     'История поездок',marks?`<span class="hx-logos">${marks}</span>`:'')
 }
 const shopUnits=new Map([
+  ['shipment',['отправление','отправления','отправлений']],
   ['notice',['письмо с документами','письма с документами','писем с документами']],
   ['receipt',['чек','чека','чеков']],['sale',['продажа','продажи','продаж']],
   ['return',['возврат','возврата','возвратов']],

@@ -17,6 +17,8 @@ _SERVICES = {
         'Кассир.ру': 'kassir.ru',
         'Ticketland': 'ticketland.ru',
         'Пономиналу': 'ponominalu.ru',
+        'Profticket': 'profticket.ru',
+        'MoiPass': 'moipass.ru',
         'Ticketscloud': 'ticketscloud.com ticketscloud.org',
         'Eventobot': 'eventobot.net',
         'Timepad': 'timepad.ru',

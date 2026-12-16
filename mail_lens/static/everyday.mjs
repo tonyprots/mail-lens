@@ -303,6 +303,19 @@ const statusNames={ordered:'Заказ оформлен',ready:'Готов к в
   seller_payout:'Можно получить оплату',seller_return:'Товар вернулся к вам',buyer_return:'Вы вернули заказ',
   seller_cancelled:'Покупатель отменил заказ'}
 
+const shipmentLabels={accepted:'Принято к доставке',sent:'В пути',ready:'Готово к выдаче',
+  delivered:'Доставлено',cancelled:'Доставка отменена',returned:'Возвращено отправителю'}
+
+function shipmentEntry(o){
+  const last=o.updates.at(-1)
+  const title=[o.title,o.summary].filter(Boolean).join(' · ')
+  const path=o.updates.map(u=>shipmentLabels[u.status]).join(' → ')
+  return `<article class="ev-record">${storeLogo(o.title)}
+    <div><h3>${esc(title)}</h3><span>${path}</span><small>${messageDate(last.date)}</small></div>
+    <div class="actions"><button data-act="letter" data-val="${esc(last.source)}"
+      aria-label="${esc(title)} · ${shipmentLabels[last.status]} · ${messageDate(last.date)}">Письмо</button></div></article>`
+}
+
 function shopEntry(o,r){
   const refs=o.sources.filter(src=>r.sources?.[src])
   const more=refs.length>1
@@ -312,7 +325,7 @@ function shopEntry(o,r){
       <small>${messageDate(o.date)}</small></div>${action?`<div class="actions">${action}</div>`:''}</article>`
   }
   const quote=o.checkoutRUB&&!o.amount?'При оформлении '+nPrice({amount:o.checkoutRUB,currency:'RUB'}):''
-  const subtitle=[quote||statusNames[o.status]||'Заказ',o.summary?.toLocaleLowerCase('ru')].filter(Boolean).join(' · ')
+  const subtitle=[statusNames[o.status]||'Заказ',quote,o.summary?.toLocaleLowerCase('ru')].filter(Boolean).join(' · ')
   const price=o.amount&&o.currency?nPrice(o):''
   return `<article class="ev-record">${storeLogo(o.title)}
     <div><h3>${esc(o.title)}</h3><span>${esc(subtitle)}</span><small>${messageDate(o.date)}</small></div>
@@ -542,20 +555,24 @@ export function ordersPage(r,state={},edits={}){
   const returns=list.filter(o=>o.kind==='return').length
   const sales=stageDays(list.filter(o=>o.kind==='sale'))
   const avito=!active||active==='Авито'?stages:[]
-  const entries=list.filter(o=>o.title!=='Авито')
+  const entries=list.filter(o=>o.title!=='Авито'&&o.kind!=='shipment')
+  const shipments=list.filter(o=>o.kind==='shipment').sort((a,b)=>b.updates.at(-1).date.localeCompare(a.updates.at(-1).date))
   const focused=!!active||stores.length===1
   const unknown=avito.filter(o=>o.status==='dispatch')
   const limit=Math.max(12,Number(state.limit)||12)
+  const shipmentLimit=Math.max(12,Number(state.shipmentLimit)||12)
   const tabs=periodTabs(years,year,'shop','Год')
-  const filter=stores.length<2?'':`<div class="actions ev-filter" role="group" aria-label="Магазины">${['',...stores].map(shop=>
-    `<button data-act="shop-filter" data-val="${esc(shop)}" aria-pressed="${shop===active}">${shop?storeLogo(shop):''}${esc(shop||'Все магазины')}</button>`).join('')}</div>`
+  const hasCarriers=rows.some(o=>o.kind==='shipment')
+  const filter=stores.length<2?'':`<div class="actions ev-filter" role="group" aria-label="${hasCarriers?'Магазины и службы доставки':'Магазины'}">${['',...stores].map(shop=>
+    `<button data-act="shop-filter" data-val="${esc(shop)}" aria-pressed="${shop===active}">${shop?storeLogo(shop):''}${esc(shop||(hasCarriers?'Все':'Все магазины'))}</button>`).join('')}</div>`
   const collected=stageDays(avito.filter(o=>o.status==='collected'))
   const facts=[total&&orders(total),checks&&num(checks,'чек','чека','чеков'),
+    shipments.length&&num(shipments.length,'отправление','отправления','отправлений'),
     returns&&num(returns,'возврат','возврата','возвратов'),sales&&!total&&(sales===1?'1 день с продажей':num(sales,'день','дня','дней')+' с продажами'),
     collected&&!total&&num(collected,'день','дня','дней')+' с получением заказа',
     !total&&!sales&&!collected&&unknown.length&&num(unknown.length,'уведомление','уведомления','уведомлений'),
     !total&&notices&&num(notices,'письмо','письма','писем')+' с документами'].filter(Boolean)
-  const heading=active||(stores.length===1?stores[0]:total?'Покупки':'Магазины')
+  const heading=active||(stores.length===1?stores[0]:total?'Покупки':shipments.length===list.length?'Доставка':'Магазины')
   const [headline,...others]=facts
   const subtitle=[!others.length&&shops.length===1&&oneMonth(shops[0]),...others].filter(Boolean).join(' · ')
   const stats=headline&&!(focused&&avito.length&&!total&&!checks&&!returns)?`<section class="ev-purchases"><div><h2>${esc(heading)} · ${year}</h2><strong>${headline}</strong>${subtitle?`<p>${subtitle}</p>`:''}</div>${packageArt()}</section>`:''
@@ -568,5 +585,8 @@ export function ordersPage(r,state={},edits={}){
     ${entries.slice(0,limit).map(o=>shopEntry(o,r)).join('')}
     ${entries.length>limit?`<button data-act="shop-more">Показать ещё ${Math.min(20,entries.length-limit)}</button>`:''}</section>`:''
   const channel=marketplace(avito,r,year,focused)
-  return `<div class="row"><h1>Заказы</h1>${tabs}</div>${filter}${stats}${storePayments(r,year,edits,active)}${focused?channel:''}${charts}${focused?'':channel}${history}`
+  const deliveries=shipments.length?`<section class="ev-box ev-history"><h2>Отправления</h2>
+    ${shipments.slice(0,shipmentLimit).map(shipmentEntry).join('')}
+    ${shipments.length>shipmentLimit?`<button data-act="shop-more" data-val="shipment">Показать ещё ${Math.min(20,shipments.length-shipmentLimit)}</button>`:''}</section>`:''
+  return `<div class="row"><h1>Заказы</h1>${tabs}</div>${filter}${stats}${storePayments(r,year,edits,active)}${focused?channel:''}${charts}${focused?'':channel}${deliveries}${history}`
 }

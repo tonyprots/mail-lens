@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from datetime import date
 
 from ..intake import key
-from ..memberships import digital_item, expense_category, product, no_charge, online_service, online_plan, processor_vendor, receipt_plan
-from .receipts import _OFD, advance_payment, before_promo, booking_category, fiscal_labels, receipt_content, receipt_kinds, wallet_payment
+from ..memberships import digital_item, expense_category, product, no_charge, notice_text, online_service, online_plan, processor_vendor, receipt_plan
+from .receipts import (_OFD, advance_payment, before_promo, booking_category, fiscal_labels, gateway,
+                       receipt_cells, receipt_content, receipt_kinds, wallet_payment)
 
 
 _CURRENCIES = {
@@ -49,12 +50,18 @@ _INVOICE = re.compile(r'\binvoice *(?:(?:number\b|no\b\.?|id\b|#|№|:)[ :#№]*
                       r'((?=[a-z\d_-]{0,40}\d)[a-z\d][a-z\d_-]{2,40})(?![\w-])')
 _REFUND_ID = re.compile(r'\brefund (?:number|reference|id|#)[: #]*([\w-]{3,48})\b')
 _CREDIT_ID = re.compile(r'\b(?:(?:номер|идентификатор|id) платежа[: №#]*|платеж [№#] *)([a-z\d-]{4,48})\b')
-_FISCAL = tuple(re.compile(rf'\b{field}[: №#-]*(\d{{1,20}})\b') for field in ('фн', 'фд', 'фпд?'))
+_FISCAL = tuple(re.compile(rf'\b{field}[: №#|-]*(\d{{1,20}})\b') for field in ('фн', 'фд', 'фпд?'))
+_AIRALO = re.compile(r'(?:^|\.)airalo\.com$')
+_PURCHASE = re.compile(r'^(?:thank you|thanks) for your purchase\b',re.I)
+_REQUEST = re.compile(r'\b(?:счет (?:на оплату\b|[№#])|выставлен счет\b|оплатите (?:счет|заказ)\b)')
+_PAYMENT_PROOF = re.compile(r'^(?:подтверждение (?:успешной )?оплаты|подтверждение (?:успешного )?платежа)\b')
+_PAY_FOOTER = re.compile(r'\b(?:скидка (?:на|для) следующ\w+ заказ\w*|выгода на следующий заказ|'
+                         r'рекламн\w* предложени\w*|предложени[ея] (?:от партнеров|для вас))\b',re.I)
 _PAID = re.compile(
     r'\b(?:оплачен[аоы]?|оплатили|получили оплату|оплата (?:прошла|получена|подтверждена|успешна)'
     r'|успешная оплата|списано|списали|списание прошло|платеж (?:принят|прошел|выполнен|успешен)'
     r'|сумма платежа|успешный платеж|платеж успешно (?:прошел|выполнен)|денежные средства списаны'
-    r'|платеж (?:проведен|завершен|получен)|вы (?:успешно )?заплатили'
+    r'|платеж (?:проведен|завершен|получен|подтвержден)|вы (?:успешно )?заплатили'
     r'|payment (?:was |has been )?(?:received|successful|succeeded|completed|confirmed|processed successfully)'
     r'|(?:you|your card) (?:were |was |have been |has been )?(?:successfully )?charged'
     r'|successfully charged|we(?:.ve| have)? received your payment|thanks? (?:you )?for your payment'
@@ -131,7 +138,7 @@ _AMOUNT_SPACES = str.maketrans({'\u00a0':' ', '\u202f':' ', '\u2009':' '})
 def _prices(text: str):
     text = text.translate(_AMOUNT_SPACES)
     for match in _MONEY.finditer(text):
-        before = text[max(0, match.start() - 66):match.start()].rstrip(' :—=-')
+        before = text[max(0, match.start() - 66):match.start()].rstrip(' :—=-|')
         # Заголовок «Сумма, ₽» перед порядковым номером первой позиции.
         if match['prefix'] and re.search(r'(?:сумма|цена|стоимость),$',before) and text[match.end():].startswith('. '):
             continue
@@ -193,6 +200,8 @@ class Evidence:
     fiscal_sign: str = ''
     reservation: bool = False
     order_seller: str = ''
+    gateway: bool = False
+    grouped_orders: frozenset[str] = frozenset()
 
 
 _REVERSAL = re.compile(r'\b(?:сторно|сторнирован\w*|чек коррекции|коррекци[ия] (?:расчета|прихода|расхода))\b')
@@ -273,8 +282,15 @@ def extract(row: dict) -> Evidence:
     vendor, title = _identity(row['sender'])
     body = row.get('subject', '')[:480] + '\n' + row.get('text', '')[:48000]
     body = re.sub(r'https?://\S+', ' ', body, flags=re.I)
-    words = ' '.join(re.sub('[\u00ad\u200b\u200c\u200d\u200e\u200f\ufeff]', '', body.casefold().replace('ё', 'е')).split())
     host = row['sender'].rpartition('@')[2].strip(' >').lower()
+    body = notice_text(host,body)
+    processor = gateway(host)
+    if processor:
+        body = _PAY_FOOTER.split(before_promo(body),maxsplit=1)[0]
+        vendor = key('vendor',processor)
+    if re.search(r'\bитого?\b',body,re.I):
+        body = receipt_cells(body)
+    words = ' '.join(re.sub('[\u00ad\u200b\u200c\u200d\u200e\u200f\ufeff]', '', body.casefold().replace('ё', 'е')).split())
     wallet=wallet_payment(host,words)
     if wallet is not None and not wallet[2]:
         # Неподтверждённое назначение не должно стать подпиской при повторном разборе.
@@ -304,13 +320,24 @@ def extract(row: dict) -> Evidence:
     fiscal, signature, calculation, qr_total, conflict = _fiscal_evidence(row,words,body)
     ref = _RECEIPT.search(words)
     order_seller=''
-    if number or ref:
+    carrier=False
+    if number or ref or processor or fiscal or _CHECK.search(words) or _PAID.search(words):
         from .. import retail
-        if retail._CASHBOX.search(host):
-            names,entities,_=retail.seller_details(retail._words(row.get('subject','')[:480]),row.get('text',''))
+        if retail._CASHBOX.search(host) or processor:
+            head,content=row.get('subject','')[:480],row.get('text','')
+            if processor:
+                head,_,content=body.partition('\n')
+            names,entities,_=retail.seller_details(retail._words(head),content)
             names.update(name for name,_ in entities)
             if len(names)==1:order_seller=names.pop()
             elif len(names)>1:number,ref='',None
+        elif not (online or item):
+            from ..profile import _classify
+            from ..shipments import _CARRIERS
+            brand=_classify(host,'')
+            if brand and brand[2] in ('Покупки','Еда'):
+                if brand[0] in _CARRIERS:carrier=True
+                else:order_seller=brand[0]
     if not ref and 'receipt id' in words:
         ref = _LETTER_RECEIPT.search(body)
     if not ref and 'receipt' in words[:180]:
@@ -318,6 +345,16 @@ def extract(row: dict) -> Evidence:
         if not ref and online=='OpenRouter':ref=_ROUTER_RECEIPT.search(words[:180])
     receipt = key('check', vendor, ref[1].casefold()) if ref else ''
     status, sign, reason = _status(words, fiscal, receipt, calculation)
+    if (sign>0 and processor
+            and not (fiscal or receipt or _CHECK.search(words) or _PAID.search(words.replace('сумма платежа','')))):
+        # У неоплаченного счёта тоже бывает «сумма платежа».
+        status=''
+        if (number and not re.search(
+                r'\b(?:отмен\w*|аннулирован\w*|ошибка|отклонен\w*|не прош(?:ел|ла))\b',words)):
+            if _PAYMENT_PROOF.match(words) and not (_UNPAID.search(words) or no_charge(words)):
+                status,reason='confirmed','Получено подтверждение оплаты заказа.'
+            elif processor.startswith('invoicebox.') and _REQUEST.search(words):
+                status,reason='pending','Выставлен счёт. Подтверждение оплаты ещё не найдено.'
     # Номер платежа полезен для сверки копий, но выдаётся ещё до оплаты.
     if kind=='Пополнения' and not receipt and (payment:=_CREDIT_ID.search(words)):
         receipt=key('topup',vendor,payment[1])
@@ -360,6 +397,19 @@ def extract(row: dict) -> Evidence:
         elif calculation and not prices:
             best = Price(qr_total, 'RUB', 4, False)
             prices.append(best)
+    if fiscal and best and best.score<2 and re.search(r'\bитого?\b',words):
+        # Единственная цена позиции не заменяет итог без валюты.
+        best=None
+    if (not status and number and best and best.score>=3 and _PURCHASE.match(row.get('subject',''))
+            and not (_UNPAID.search(words) or no_charge(words) or re.search(
+                r'\b(?:refund\w*|cancel\w*|(?:pay(?:ment)?|cash) (?:on|upon) (?:delivery|arrival|collection))\b',words))):
+        from ..orders import order_fact
+        purchase=order_fact(row)
+        if purchase and not purchase['cancelled']:
+            status,reason='confirmed','Покупка подтверждена, указаны номер заказа и итог.'
+    if sign<0 and _AIRALO.search(host) and not (number and best and best.score==6):
+        # В возврате бывает исходная цена пакета. Сумму возврата обозначают отдельно.
+        best=None
     if best and best.score<2 and len(candidates)>1 and sign>0 and (
             'билет' in words or 'площадка' in words or 'место проведения' in words):
         from ..shows import has_ticket_prices
@@ -412,9 +462,41 @@ def extract(row: dict) -> Evidence:
             reason='В расходы входит только доплата после зачёта аванса.'
     reservation=booking_category(host,row.get('subject',''))
     category=reservation or expense_category(title,category)
+    # Статус посылки может описывать сумму заказа и расчёты продавца с перевозчиком.
+    # За личный расход принимаем только отдельное подтверждение от кассы.
+    if carrier and not (fiscal or receipt or _CHECK.search(row.get('subject','')[:480].casefold())):
+        status=''
+    grouped_orders=frozenset()
+    if order_seller=='Яндекс Маркет' and status and sign>0:
+        from ..orders import market_numbers
+        codes=market_numbers(before_promo(words))
+        if len(codes)>1:
+            grouped_orders=frozenset(codes)
+            number=key('market-group',*sorted(codes))
     return Evidence(row['id'], date.fromisoformat(row['date']), vendor, title, words, number,
                     fiscal, receipt, category, status, sign * best.amount if best else 0,
                     best.currency if best else '', prices, reason,
                     key('invoice',vendor,invoice[1]) if invoice and online else '',
                     balance_payment=kind=='Пополнения',fiscal_sign=signature,reservation=bool(reservation),
-                    order_seller=order_seller)
+                    order_seller=order_seller,gateway=bool(processor),grouped_orders=grouped_orders)
+
+
+def unpriced_document(row: dict, item: Evidence | None = None) -> str:
+    """Тип документа для ручной сверки. Вход уже прошёл нормализацию."""
+    item=item or extract(row)
+    if item.status or item.amount:
+        return ''
+    head=row.get('subject','').casefold().replace('ё','е')
+    if not (item.fiscal or _RETURN_CHECK.search(head) or _RETURNED.search(head) and
+            re.search(r'\b(?:refund\w*|возврат\w*|деньги|средства|оплат\w*)\b',head)):
+        return ''
+    kinds=receipt_kinds(item.words,row.get('text',''))
+    if kinds.intersection({3,4}) or len(kinds)>1:
+        return ''
+    status,sign,_=_status(item.words,item.fiscal,item.receipt,next(iter(kinds),0))
+    if status!='confirmed' or _PUSHKIN.search(item.words) or _ON_CREDIT.search(item.words):
+        return ''
+    if sign<0:return 'refund'
+    if item.fiscal and (kinds or _CHECK.search(item.words) or 'фискальный документ' in head):
+        return 'receipt'
+    return ''

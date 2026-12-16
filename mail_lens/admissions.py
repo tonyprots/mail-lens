@@ -59,9 +59,24 @@ def cancelled(text):
     return any(not _CONDITION.search(text[max(0,m.start()-90):m.start()]) for m in CANCEL.finditer(text))
 
 
-def reference(text):
+_ORDER_PLAIN=re.compile(r'^(?:оплачен )?заказ\s+(\d{3,20})(?:\s+(?:оплачен|отмен[её]н))?[.!]?$',re.I)
+
+
+def order_in_subject(subject):
+    match=_ORDER_PLAIN.fullmatch(subject.strip())
+    return match[1] if match else ''
+
+
+def order_numbers(text,subject=''):
+    """Без знака номера принимаем только полную тему письма кассы."""
     words=' '.join(text.casefold().replace('ё','е').split())
     refs={m[1] for m in _ORDER.finditer(words) if len(m[1])>=3}
+    if plain:=order_in_subject(subject):refs.add(plain)
+    return refs
+
+
+def reference(text,subject=''):
+    refs=order_numbers(text,subject)
     return key('venue-order',refs.pop()) if len(refs)==1 else ''
 
 
@@ -76,8 +91,8 @@ def link_receipts(report,evidence):
     def ref(src):
         if src not in lookup:
             if src not in evidence:return None
-            item,host,*_=evidence[src]
-            number=reference(item.words[:12000])
+            item,host,_,_,subject,_=evidence[src]
+            number=reference(item.words[:12000],subject)
             lookup[src]=(issuer(host),number) if number else None
         return lookup[src]
 

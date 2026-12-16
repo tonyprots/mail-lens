@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {ordersPage,hasOrders,shopYears} from '../mail_lens/static/everyday.mjs'
 import {validate} from '../mail_lens/static/model.mjs'
+import {billing,spendingRows} from '../mail_lens/static/billing.mjs'
+import {sectionsFor} from '../mail_lens/static/hub.mjs'
 
 const source=i=>i.toString(16).padStart(16,'0')
 const purchase=(i,fields={})=>({
@@ -21,6 +23,80 @@ function data(records,orders=[]){
     marketOrders:orders,shopRecords:records}
 }
 const messages=html=>[...html.matchAll(/data-act="letter" data-val="([^"]+)"/g)].map(m=>m[1])
+
+test('Статусы перевозчика показываем один раз без выдуманной покупки',()=>{
+  const updates=['sent','ready','delivered'].map((status,i)=>({status,source:source(i+1),date:'2026-02-2'+i}))
+  const r=data([purchase(1,{kind:'shipment',title:'СДЭК',status:'delivered',sources:[1,2,3,4].map(source),updates})])
+  for(const u of updates)r.sources[u.source].date=u.date
+  r.sources[source(4)].date='2026-02-23'
+  validate(r)
+  const html=ordersPage(r)
+  assert.match(html,/1\sотправление/)
+  assert.match(html,/В пути[\s\S]+Готово к выдаче[\s\S]+Доставлено/)
+  assert.doesNotMatch(html,/1\sзаказ|История покупок|₽/i)
+  assert.equal(messages(html).filter(id=>id===source(3)).length,1)
+  assert.ok(sectionsFor(r).has('orders')&&!sectionsFor(r).has('money'))
+  for(const patch of [{title:'Продавец'},{updates:[]},{updates:[updates[2],updates[1]]},{status:'ready'},
+    {updates:[{...updates[2],source:source(4)}]},{amount:1050,currency:'RUB'}]){
+    assert.throws(()=>validate({...r,shopRecords:[{...r.shopRecords[0],...patch}]}))
+  }
+})
+
+test('У общего подтверждения Маркета есть отдельный источник каждого заказа',()=>{
+  const r=data([1,2].map(i=>purchase(i,{title:'Яндекс Маркет',sources:[source(i),source(3)]})))
+  assert.throws(()=>validate(r))
+  r.sources[source(3)].domain='market.yandex.ru'
+  validate(r)
+  r.shopRecords[1].title='SELA'
+  assert.throws(()=>validate(r))
+  r.shopRecords[1].title='Яндекс Маркет'
+  r.shopRecords[0].sources=[source(3)]
+  assert.throws(()=>validate(r))
+})
+
+test('Сумма при оформлении сохраняет статус выдачи',()=>{
+  for(const title of ['befree','SELA','ZARINA','Periodica']){
+    const r=data([purchase(1,{status:'ready',title,checkoutRUB:73100})])
+    validate(r)
+    assert.match(ordersPage(r),/Готов к выдаче.*При оформлении 731/)
+  }
+})
+
+test('Чеки без сумм доступны в своём году без операций и выгрузки',()=>{
+  const r=data([])
+  r.paymentNotices=['refund','receipt'].map((kind,i)=>({kind,source:source(i+1)}))
+  for(const [i,v] of r.paymentNotices.entries()){
+    r.sources[v.source]={date:'202'+(5+i)+'-02-03',domain:'shop.example',subject:'',body:true}
+  }
+  validate(r)
+  assert.ok(sectionsFor(r).has('money'))
+  const html=billing(r,{}, {year:'2025'})
+  assert.match(html,/Возврат/)
+  assert.match(html,/Нужно сверить · 1\sзапись/)
+  assert.doesNotMatch(html,/CSV|₽/)
+  assert.deepEqual(messages(html),[source(1)])
+  assert.deepEqual(messages(billing(r,{}, {year:'2026',month:'2026-03'})),[])
+  assert.deepEqual(spendingRows(r),[])
+  const v=r.paymentNotices[0]
+  for(const bad of [[v,v],[{...v,amount:6}],[{...v,kind:'charge'}],[{...v,source:source(42)}]]){
+    assert.throws(()=>validate({...r,paymentNotices:bad}))
+  }
+})
+
+test('Сомнительные оплаты не увеличивают итог и остаются доступны для сверки',()=>{
+  const r=data([])
+  r.sources[source(1)]={date:'2026-03-19',domain:'shop.example',subject:'',body:true}
+  r.operations=[{id:'p',title:'Продавец',date:'2026-03-19',amount:94100,currency:'RUB',status:'review',
+    reason:'Похожая оплата',action:'Сверьте с банком.',sources:[source(1)]}]
+  assert.ok(sectionsFor(r).has('money'))
+  const html=billing(r)
+  assert.match(html,/Похожая оплата/)
+  assert.doesNotMatch(html,/Скачать операции/)
+  assert.deepEqual(messages(html),[source(1)])
+  assert.deepEqual(spendingRows(r),[])
+  r.paymentNotices=[{kind:'receipt',source:source(1)}]
+  assert.throws(()=>validate(r))
+})
 
 test('Отправка и продажа одного товара могут быть в разных годах. У каждого этапа свой источник',()=>{
   const updates=[{source:source(1),date:'2025-12-30',status:'seller_sent'},

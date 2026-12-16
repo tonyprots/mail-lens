@@ -6,6 +6,7 @@ from collections import defaultdict
 from datetime import date
 
 from . import admissions, culture, health, newsletters, memberships
+from .admissions import order_in_subject
 from .culture import PROVIDERS as _PROVIDERS
 from .intake import key, text_only
 from .life.read import _clock, _day, _location, _AIRPORTS, _ORDERS
@@ -37,9 +38,12 @@ _TAXONOMY = (
 _TAGS = [(name,re.compile(rx,re.I)) for name,rx in _TAXONOMY]
 _CULTURE = re.compile('|'.join(rx for _,rx in _TAXONOMY)+r'|мероприяти|событи[ея]|сеанс|афиша|зрелищн|сцен[аеу]|event\b',re.I)
 _SOLD = re.compile(r'\b(?:электронн\w* билет\w*|билет\w* (?:во вложении|в приложении|оформлен\w*|оплачен\w*|куплен\w*|на событи[ея])|ваши? билет\w*|твои? билет\w*|ваши? пригласительн\w*|e[ -]?tickets?|your tickets?|регистрация подтверждена)\b|билет\w* [№#]',re.I)
-_PAY = re.compile(r'оплачен|оплатили|подтвержден|подтверждён|заказ №|ваш заказ|вы купили|спасибо за покупку|вы приобрели|забронирован|регистрация на мероприятие|заказ оформлен|кассовый чек|чек (?:по|за|на|от)|ваша экскурсия',re.I)
+_ISSUED = re.compile(r'\b(?:билеты? (?:успешно )?(?:готовы?(?! к продаже)|выданы?|отправлены?|направлены?|подтвержд[её]ны?|прикрепл[её]ны?)|'
+                     r'(?:отправил[иа]|выслали|прикрепили) (?:вам )?(?:ваши? )?билеты?|ссылка на билеты?)\b',re.I)
+_PAY = re.compile(r'оплачен|оплатили|подтвержден|подтверждён|вы купили|спасибо за покупку|вы приобрели|забронирован|регистрация на мероприятие|заказ оформлен|кассовый чек|чек (?:по|за|на|от)|ваша экскурсия',re.I)
 _CANCEL = re.compile(r'отмен[её]н[аоы]?\b|отмена (?:мероприятия|заказа|концерта|спектакля|сеанса)|аннулирован|билет\w* возвращ[её]н|оформлен возврат|возврат (?:за|билет)',re.I)
 _PENDING = re.compile(r'не оплачен|оплатите|ожидает оплаты|в ожидании оплаты|ошибка оплаты|заявк\w* на (?:обмен|возврат|переоформление)|'
+                      r'билеты? не (?:оформлен|готов|выдан|подтвержд|отправлен)|(?:плат[её]ж|оплата) (?:не прош|отклон)|'
                       r'лист[ае]? ожидания|wait[ -]?list(?:ed)?|запрос на отмену|к оплате осталось|резерв до',re.I)
 _SHOW = re.compile(r'билет|пригласительн|ticket|ваш[аи]? экскурси|оплачен|кассовый чек|ваш заказ|заказ.{0,28}подтвержд|подтвержден\w* (?:брони|заказа)|брон[ьи].{0,24}подтвержд|регистрация подтверждена',re.I)
 _BULK = re.compile(r'^(?:digest|newsletter|news|letters|mailing|marketing|promo|offers|editorial)(?:[._+-]|$)',re.I)
@@ -87,7 +91,8 @@ def priority(row):
     official=bool(issuer)
     if not official and any(_PROVIDERS.search(domain[:m.start()]) for m in re.finditer(r'\.',domain)):
         return 0
-    if not (_ROLE.match(local) or _BOX_OFFICE.match(local)):
+    if not (_ROLE.match(local) or _BOX_OFFICE.match(local) or
+            official and re.match(r'^(?:post|zakaz)(?:[._+-]|$)',local,re.I)):
         return 0
     if official and any(item.kind == 'culture' for item in structured_facts(row, Reservation)):
         return 4
@@ -104,7 +109,10 @@ def priority(row):
     relevant = official or _CULTURE.search(s)
     if relevant and (_CANCEL.search(s) or 'перенос' in s.lower() or _SOLD.search(s)):
         return 4
-    if relevant and (_PAY.search(s) or re.search('билет|экскурси|подтвержден|подтверждён',s,re.I)):
+    # У кассы в теме часто только номер. Выдачу проверяем по тексту письма.
+    if official and admissions.order_numbers(s,s):
+        return 3
+    if relevant and (_PAY.search(s) or re.search('билет|экскурси|заказ №|ваш заказ',s,re.I)):
         return 3
     if _SOLD.search(s):
         return 2
@@ -128,6 +136,8 @@ _WHERE = re.compile(
 _WHEN = re.compile(r'\b(?:когда|дата (?:проведения|мероприятия|показа|экскурсии|спектакля|посещения|сеанса|концерта|события)|начало(?: сеанса| концерта| мероприятия| экскурсии)?|сеанс|время начала|дата и время|новая дата|showtime|event date)\s*[:—,]?\s*([^\n]{1,95})',re.I)
 _DATE = re.compile(r'\b(?:\d{4}-\d\d-\d\d|\d{1,2}[./]\d{1,2}[./]\d{4}|\d{1,2}\s+(?:янв|фев|мар|апр|мая|июн|июл|авг|сен|окт|ноя|дек)\w*\s+\d{4})\b',re.I)
 _FOOTER = re.compile(r'(?:^|\n)(?:другие события|также рекомендуем|рекомендуем вам|похожие (?:события|концерты|фильмы|экскурсии|спектакли)|вам (?:также )?может понравиться|вам понравится|ещё концерты|приглашаем на|читайте также|специально для вас|другие (?:мероприятия|сеансы|фильмы|спектакли|экскурсии)|купить ещё|отписаться от|вы получили это письмо|информация о возврате|реклама\b|смотрите также|смотрите скоро|ближайшие премьеры|вместе с этим покупают|наши рекомендации|популярные мероприятия|правила (?:возврата|посещения))',re.I)
+_PROMO_START = re.compile(r'\b(?:получите скидку|дарим скидку|скидк[аи] на следующ\w+|'
+                          r'(?:ваш )?промокод (?:на|для) следующ\w+|реклама)\b',re.I)
 _PERSONALIZED = re.compile(r'\b(?:ваши?|электронн\w*|купленн\w*) билет\w*|\b(?:квитанция|билет) №|место\s*[:№]?\s*\d|билет\w* во вложении',re.I)
 _RELEVANT = re.compile(r'\b(?:билет\w*|сеанс|мероприяти\w*|концерт\w*|спектакль|фильм|экскурси\w*|выставк\w*|постановк\w*)\b',re.I)
 _ITEM = re.compile(r'^(?:\d+[.)]\s*)?(?:входн\w* |электронн\w* )?билет(?:ы)?\s*(?::|—|-|[№#]\d+\s*[-:])\s*(.{2,110})$',re.I)
@@ -464,7 +474,7 @@ def _sections(body):
 def _datetime(chunk,subject,posted):
     candidates=[]
     for line in (subject,*chunk.splitlines()[:24]):
-        if _DEADLINE.search(line) or re.search(r'\b(?:покупк|чек|заказ от|заказ №|оформлен|плат[её]ж|сформирован|правила|отмен|рожден|выдач|приобрет|продан|куплен)',line,re.I):
+        if _DEADLINE.search(line) or re.search(r'\b(?:покупк|чек|заказ от|заказ №|(?:дата|время) заказа|оформлен|плат[её]ж|сформирован|правила|отмен|рожден|выдач|приобрет|продан|куплен)',line,re.I):
             continue
         if m:=_WHEN.search(line):
             candidates.append(m[1])
@@ -492,6 +502,7 @@ def _datetime(chunk,subject,posted):
 
 
 _LABEL_ONLY=re.compile(
+    r'^(?:дата(?: и время)?|время) (?:заказа|покупки|оплаты|оформления)\s*[:—–]?\s*$|'
     r'^(?:дата(?: и время)?(?: начала| сеанса| проведения| посещения| спектакля| события| концерта| мероприятия| экскурсии)?|'
     r'время(?: начала| сеанса| посещения)?|начало(?: сеанса| концерта| мероприятия)?|когда|'
     r'площадка|кинотеатр|кино[ -]?клуб|театр|музей|место проведения|место встречи|адрес|город)\s*[:—–]?\s*$',re.I)
@@ -523,7 +534,6 @@ def _ticket_lines(body):
     return '\n'.join(filter(None,lines))
 
 
-_ORDER_PLAIN=re.compile(r'^(?:оплачен )?заказ\s+(\d{3,20})(?:\s+(?:оплачен|отмен[её]н))?[.!]?$',re.I)
 _INDEXED_TICKET=re.compile(r'^билет\s*[№#]\s*\d{1,2}\s*$',re.I)
 _SERIAL=re.compile(r'^номер(?: билета)?\s*:\s*([0-9]{4,24})$',re.I)
 
@@ -547,22 +557,14 @@ def _indexed_show(body):
     return _name(title),numbers
 
 
-def order_in_subject(subject):
-    match=_ORDER_PLAIN.fullmatch(subject.strip())
-    return match[1] if match else ''
-
-
-def _row_events(row,mid,older,serials=None):
+def _row_events(row,mid,older,body,serials=None):
     from .engine import safe_title
     subject = ' '.join(row.get('subject','').split())[:480]
-    raw = row.get('text') or ''
-    body=text_only(raw[:60000]) if raw else ''
     if memberships.digital_item(_address(row)[1],memberships.clean(subject+' '+body))[1]=='Кино':
         return [],''
     if (re.match(r'(?i)^(?:реклама\b|предложение дня|афиша на неделю|(?:успейте )?купить билет)',body.lstrip())
             or _BODY_CANCEL.search(body[:600]) or _PENDING.search(body[:300])):
         return [],''
-    body=_FOOTER.split(body,maxsplit=1)[0][:12000]
     # После кнопки заказа часто следуют карточки других событий.
     stop=re.search(r'^(?:открыть|скачать|получить) (?:все )?билеты\s*[»›→>]*\s*$',body,re.I|re.M)
     if stop and _PERSONALIZED.search(body[:stop.start()]):body=body[:stop.start()]
@@ -576,9 +578,8 @@ def _row_events(row,mid,older,serials=None):
     name,specialty=culture.provider(domain)
     kind_provider=bool(name)
     posted=row['date']
-    plain=_ORDER_PLAIN.fullmatch(subject)
-    order=plain[1] if plain else next((m[1].upper() for rx in _ORDERS for m in rx.finditer(full)
-                                     if re.search(r'\d',m[1]) and not _INDEXED_TICKET.fullmatch(m[0])), '')
+    order=order_in_subject(subject) or next((m[1].upper() for rx in _ORDERS for m in rx.finditer(full)
+                                           if re.search(r'\d',m[1]) and not _INDEXED_TICKET.fullmatch(m[0])), '')
     sections=list(_sections(body))
     # Именованные строки русских билетов имеют собственные жанры, время и адреса.
     structured=sections and any(_HEADER.match(line) or _EXTRA_LABEL.match(line) for line in body.splitlines()
@@ -597,6 +598,10 @@ def _row_events(row,mid,older,serials=None):
     if _OFFER.search(body[:190]) and not _PERSONALIZED.search(body[:190]):return [],order
     if re.search(r'регистрация подтверждена',subject,re.I) and not (_CULTURE.search(full) or _PERSONALIZED.search(body)):
         return [],order
+    if kind_provider and order:
+        head=full[:1600]
+        issued=issued or _SOLD.search(body[:1600]) or _ISSUED.search(head) or (
+            admissions.TICKET.search(head) and re.search(r'\b(?:оплачен\w*|оплатили|плат[её]ж прош[её]л)\b',head,re.I))
     exact=bool(issued or _SOLD.search(subject) or (_PAY.search(subject) and (_RELEVANT.search(full) or sections)))
     fixed=bool(order and _RELEVANT.search(subject))
     if not exact and not fixed and not (kind_provider and _PERSONALIZED.search(body[:1600])):
@@ -768,19 +773,22 @@ def enhance(report,rows):
         brand,_=culture.provider(domain)
         operator=admissions.issuer(domain)
         subject=row.get('subject') or ''
-        facts=' '.join((subject+' '+text_only((row.get('text') or '')[:12000])).split())
-        ref=admissions.reference(facts)
+        body=text_only((row.get('text') or '')[:60000])[:12000]
+        # Рекламный хвост не должен поставлять второе событие, номер заказа или дату.
+        if _PROMO_START.match(body) and not _CANCEL.search(subject):continue
+        body=_PROMO_START.split(_FOOTER.split(body,maxsplit=1)[0],maxsplit=1)[0]
+        facts=' '.join((subject+' '+body).split())
+        ref=admissions.reference(facts,subject)
         cancelled_head=_CANCEL.search(subject) or admissions.cancelled(facts)
         cancelled_body=''
-        if not cancelled_head and row.get('text'):
-            head=text_only(row['text'][:3200])[:600]
+        if not cancelled_head and body:
+            head=body[:600]
             if _BODY_CANCEL.search(head):cancelled_body=head
         if cancelled_head or cancelled_body:
             if ref:cancelled.add((operator,ref))
             for item in structured_facts(row, Reservation):
                 if item.kind == 'culture' and item.ref and (not ref or item.ref == ref):
                     cancelled.add((operator, item.ref))
-            if plain:=_ORDER_PLAIN.fullmatch(subject):cancelled.add((operator,plain[1]))
             for rx in _ORDERS:
                 for m in rx.finditer(row['subject']+'\n'+cancelled_body):
                     if re.search(r'\d',m[1]):cancelled.add((operator,m[1].upper()))
@@ -792,13 +800,13 @@ def enhance(report,rows):
                                               date=day, body=bool(row.get('text')))
                 candidates.extend(reservations)
             continue
-        events,order=_row_events(row,mid,previous[mid],serials)
+        events,order=_row_events(row,mid,previous[mid],body,serials)
         if not events:
             continue
         source=report['sources'].setdefault(mid,dict(subject=safe_title(subject),domain=domain,date=day,body=bool(row.get('text'))))
         if ref or order.startswith('copy:'):source['subject']=brand or 'Подтверждение билетов'
         for event in events:
-            candidates.append((event,(operator,order)))
+            candidates.append((event,(operator,ref or order)))
     _complete_schedule(candidates)
     groups=defaultdict(list)
     output=[]

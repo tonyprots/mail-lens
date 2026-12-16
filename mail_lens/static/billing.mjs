@@ -291,12 +291,34 @@ export function billingPeriod(all,{year='',month='',basis='payment'}){
   return {years,year,month}
 }
 
+export function paymentChecks(report){
+  const notices=(report.paymentNotices||[]).map(v=>({...v,date:report.sources[v.source].date}))
+  const review=report.operations.filter(o=>o.status==='review'&&o.reason&&o.action&&o.sources?.some(s=>report.sources?.[s]))
+  return [...review,...notices]
+}
+
+function checkLetters(report,items){
+  if(!items.length)return ''
+  const body=items.sort((a,b)=>b.date.localeCompare(a.date)).map(item=>{
+    const label=item.kind==='receipt'?'Чек':item.kind==='refund'?'Возврат':item.title
+    const src=item.source||item.sources.find(s=>report.sources[s])
+    const amount=item.source?'Сумма неизвестна':money(item.amount,item.currency)
+    return `<div class="bl-confirm"><div class="bl-name">
+      <span><b>${escapeText(label)}</b> · ${amount}</span>
+      ${note([date(item.date),report.sources[src].domain].filter(Boolean).join(' · '))}${note(item.reason)}
+      </div>${button('letter',src,'Открыть письмо')}</div>`
+  }).join('')
+  return details('payment-checks','Нужно сверить · '+count(items.length,'запись','записи','записей'),'',
+    body,'Не вошли в расходы')
+}
+
 function spendingScope(report,edits,selection){
   const {basis='payment',currency='all'}=selection
   const filter=categoryFilter(selection.category)
   const eligible=counted(report,edits).filter(o=>!filter||o.currency&&(!report.asof||o.date<=report.asof))
   const all=filter?eligible.filter(o=>filter.names.has(categoryName(categoryOf(o,edits)))):eligible
-  const period=billingPeriod(eligible,selection)
+  const checks=filter?[]:paymentChecks(report)
+  const period=billingPeriod([...eligible,...checks],selection)
   // После исключения последнего платежа выбранный год должен остаться пустым.
   if(filter&&/^\d{4}$/.test(selection.year)&&!period.years.includes(selection.year)){
     period.years.push(selection.year)
@@ -311,6 +333,7 @@ function spendingScope(report,edits,selection){
   const inPeriod=o=>effective(o,basis).startsWith(period.month||period.year)
   const {items:inCurrency,missing}=combined?inRubles(all):{items:all.filter(o=>o.currency===unit),missing:[]}
   return {...period,filter,all,basis,units,selected,unit,inCurrency,rows:inCurrency.filter(inPeriod),
+    checks:checks.filter(o=>inPeriod(o)&&(combined||o.currency===selected)),
     skipped:missing.filter(inPeriod),inPeriod}
 }
 
@@ -372,11 +395,12 @@ function spending(report,edits,selection){
   const basisFilter=all.some(o=>o.event_date)||filter&&basis==='event'?controls('basis',[['payment','По дате оплаты'],['event','По дате события']],basis):''
   const tools=`<div class="bl-filters">${controlsRow}${basisFilter}</div>`
   if(filter)return categorySpending(report,edits,scope,tools,excluded)
-  if(!rows.length&&skipped.length)return tools+heading('Нет курса для пересчёта в рубли')+excluded+
+  const pending=checkLetters(report,scope.checks)
+  if(!rows.length&&skipped.length)return tools+heading('Нет курса для пересчёта в рубли')+excluded+pending+
     button('csv','','Скачать операции в CSV')
-  if(!rows.length)return (all.length||month?tools:'')+heading(all.length?'В этом периоде нет сумм в выбранной валюте':'Пока нет подтверждённых сумм')+
+  if(!rows.length)return (all.length||years.length||month?tools:'')+heading(all.length&&!pending?'В этом периоде нет сумм в выбранной валюте':'Пока нет подтверждённых сумм')+
     (month?`<div class="bl-actions">${button('bill-year',year,'Весь '+year+' год')}</div>`:'')+
-    note(all.length?'Выберите другой год или валюту.':'Для подсчёта нужны письма с суммой и подтверждением оплаты.')
+    (pending||note(all.length?'Выберите другой год или валюту.':'Для подсчёта нужны письма с суммой и подтверждением оплаты.'))
   const purchases=rows.filter(o=>o.amount>0)
   const refunds=rows.filter(o=>o.amount<0)
   const name=month?periodName(month):year?year+' год':'Все годы'
@@ -401,7 +425,7 @@ function spending(report,edits,selection){
     note('Все суммы вошли в итог. Сверьте их с выпиской банка. Если платёж учтён дважды, откройте у лишней записи «Изменить категорию» и выберите «Исключить из расчёта».')+operations(report,list,'match-'+i))).join('')
   return tools+`<div class="bl-duo">${head}${returnsOnly?'':periodPlot(inCurrency,year,month,basis,unit)}</div>`+
     check+categories+(returnsOnly?operations(report,refunds,'refund'):refunds.length?details('refunds','Возвраты по письмам',total(refunds),operations(report,refunds,'refund')):'')+
-    `<div class="bl-actions">${button('csv','','Скачать операции в CSV')}</div>`
+    pending+`<div class="bl-actions">${button('csv','','Скачать операции в CSV')}</div>`
 }
 
 export function upcoming(report,days=30){

@@ -8,6 +8,26 @@ from urllib.parse import parse_qs, urlsplit
 
 _OFD = re.compile(r'(?:^|\.)(?:ofd\.ru|1-ofd\.ru|pofd\.ru|taxcom\.ru|taxcom-check\.ru|'
                   r'platformaofd\.ru|ofd\.kontur\.ru|ofd-api\.kontur\.ru|ofd\.yandex\.(?:ru|net)|ofd-ya\.ru)$')
+_GATEWAY = re.compile(r'(?:^|\.)(invoicebox\.(?:ru|com)|pay\.yandex\.ru)$')
+_CELL = r'(?: *[|\n] *| +)'
+_RUB = r'(?:₽|руб\.?|RUB)'
+_AMOUNT = r'(?:\d{1,3}(?: \d{3}){1,2}|\d{1,9})(?:[.,]\d{1,2})?'
+_TOTAL = re.compile(
+    rf'(?im)^[ |]*итого?(?: к оплате)?(?: *[:,=])?'
+    rf'(?:{_CELL}(?:{_RUB}|\( *{_RUB} *\)){_CELL}({_AMOUNT})'
+    rf'|{_CELL}({_AMOUNT}){_CELL}{_RUB})[ |]*$')
+
+
+def gateway(host: str) -> str:
+    match = _GATEWAY.search(host)
+    return match[1] if match else ''
+
+
+def receipt_cells(text: str) -> str:
+    """В строке итога знак рубля может быть в заголовке или в соседней ячейке."""
+    return _TOTAL.sub(lambda m: 'Итого ' + (m[1] or m[2]) + ' ₽', text)
+
+
 _CHECK_PATH = {
     'consumer.1-ofd.ru': '/v1',
     'receipt.taxcom.ru': '/v01/show',
@@ -139,7 +159,7 @@ def fiscal_labels(text):
     # Убираем только явные подписи, однозначный номер ФД остаётся допустимым.
     text = _FORMAT_LABEL.sub('формат', text)
     for label,pattern in _FISCAL_LABELS:
-        text=re.sub(r'\b'+pattern+r'\b(?=\s*[:№#-]?\s*\d)',label,text,flags=re.I)
+        text=re.sub(r'\b'+pattern+r'\b(?=\s*[:№#|-]?\s*\d)',label,text,flags=re.I)
     return text
 
 # Оба поколения квитанций используют строку назначения. В подписи есть

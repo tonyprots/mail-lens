@@ -6,7 +6,7 @@ import re
 from . import health, newsletters, memberships
 from .profile import _BRANDS, _DOMAINS, _classify
 from .finance.extract import extract
-from .finance.receipts import avito_payment, before_promo, settled_by_advance
+from .finance.receipts import avito_payment, before_promo, gateway, settled_by_advance
 from .intake import key, normalize, text_only
 
 _RECEIPT = re.compile(r'\b(?:кассовый |электронный |фискальный )?чек\b(?![- ]лист)|фискальный документ', re.I)
@@ -76,6 +76,11 @@ _NAMES = {
     'Спортмастер': r'спортмастер|sportmaster',
     'DNS': r'днс ритейл|dns[ -]?shop',
     'Lamoda': r'ламода|lamoda',
+    'SELA': r'sela|с[эе]ла мфг',
+    'ZARINA': r'zarina|зарина мфг',
+    'befree': r'befree|бифри мфг',
+    'Periodica': r'periodica',
+    'Airalo': r'airalo',
     'SimpleWine': r'simple[ .-]?wine|симпл[ .-]?вайн|симпл(?: вино)?',
     'Красное&Белое': r'красное\s*(?:&|и|\+)\s*белое|красное белое',
     'ВинЛаб': r'винлаб|wine[ -]?lab',
@@ -167,6 +172,8 @@ _CHECKOUT_LABELS={
     'SimpleWine': r'\b(?:итого|сумма заказа) *[:—–]? *',
     'Золотое Яблоко': r'\b(?:итого(?: к оплате)?|сумма заказа|стоимость заказа|всего к оплате) *[:—–]? *',
 }
+_CHECKOUT_LABELS.update(dict.fromkeys(('SELA','befree','ZARINA','Periodica'),
+                                    r'\b(?:итого|итоговая стоимость|сумма заказа|стоимость заказа) *[:—–]? *'))
 _CHECKOUT={name:re.compile(label+_RUB_QUOTE+('$' if name=='Яндекс Лавка' else ''),re.M)
            for name,label in _CHECKOUT_LABELS.items()}
 
@@ -587,12 +594,26 @@ def attached_order(domain,subject,row):
                                   r'парол|возврат|отмен|скидк|закажите|код доступа',subject,re.I))
 
 
-def add_records(report,rows,confirmed,*,link=False):
+def gateway_order(row,payment):
+    """В личном отчёте уже нет исходных номеров. Берём их только из проверенной оплаты."""
+    if (payment['status']!='confirmed' or payment['amount']<=0 or payment.get('event')
+            or payment['category']=='Подписки' or health.is_health(row)):return None
+    try:checked=extract(normalize(row))
+    except (TypeError,ValueError,OverflowError):return None
+    if (not checked.gateway or checked.status!='confirmed' or not checked.order_seller
+            or (checked.amount,checked.currency)!=(payment['amount'],payment['currency'])):return None
+    from .orders import _ids
+    if _ids(checked.words,checked.order_seller,False)!={checked.order}:return None
+    return checked.order_seller,key('purchase',checked.order_seller,checked.order)
+
+
+def add_records(report,rows,confirmed,*,link=False,shared=None,payments=None):
     """Подтверждённые номера, кассовые чеки без номера и сообщения Авито храним раздельно."""
-    from .orders import market, _day, _ids, order_fact, _CATALOGUE, _new_stage
+    from .orders import market, _day, _ids, order_fact, _CATALOGUE, _CHECK_STAGE, _new_stage, _requires_stage
     from .life.schema_org import facts, Purchase
     result=[]
-    payments={src:op for op in report.get('operations',[]) for src in op['sources']}
+    if payments is None:
+        payments={src:op for op in report.get('operations',[]) for src in op['sources']}
     payment_orders=defaultdict(set)
     for src,(shop,code) in confirmed.items():
         op=payments.get(src)
@@ -618,8 +639,10 @@ def add_records(report,rows,confirmed,*,link=False):
                 report.setdefault('mailLinks',{})[src]=str(row['id'])
             continue
         receipt=has_receipt(domain,subject,row.get('text') or '')
-        if src not in confirmed and not receipt and 'avito.' not in domain:continue
-        shop=market(row)
+        op=payments.get(src)
+        refund=bool(op and op['status']=='confirmed' and op['amount']<0)
+        if src not in confirmed and not receipt and 'avito.' not in domain and not refund:continue
+        shop=confirmed[src][0] if src in confirmed and gateway(domain) else market(row)
         if not shop or health.is_health(row):continue
         text=row.get('text') or ''
         head=_words(subject)
@@ -629,6 +652,11 @@ def add_records(report,rows,confirmed,*,link=False):
                 if (name,shop)!=('Яндекс Лавка','Яндекс Еда'):continue
                 shop=name
             bucket=('order',shop,code)
+        elif refund and not receipt and (shop in _CHECK_STAGE or (shop,op.get('refund_of')) in payment_orders):
+            numbers=_ids(head,shop,False) | _ids(_words(text_only(text[:6500])),shop,False)
+            if len(numbers)!=1:continue
+            if shop not in _CHECK_STAGE and payment_orders[shop,op['refund_of']]!={key('purchase',shop,numbers.pop())}:continue
+            bucket=('return',shop,op['id'])
         elif shop=='Авито':
             side,stage=avito_event(row)
             if side=='buyer' and (fact:=order_fact(row)) and not fact['cancelled']:
@@ -670,7 +698,7 @@ def add_records(report,rows,confirmed,*,link=False):
             selected.update(earlier)
             by_id['buyer_return','Авито',code].extend(earlier)
     _merge_avito(by_id,avito_roles)
-    for (kind,shop,_),sources in by_id.items():
+    for (kind,shop,code),sources in by_id.items():
         sources.sort(key=lambda src:selected[src]['date'])
         texts=[_words(text_only(selected[s].get('text') or '')) for s in sources]
         headings=[_words(selected[s].get('subject') or '') for s in sources]
@@ -698,12 +726,14 @@ def add_records(report,rows,confirmed,*,link=False):
                                            and not re.search(r'will be|to be|not delivered|будет|ожидается',s) for s in headings)
             ready=bool(re.search(r'заберите|готов к выдаче|ждет вас|ждет в',subjects))
             paid_order='оплачен' in subjects
-            if shop not in _CATALOGUE:
+            if _requires_stage(shop):
                 stages={stage for head,text in zip(headings,texts)
-                        for sample in (head,text[:800]) for stage in _new_stage(sample)}
+                        for sample in (head,before_promo(text[:800])) for stage in _new_stage(sample)}
                 delivered='delivered' in stages
                 ready='ready' in stages
-                paid_order='paid' in stages
+                paid_order='paid' in stages or any(
+                    (op:=payments.get(s)) and op['status']=='confirmed' and op['amount']>0
+                    and op['category']!='Подписки' for s in sources)
             delivered = delivered or any(p.status == 'OrderDelivered' for p in structured)
             ready = ready or any(p.status == 'OrderPickupAvailable' for p in structured)
             if shop=='Авито':
@@ -728,6 +758,13 @@ def add_records(report,rows,confirmed,*,link=False):
                         and (_RECEIPT.search(subjects) or 'кассовый чек' in texts[0]))
             summaries={value for text in texts if (value:=_summary(text,shop,detail=detail))}
             if len(summaries)==1:summary=summaries.pop()
+        # Общее подтверждение связываем после расчётов. Его полную сумму и
+        # состав корзины нельзя повторять в каждой из отдельных покупок.
+        if kind=='order' and shared and (group:=shared.get((shop,code))):
+            selected.update(group)
+            sources.extend(group)
+            sources.sort(key=lambda src:selected[src]['date'])
+            date=selected[sources[0]]['date']
         for src in sources:
             row=selected[src]
             domain=newsletters.address(row['sender']).partition('@')[2]

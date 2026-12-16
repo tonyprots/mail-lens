@@ -26,15 +26,17 @@ def _group(rows: list[Evidence]) -> list[list[Evidence]]:
     receipt = {}
     invoices = {}
     order = {}
+    merchant_orders = {}
     groups = []
     for row in rows:
         if not row.status:
             continue
         same_order = (row.vendor, row.order, row.amount, row.currency)
+        merchant_key = (row.order_seller, row.order, row.amount, row.currency)
         group = fiscal.get(row.fiscal)
         if not group:
             candidate = receipt.get((row.receipt, row.amount < 0))
-            if candidate and not _conflict(candidate[0], row):
+            if candidate and not any(_conflict(item,row) for item in candidate):
                 group = candidate
         # Суммы в копиях одного счёта могут различаться, например, до и после скидки.
         # Несовпадение попадёт на проверку. Частичные возвраты остаются раздельными.
@@ -44,10 +46,17 @@ def _group(rows: list[Evidence]) -> list[list[Evidence]]:
                 group = candidate
         if not group and row.order:
             candidate = order.get(same_order)
-            if candidate and not _conflict(candidate[0], row):
+            if candidate and not any(_conflict(item,row) for item in candidate):
                 # Два разных частичных возврата по одному заказу возможны даже на одинаковую сумму.
                 if row.amount > 0 or row.status == 'pending' or candidate[0].status == 'pending':
                     group = candidate
+        # Номер магазина может встречаться у нескольких продавцов одной кассы.
+        # Сверяем подтверждение посредника только при явном продавце и номере.
+        merchant_payment = row.order_seller and len(row.order)>=5 and row.amount>0
+        if not group and merchant_payment:
+            candidate=merchant_orders.get(merchant_key)
+            if candidate and not any(_conflict(item,row) for item in candidate):
+                group=candidate
         if not group:
             group = []
             groups.append(group)
@@ -59,6 +68,8 @@ def _group(rows: list[Evidence]) -> list[list[Evidence]]:
             invoices[row.invoice] = group
         if row.order:
             order[same_order] = group
+        if merchant_payment:
+            merchant_orders[merchant_key] = group
         group.append(row)
     return groups
 
@@ -116,19 +127,54 @@ def _resolve_signatures(rows: list[Evidence]):
         yield row
 
 
+def _reconcile_totals(groups, operations):
+    """Общая оплата нескольких заказов учитывается один раз, даже если пришла раньше."""
+    singles=defaultdict(int)
+    totals=[]
+    for group,op in zip(groups,operations):
+        if op['status']!='confirmed' or op['amount']<=0:continue
+        total=next((r for r in group if r.grouped_orders),None)
+        if total:
+            totals.append((total,op))
+        else:
+            for seller,code in {(r.order_seller,r.order) for r in group if r.order_seller and r.order}:
+                singles[seller,code,op['currency']]+=op['amount']
+    repeated=set()
+    for row,op in totals:
+        amounts=[singles[row.order_seller,code,row.currency] for code in row.grouped_orders]
+        if all(amounts) and sum(amounts)==op['amount']:
+            repeated.add(op['id'])
+        elif any(amounts):
+            _review(op,'Есть отдельные оплаты по части заказов или общая сумма не совпадает.')
+    return [op for op in operations if op['id'] not in repeated]
+
+
 def operations(rows: list[Evidence], today: date) -> list[dict]:
     # Приоритет оригинала с фискальными реквизитами, затем письма о завершённой операции.
-    ordered = sorted(_resolve_signatures(rows), key=lambda r: (r.status != 'confirmed', not r.fiscal, not r.receipt, r.day, r.source))
+    ordered = sorted(_resolve_signatures(rows), key=lambda r: (r.status != 'confirmed', not r.fiscal,
+                     not r.receipt, r.day, not r.order_seller, r.source))
     groups = _group(ordered)
     results = []
     paid = defaultdict(list)
     sellers = {}
     by_day = {}
+    merchant_days = set()
+    for group in groups:
+        for item in group:
+            if not item.gateway and item.order_seller and item.status=='confirmed' and item.amount>0:
+                merchant_days.add((item.order_seller,item.day.toordinal(),item.amount,item.currency))
     for group in groups:
         row = group[0]
         operation = _operation(group, today)
         results.append(operation)
         if operation['status'] != 'confirmed':
+            continue
+        # Равная сумма у того же продавца поблизости по времени не доказывает
+        # тождество двух заказов. Без общего ключа оставляем источники раздельно.
+        if (row.gateway and row.order_seller and not row.fiscal and all(r.gateway for r in group)
+                and any((row.order_seller,row.day.toordinal()+delta,row.amount,row.currency) in merchant_days
+                        for delta in range(-3,4))):
+            _review(operation,'У продавца есть похожий платёж. Не найден общий номер заказа или чека.')
             continue
         day_key = row.vendor, row.day, row.amount, row.currency
         other = by_day.get(day_key)
@@ -138,16 +184,18 @@ def operations(rows: list[Evidence], today: date) -> list[dict]:
         by_day[day_key] = row
         if row.amount > 0 and operation['order']:
             sellers[operation['id']]={r.order_seller for r in group if r.order_seller}
-            for vendor in {r.vendor for r in group}:
-                paid[vendor, operation['order'], row.currency].append(operation)
+            # У магазина и посредника могут быть разные номера одного заказа.
+            # Не приписываем номер из письма одного отправителя остальным.
+            for vendor,order in {(r.vendor,r.order) for r in group if r.order}:
+                paid[vendor, order, row.currency].append(operation)
 
     refunded = defaultdict(int)
     for group, operation in zip(groups, results):
         row = group[0]
         if row.amount >= 0 or not operation['order']:
             continue
-        choices = {p['id']: p for vendor in {r.vendor for r in group}
-                   for p in paid[vendor, operation['order'], row.currency] if p['date'] <= operation['date']}
+        choices = {p['id']: p for r in group if r.order
+                   for p in paid[r.vendor, r.order, row.currency] if p['date'] <= operation['date']}
         # Один оператор кассы рассылает чеки разных магазинов с пересекающимися номерами.
         if row.order_seller:
             choices={i:p for i,p in choices.items() if not sellers[i] or sellers[i]=={row.order_seller}}
@@ -160,4 +208,6 @@ def operations(rows: list[Evidence], today: date) -> list[dict]:
             refunded[original['id']] -= row.amount
             if refunded[original['id']] > original['amount']:
                 _review(operation, 'Возвраты уже превышают найденную оплату заказа.')
+    if any(row.grouped_orders for row in rows):
+        results=_reconcile_totals(groups,results)
     return sorted(results, key=lambda op: (op['date'], op['id']), reverse=True)

@@ -57,8 +57,8 @@ def decorate(data,rows,*,link=False):
     aliases={}
     links=dict(data.get('mailLinks',{}))
     protected={i for g in ('events','operations','subscriptions','shopRecords') for e in data[g] for i in e['sources']}
-    rides={x['source'] for k in ('taxiRides','cityRides','cityMentions') for x in data.get(k,[])}
-    protected.update(rides)
+    extra_sources={x['source'] for k in ('taxiRides','cityRides','cityMentions','paymentNotices') for x in data.get(k,[])}
+    protected.update(extra_sources)
     for row in rows:
         day=row.get('date','')
         subject=row.get('subject') or ''
@@ -134,7 +134,7 @@ def decorate(data,rows,*,link=False):
         data['lists']=sorted(records,key=lambda r:(r['recent'],r['last']),reverse=True)
         data['coverage']['stream_days']=30
     relevant={s for g in ('events','operations','subscriptions','lists','trips','shopRecords') for item in data[g] for s in item['sources']}
-    relevant.update(rides)
+    relevant.update(extra_sources)
     relevant.update(s for order in data.get('ozonOrders',[]) for s in order['sources'])
     relevant.update(u['source'] for order in data.get('ozonOrders',[]) for u in order.get('updates',[]))
     data['sources']={k:v for k,v in data['sources'].items() if k in relevant}
