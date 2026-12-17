@@ -59,6 +59,31 @@ class Inbox:
 
 
 class FullScanTests(unittest.TestCase):
+    def test_header_progress_counts_unique_ids_and_preserves_folder_snapshot(self):
+        class ChangingInbox(Inbox):
+            def _call(self,name,args):
+                if name==_FOLDERS:
+                    return {'items':[dict(name='inbox',id=1,messages_count=estimate)]}
+                return super()._call(name,args)
+        rows=[header(i) for i in range(31000,31082)]
+        rows.insert(80,rows[79].copy())
+        for estimate,partial in ((81,False),(82,False),(83,True)):
+            with self.subTest(estimate=estimate):
+                progress=[]
+                report=mailbox.scan(ChangingInbox(rows,{}),today=DAY,max_bodies=0,
+                                    progress=progress.append,pause=lambda _:None)
+                usage=report['coverage']
+                self.assertEqual((usage['examined'],usage['headers_unique'],usage['total']),(83,82,estimate))
+                self.assertIn((80,80),[(s['examined'],s['headers_unique']) for s in progress])
+                self.assertEqual(progress[-1]['headers_unique'],82)
+                self.assertEqual(usage['partial'],partial)
+                self.assertEqual(report['profile']['complete'],estimate==82)
+                if estimate==81:self.assertTrue(usage['header_count_changed'])
+        estimate=81
+        # Пропуск записи с некорректной датой не исчезает из-за роста числа писем.
+        bad=header(32000,day='invalid')
+        self.assertTrue(ChangingInbox(rows+[bad],{}).scan(0)['coverage']['partial'])
+
     def test_confirmed_seats_are_read_only_for_airlines_and_trip_com(self):
         rows=[header(26001,subject='Места подтверждены',sender='updates@trip.com'),
               header(26002,subject='МЕСТА ПОДТВЕРЖДЕНЫ!',sender='booking@notice.trip.com'),

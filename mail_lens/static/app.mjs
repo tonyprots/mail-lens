@@ -700,8 +700,9 @@ function coverageBanner(){
   const warning=coverageWarning(report?.coverage)
   if(!warning)return ''
   const {title,reason,progress,resume}=warning
-  return `<aside role="status" class="coverage-warning"><p><strong>${esc(title)}.</strong> ${esc(reason)}</p>
-    ${progress?`<p>${esc(progress)}</p>`:''}${resume?`<p>${esc(resume)}</p>`:''}</aside>`
+  const detail=[reason,progress,resume].filter(Boolean).join(' ')
+  return `<details class="coverage-warning" data-id="coverage"><summary><strong>${esc(title)}</strong></summary>
+    <p>${esc(detail)}</p></details>`
 }
 function render(preserve=false){
   const sections=sectionsFor(report,edits)

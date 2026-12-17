@@ -125,6 +125,26 @@ class AgentStartTests(unittest.TestCase):
             'MAIL_LENS_PROGRESS headers 20 - 20 80',
         ])
 
+    def test_header_progress_and_stop_notice_use_distinct_message_count(self):
+        progress=agent.Progress()
+        stats=dict(total=100,examined=102,headers_unique=91)
+        progress(stats)
+        progress.emit()
+        agent._notice('connection_failed','none',coverage=dict(stats,interrupted=True),progress=True)
+        self.assertIn('MAIL_LENS_PROGRESS headers 91 - 91 0',self.stderr.getvalue())
+        self.assertIn('Проверено заголовков — 91',self.stderr.getvalue())
+        self.assertNotIn('102',self.stderr.getvalue())
+
+    def test_read_stop_does_not_claim_newsletter_checks_completed(self):
+        stats=dict(reading_stopped=True,body_processed=40,body_planned=240,
+                   newsletters_processed=17,newsletters_planned=17)
+        agent._notice('rate_limited','resume',coverage=stats,progress=True)
+        self.assertIn('40 из 240',self.stderr.getvalue())
+        self.assertNotIn('рассылок',self.stderr.getvalue())
+        stats.update(body_processed=240,newsletters_processed=6)
+        agent._notice('rate_limited','resume',coverage=stats,progress=True)
+        self.assertIn('6 из 17',self.stderr.getvalue())
+
     def test_progress_does_not_report_completion_or_guess_during_local_work(self):
         progress = agent.Progress()
         for fields in (dict(body_planned=0),

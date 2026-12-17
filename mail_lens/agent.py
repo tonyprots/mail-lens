@@ -48,11 +48,14 @@ def _notice(code, resume, *, coverage=None, progress=False):
         print('Сохранён неполный отчёт.', _REASONS[code], file=sys.stderr)
         if progress:
             if coverage.get('interrupted'):
-                print('Проверено заголовков —', coverage.get('examined', 0), file=sys.stderr)
+                print('Проверено заголовков —', coverage.get('headers_unique', coverage.get('examined', 0)),
+                      file=sys.stderr)
             elif 'body_planned' in coverage:
                 print(f"Обработано текстов — {coverage.get('body_processed', 0)} из {coverage['body_planned']}. "
                       f"Из них восстановлено — {coverage.get('resumed', 0)}.", file=sys.stderr)
-            if coverage.get('newsletters_planned'):
+            if (coverage.get('newsletters_planned') and not coverage.get('interrupted')
+                    and coverage.get('body_processed', 0) >= coverage.get('body_planned', 0)
+                    and coverage['newsletters_processed'] < coverage['newsletters_planned']):
                 print('Обработано рассылок —', coverage['newsletters_processed'], 'из',
                       coverage['newsletters_planned'], file=sys.stderr)
     if resume != 'none':
@@ -105,9 +108,9 @@ class Progress:
             stage = 'select'
         else:
             stage = 'headers'
-            done = stats.get('examined', 0)
+            done = stats.get('headers_unique', stats.get('examined', 0))
             total = stats.get('total', 0)
-        # При дублях на соседних страницах число строк может превысить счётчик папок.
+        # После подсчёта писем в папках могли прийти новые.
         if done is not None and done >= total:
             if stage == 'headers':
                 total = 0

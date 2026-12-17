@@ -315,8 +315,8 @@ def read_selected(api, plan, progress=None, *, opt_out=None, checkpoint=None,
     return stats
 
 
-def unique(rows):
-    seen=set()
+def unique(rows, *, seen=None):
+    if seen is None:seen=set()
     for row in rows:
         mid=row.get('id')
         if not mid or mid in seen: continue
@@ -421,7 +421,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     snapshot=totals(folders)
     unknown=any(f['count'] is None for f in folders)
     count=0 if unknown else sum(f['count'] for f in folders)
-    coverage=dict(examined=0,pages=0,partial=False,total=count)
+    coverage=dict(examined=0,headers_unique=0,pages=0,partial=False,total=count)
     if unknown:coverage['total_unknown']=True
     if full:coverage['unlimited']=True
     else:coverage['body_max']=max_bodies
@@ -429,6 +429,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     from .unsubscribe import HeaderLinks
     headers=HeaderLinks() if reserve!=0 else None
     rows=[]
+    all_ids=set()
     interrupted=False
     try:
         for folder in folders:
@@ -443,7 +444,8 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
                     coverage['partial']=True
                     break
                 seen.update(new)
-                rows.extend(batch)
+                rows.extend(unique(batch,seen=all_ids))
+                coverage['headers_unique']=len(rows)
                 coverage['partial']|=partial
                 if progress: progress(coverage.copy())
                 if more:pause(.65)
@@ -452,9 +454,12 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
         coverage.update(partial=True,interrupted=True)
         coverage[failure_code(error)]=True
         interrupted=True
+    del all_ids
+    # Ящик мог пополниться после запроса счётчиков папок.
+    if not unknown and len(rows)>count:coverage['header_count_changed']=True
+    if len(rows)<count:coverage['partial']=True
     if progress: progress(dict(coverage,selecting=True))
-    rows=[templates.redact_booking(row) for row in unique(rows)]
-    coverage['partial'] |= bool(count and count!=len(rows))
+    rows=[templates.redact_booking(row) for row in rows]
     headers_complete=not coverage['partial']
     budget=None if full else max_bodies-reserve
     # Одна классификация для отбора и разбора. Перед самим чтением read_selected

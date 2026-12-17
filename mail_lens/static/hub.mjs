@@ -29,27 +29,29 @@ export function coverageWarning(c){
     ['limited','Достигнут лимит выборки.'],
     ['pagination_unknown','Не удалось проверить, все ли страницы получены.'],
   ].find(([flag])=>c[flag])?.[1]
-  const title=c.interrupted?'Сбор заголовков прерван':c.reading_stopped?'Чтение писем прервано':'Обзор неполный'
-  const progress=[]
-  const step=(label,done,total)=>{
-    if(Number.isSafeInteger(done)&&Number.isSafeInteger(total)&&total>0)progress.push(label+' — '+n(done)+' из '+n(total))
+  const count=v=>Number.isSafeInteger(v)&&v>=0
+  const fraction=(done,total)=>count(done)&&count(total)&&done<total?n(done)+' из '+n(total):''
+  // В старых снимках нет body_processed. Запрос мог не завершиться, поэтому используем только полученные тексты.
+  const bodies=fraction(c.body_processed??c.bodies,c.body_planned)
+  const lists=fraction(c.newsletters_processed,c.newsletters_planned)
+  let progress=''
+  if(c.interrupted){
+    if(count(c.headers_unique))progress='Писем без повторов — '+n(c.headers_unique)+'.'
+  }else if(c.reading_stopped&&bodies){
+    progress=c.body_processed==null?'Получены тексты '+bodies+' выбранных писем.':'Обработано '+bodies+' выбранных писем.'
+  }else if(c.reading_stopped&&lists){
+    progress='Проверено рассылок — '+lists+'.'
+  }else if(c.read_errors){
+    progress='Писем с недоступным текстом — '+n(c.read_errors)+'.'
+  }else if(c.read_status_unknown){
+    progress='Писем без отметки о прочтении — '+n(c.read_status_unknown)+'.'
   }
-  step('Проверено заголовков',c.examined,c.total)
-  step('Обработано писем',c.body_processed,c.body_planned)
-  step('Обработано выпусков рассылок',c.newsletters_processed,c.newsletters_planned)
-  if(c.body_requests!=null&&c.body_processed==null){
-    progress.push('Запросов текста — '+n(c.body_requests))
-    if(c.body_planned)progress.push('Писем в плане — '+n(c.body_planned))
-  }
-  const reused=(c.resumed||0)+(c.resumed_lists||0)
-  if(reused)progress.push('Из предыдущего запуска — '+n(reused))
-  if(c.read_errors)progress.push('Ошибок чтения — '+n(c.read_errors))
-  if(c.read_status_unknown)progress.push('Пропущено писем с неизвестным статусом прочтения — '+n(c.read_status_unknown))
   const resume=c.resume_available?
-    'Сбор можно продолжить в течение суток после сохранения. Запустите обзор с тем же подключением. '+
-      (c.resume_limited?'Сохранилась только часть результатов.':'Полученные данные сохранились в зашифрованном файле.'):
-    c.interrupted||c.reading_stopped?'Позже запустите сбор ещё раз.':''
-  return {title,reason:reason||'Часть писем могла не попасть в итоги.',progress:progress.join(' · '),resume}
+    'Сбор можно продолжить с тем же подключением в течение суток после сохранения.'+
+      (c.resume_limited?' Сохранилась только часть результатов.':''):''
+  const fallback=c.interrupted?'Список писем загружен не полностью.':
+    c.reading_stopped?'Программа не успела проверить все письма.':'Часть писем могла не попасть в итоги.'
+  return {title:'Обзор неполный',reason:reason||(!progress?fallback:''),progress,resume}
 }
 
 export function dots(values,asof){

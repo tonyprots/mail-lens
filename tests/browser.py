@@ -178,6 +178,8 @@ def check_corrections(browser,output=None):
             path=Path(folder)/'overview.html'
             path.write_text(render_html(sample),encoding='utf-8')
             page.goto(path.as_uri())
+            assert page.inner_text('.coverage-warning').strip()=='Обзор неполный'
+            page.click('.coverage-warning summary')
             warning=page.inner_text('.coverage-warning')
             assert '5 из 21' in warning and 'ограничила' in warning and 'в течение суток' in warning
             assert page.evaluate("""async()=>{const img=new Image();img.src=document.querySelector('link[rel=icon]').href
