@@ -102,6 +102,78 @@ class MailAttachments(unittest.TestCase):
                 attachments.attach_available(self.item, reply)
         self.assertNotIn('_attachment_texts', self.item)
 
+    def test_missing_source_has_no_file_details_and_clears_after_retry(self):
+        stub = dict(content_type='application/pdf', file_name='ticket.pdf')
+        for files in ([], [stub], [dict(stub, text='   ', download_link=None)]):
+            with self.subTest(files=files):
+                item = self.item.copy()
+                attachments.attach_available(item, dict(attachments=files))
+                self.assertEqual(item, dict(self.item, _attachment_missing=True, _attachment_no_source=True))
+                attachments.attach_available(item, dict(attachments=files),
+                                            meta=dict(is_read=True, attachments=[self.file]))
+                self.assertEqual(item, dict(self.item, _attachment_texts=(self.file['extracted_text'],)))
+        attachments.attach_available(self.item, dict(attachments=[dict(content_type='image/png')]))
+        self.assertNotIn('_attachment_missing', self.item)
+
+    def test_missing_reader_only_for_usable_pdf_sources(self):
+        pdf = dict(content_type='application/pdf', size=12, file_name='ticket.pdf')
+        link = dict(method='GET', href='https://'+attachments._HOST+'/ticket?sig=test')
+        with patch.object(attachments, '_pdftotext', return_value=None), \
+                patch.object(attachments, 'HTTPSConnection') as connect:
+            for file in (dict(pdf, download_link=link), dict(pdf, content_base64='JVBERi0xLjQK')):
+                item = self.item.copy()
+                attachments.attach_available(item, dict(attachments=[file]))
+                self.assertEqual(item, dict(self.item, _attachment_missing=True, _attachment_no_reader=True))
+                attachments.attach_available(item, self.reply)
+                self.assertEqual(item, dict(self.item, _attachment_texts=(self.file['extracted_text'],)))
+            for file in (dict(pdf, download_link=dict(link, method='POST')),
+                         dict(pdf, content_base64='bad!'), dict(pdf, content_base64='YWJj')):
+                item = self.item.copy()
+                attachments.attach_available(item, dict(attachments=[file]))
+                self.assertEqual(item, dict(self.item, _attachment_missing=True, _attachment_unavailable=True))
+            connect.assert_not_called()
+
+    def test_incomplete_descriptors_share_sources_only_for_the_same_file(self):
+        from unittest.mock import Mock
+        from mail_lens.yandex import _GET
+        stub = dict(content_type='application/pdf', file_name='ticket.pdf', hid='1.1')
+        api = Mock(_tools={_GET: {}})
+        api._call.return_value = dict(is_read=True, attachments=[dict(self.file, hid='1.1')])
+        initial = dict(stub, download_link=dict(method='GET'))
+        attachments.attach_available(self.item, dict(attachments=[initial, stub]), api=api)
+        api._call.assert_called_once()
+        self.assertEqual(self.item['_attachment_texts'], (self.file['extracted_text'],))
+        self.assertNotIn('_attachment_missing', self.item)
+        other = dict(stub, hid='1.2')
+        attachments.attach_available(self.item, dict(attachments=[stub, other]), api=api)
+        self.assertTrue(self.item['_attachment_missing'] and self.item['_attachment_no_source'])
+
+    def test_failed_or_empty_pdf_is_separate_from_a_missing_source(self):
+        file = dict(content_type='application/pdf', file_name='empty.pdf', content_base64='JVBERi0xLjQK')
+        missing = dict(content_type='application/pdf', file_name='other.pdf')
+        with patch.object(attachments, '_pdftotext', return_value='test'), \
+                patch.object(attachments, '_extract_pdf', return_value='  \n') as extract:
+            item = self.item.copy()
+            attachments.attach_available(item, dict(attachments=[file, file, missing, self.file]))
+            extract.assert_called_once()
+            self.assertEqual(item, dict(self.item, _attachment_texts=(self.file['extracted_text'],),
+                                        _attachment_missing=True, _attachment_unavailable=True,
+                                        _attachment_no_source=True))
+            attachments.attach_available(item, self.reply)
+            self.assertEqual(item, dict(self.item, _attachment_texts=(self.file['extracted_text'],)))
+
+    def test_prefer_text_over_a_duplicate_link_and_keep_distinct_tickets(self):
+        stub = dict(content_type='application/pdf', file_name='ticket.pdf')
+        linked = dict(stub, hid='1.1', size=12, download_link=dict(
+            method='GET', href='https://'+attachments._HOST+'/ticket?sig=test'))
+        extra = dict(is_read=True, attachments=[dict(self.file, hid='1.1'), dict(self.file, hid='1.2',
+                                                              extracted_text='Visit date: 28 May 2026')])
+        with patch.object(attachments, '_download', return_value=b'') as download:
+            attachments.attach_available(self.item, dict(attachments=[stub, linked]), meta=extra)
+            download.assert_not_called()
+        self.assertNotIn('_attachment_missing', self.item)
+        self.assertEqual(self.item['_attachment_texts'], ('Visit date: 27 May 2026', 'Visit date: 28 May 2026'))
+
     def test_only_the_mail_service_can_supply_a_pdf_download(self):
         from http.client import HTTPSConnection
         data = b'%PDF-1.6\nexample'
@@ -124,6 +196,7 @@ class MailAttachments(unittest.TestCase):
             response.status = 302
             attachments.attach_available(self.item, self.reply)
             self.assertNotIn('_attachment_texts', self.item)
+            self.assertTrue(self.item['_attachment_unavailable'])
             self.assertEqual(conn.request.call_count, 1)
             response.status = 200
             response.getheader.side_effect = lambda name, *args: {'Content-Type': 'application/pdf'}.get(name)
@@ -136,6 +209,7 @@ class MailAttachments(unittest.TestCase):
             self.assertEqual(conn.request.call_args.kwargs['headers'], {'Accept': 'application/pdf'})
             self.assertEqual(self.item['_attachment_texts'], ('Your museum ticket',))
             self.assertNotIn('_attachment_missing', self.item)
+            self.assertNotIn('_attachment_unavailable', self.item)
 
 
 class SupplementTests(unittest.TestCase):

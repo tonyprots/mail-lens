@@ -131,6 +131,7 @@ class Checkpoint:
             self.path = folder/(name+'.part')
             self.stream = _private_stream(self.path)
             self._open(client)
+            self.initial_size = os.fstat(self.stream.fileno()).st_size
         except (OSError,ValueError,ImportError):
             self.failed = True
             self.close()
@@ -168,6 +169,8 @@ class Checkpoint:
 
     def _marker(self, row, kind):
         fields = [kind,*(row.get(k,'') for k in ('id','date','sender','subject','attachment'))]
+        if row.get('is_read') is False:
+            fields.append('unread')
         return hmac.digest(self.secret,json.dumps(fields).encode(),'sha256')
 
     def _lookup(self, row, kind):
@@ -215,6 +218,8 @@ class Checkpoint:
                     pass
 
     def record(self,row,known):
+        if row.get('is_read') is False and row.get('_unread_verified') is not True:
+            return
         if row.get('medical') or health.is_health(row) or templates._PRIVATE.search(row['text']):
             self.limited = True
             return
@@ -240,6 +245,10 @@ class Checkpoint:
             self.index.pop(self._marker(row,'body'),None)
             return False
         row.update(fields)
+        # Повторяем запрос пропавшего текста один раз при новом запуске.
+        # Сохранённые вложения по-прежнему доступны, даже если сеть оборвётся.
+        if fields.get('_body_unavailable') and self.index[self._marker(row,'body')][0] < self.initial_size:
+            row['_retry_body'] = True
         if links and known is not None:
             domain = newsletters.address(row['sender']).partition('@')[2]
             known[row['id'],domain] = tuple(links)

@@ -2,6 +2,8 @@
 import io
 import json
 import os
+import ssl
+import subprocess
 import tempfile
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
@@ -9,7 +11,7 @@ from pathlib import Path
 from unittest.mock import ANY, patch
 
 from mail_lens import __main__ as cli
-from mail_lens import agent
+from mail_lens import agent, connection
 from mail_lens.intake import InputError
 from mail_lens.yandex import YandexError
 
@@ -23,6 +25,7 @@ class AgentStartTests(unittest.TestCase):
         self.addCleanup(guard.close)
         self.server = guard.enter_context(patch.object(cli, 'start'))
         self.connect = guard.enter_context(patch.object(agent, 'agent_connection'))
+        self.https = guard.enter_context(patch('http.client.HTTPSConnection'))
         self.scan = guard.enter_context(patch.object(agent, 'scan'))
         self.save = guard.enter_context(patch.object(agent, 'save_report'))
         self.open = guard.enter_context(patch.object(agent.webbrowser, 'open', return_value=True))
@@ -56,6 +59,28 @@ class AgentStartTests(unittest.TestCase):
         self.save.assert_called_once_with(self.scan.return_value, output=self.path)
         self.open.assert_called_once_with(self.path.as_uri())
 
+    def test_skip_unread_is_forwarded_to_the_collector(self):
+        self.launch('--agent','--skip-unread')
+        self.assertTrue(self.scan.call_args.kwargs['skip_unread'])
+
+    def test_skip_unread_is_explained_before_manual_input(self):
+        with patch.object(agent, 'prompt_connection') as prompt:
+            self.launch('--start', '--choose-account', '--skip-unread')
+        prompt.assert_called_once_with(None, skip_unread=True)
+
+    def test_verification_emits_only_counts_after_saving(self):
+        coverage = dict(amounts_matched=7, orders_conflict=2, dates_unknown=4,
+                        amounts_unknown=-1, orders_matched=_PRIVATE, dates_conflict=True, extra=5)
+        self.scan.return_value['coverage'] = coverage
+        self.launch('--agent')
+        self.assertEqual(self.stderr.getvalue().splitlines(), [
+            'MAIL_LENS_VERIFY amounts_matched=7 dates_unknown=4 orders_conflict=2'])
+        coverage['evidence_failed'] = True
+        self.launch('--start')
+        self.assertEqual(self.stderr.getvalue().splitlines()[-1], 'MAIL_LENS_VERIFY evidence_failed=1')
+        self.launch('--start', '--no-progress')
+        self.assertEqual(len(self.stderr.getvalue().splitlines()), 2)
+
     def test_cancel_from_the_file_never_falls_back_to_saved_access_or_import(self):
         with patch.object(agent, 'prompt_connection', side_effect=SystemExit), self.assertRaises(SystemExit):
             self.launch()
@@ -76,9 +101,45 @@ class AgentStartTests(unittest.TestCase):
         with patch.object(agent, 'prompt_connection') as prompt:
             self.launch('--start')
         self.connect.assert_called_once_with()
+        self.https.assert_not_called()
         prompt.assert_not_called()
         self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True,progress=ANY,template_hints=set())
         self.open.assert_called_once_with(self.path.as_uri())
+
+    def test_unavailable_cli_or_hidden_header_does_not_trigger_a_login(self):
+        config = {'name': 'yandex_mail', 'enabled': True, 'transport': {
+            'type': 'streamable_http', 'url': 'https://mcp.360.yandex.net/v1/mail/mcp',
+            'http_headers': {'Authorization': 'OAuth ***'}}}
+        self.connect.side_effect = connection.agent_connection
+        with patch.object(agent, 'prompt_connection') as prompt, \
+                patch.object(connection.shutil, 'which', return_value='test-cli'), \
+                patch.object(connection.subprocess, 'run', side_effect=[
+                    subprocess.TimeoutExpired('test-cli', 25, output=_PRIVATE),
+                    subprocess.CompletedProcess([], 1, b'', _PRIVATE.encode()),
+                    subprocess.CompletedProcess([], 0, json.dumps(config).encode(), b'')]):
+            for code in ('connection_check_failed', 'connection_check_failed', 'connection_invalid'):
+                self.stderr.seek(0)
+                self.stderr.truncate()
+                with self.subTest(code=code), self.assertRaises(SystemExit):
+                    self.launch('--start')
+                self.assertIn(f'MAIL_LENS_FAILED {code} none', self.stderr.getvalue())
+        prompt.assert_not_called()
+        self.https.assert_not_called()
+        self.scan.assert_not_called()
+
+    def test_missing_configuration_prompts_only_in_start_mode(self):
+        self.connect.side_effect = connection.agent_connection
+        with patch.object(agent, 'prompt_connection') as prompt, \
+                patch.object(connection.shutil, 'which', return_value=None):
+            with self.assertRaises(SystemExit):
+                self.launch('--agent')
+            self.assertIn('MAIL_LENS_FAILED connection_unavailable none', self.stderr.getvalue())
+            prompt.assert_not_called()
+            self.https.assert_not_called()
+            self.launch('--start')
+        prompt.assert_called_once_with(None)
+        self.scan.assert_called_once()
+        self.https.return_value.connect.assert_called_once_with()
 
     def test_long_scan_reports_safe_counts_and_stage_estimates_each_minute(self):
         def scan(client, *, progress, **options):
@@ -124,6 +185,64 @@ class AgentStartTests(unittest.TestCase):
             'MAIL_LENS_PROGRESS headers 20 4 20 20',
             'MAIL_LENS_PROGRESS headers 20 - 20 80',
         ])
+
+    def test_chat_timer_keeps_the_same_interval_across_stage_changes(self):
+        def scan(client, *, progress, **options):
+            self.assertEqual(progress.interval, 12 * 60)
+            return self.scan.return_value
+        self.scan.side_effect = scan
+        self.launch('--start', '--chat-progress')
+        self.launch('--agent', '--chat-progress')
+        self.assertNotIn('MAIL_LENS_PROGRESS',self.stderr.getvalue())
+        for args in [('--chat-progress',), ('--start','--chat-progress','--no-progress')]:
+            with self.assertRaises(SystemExit):
+                self.launch(*args)
+        with patch.object(agent, 'monotonic', return_value=0) as clock:
+            p=agent.Progress(chat=True)
+            def wait(seconds):
+                self.assertEqual(seconds,720)
+                clock.return_value += seconds
+                p(dict(total=24000,headers_unique=6000) if clock.return_value==720 else
+                  dict(body_processed=5,body_planned=50))
+                return clock.return_value>1440
+            with patch.object(p.stop,'wait',side_effect=wait):
+                p.watch()
+        self.assertEqual([s for s in self.stderr.getvalue().splitlines() if s.startswith('MAIL_LENS_PROGRESS')],[
+            'MAIL_LENS_PROGRESS headers 25 - 6000 0','MAIL_LENS_PROGRESS texts 10 - 5 0'])
+
+    def test_selection_reports_real_progress_without_mail_data(self):
+        with patch.object(agent, 'monotonic', return_value=0) as clock:
+            p=agent.Progress()
+            p(dict(selecting=True,selection_processed=0,selection_total=10000))
+            clock.return_value=60
+            p(dict(selecting=True,selection_processed=2500,selection_total=10000,subject=_PRIVATE))
+            p.emit()
+        self.assertEqual(self.stderr.getvalue().strip(),'MAIL_LENS_PROGRESS select 25 3 2500 0')
+
+    def test_missing_files_use_their_own_progress_before_new_texts(self):
+        with patch.object(agent, 'monotonic', return_value=0) as clock:
+            p=agent.Progress(chat=True)
+            saved=dict(body_processed=70,body_planned=100)
+            p(dict(saved,files_processed=0,files_planned=30))
+            clock.return_value=60
+            p(dict(saved,files_processed=10,files_planned=30))
+            p.emit()
+            p(saved)
+            p.emit()
+        self.assertEqual(self.stderr.getvalue().splitlines(),[
+            'MAIL_LENS_PROGRESS files 33 2 10 0','MAIL_LENS_PROGRESS texts 70 - 70 0'])
+
+    def test_schema_failure_explains_the_stage_without_sending_the_server_reply(self):
+        self.scan.return_value['coverage']=dict(body_planned=3000,body_processed=420,resumed=110,
+            partial=True,reading_stopped=True,schema_failed=True,schema_at_identity=True,
+            schema_reason_items_multiple=True,schema_reason_id_conflict=_PRIVATE,**{'schema_reason_'+_PRIVATE:True})
+        with self.assertRaises(SystemExit) as exc:
+            self.launch('--agent')
+        self.assertEqual(exc.exception.code,3)
+        self.assertIn('MAIL_LENS_SCHEMA identity',self.stderr.getvalue())
+        self.assertIn('MAIL_LENS_SCHEMA_REASON items_multiple',self.stderr.getvalue())
+        self.assertNotIn('id_conflict',self.stderr.getvalue())
+        self.assertNotIn('обновлен',self.stderr.getvalue().lower())
 
     def test_header_progress_and_stop_notice_use_distinct_message_count(self):
         progress=agent.Progress()
@@ -187,11 +306,41 @@ class AgentStartTests(unittest.TestCase):
         self.scan.assert_called_once_with(prompt.return_value, max_bodies=None, link=True, unsubscribe=True,progress=ANY,template_hints=set())
         self.open.assert_called_once_with(self.path.as_uri())
 
+    def test_bad_certificate_aborts_before_any_login_or_request(self):
+        self.connect.side_effect = connection.MissingConnection(_PRIVATE)
+        handshake = self.https.return_value
+        handshake.connect.side_effect = ssl.SSLCertVerificationError(_PRIVATE)
+        with patch.object(agent, 'prompt_connection') as prompt:
+            for args in ([], ['--start'], ['--start', '--choose-account']):
+                self.stderr.seek(0)
+                self.stderr.truncate()
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    self.launch(*args)
+                self.assertIn('MAIL_LENS_FAILED certificate_failed none', self.stderr.getvalue())
+        self.assertEqual(handshake.close.call_count, 3)
+        self.assertEqual(self.https.call_args.args, ('mcp.360.yandex.net',))
+        self.assertTrue(self.https.call_args.kwargs['context'].check_hostname)
+        self.assertGreater(self.https.call_args.kwargs['timeout'], 0)
+        handshake.request.assert_not_called()
+        prompt.assert_not_called()
+        self.scan.assert_not_called()
+
+    def test_offline_error_aborts_login_and_is_distinct_from_a_bad_certificate(self):
+        self.https.return_value.connect.side_effect = TimeoutError(_PRIVATE)
+        with patch.object(agent, 'prompt_connection') as prompt, self.assertRaises(SystemExit):
+            self.launch('--start', '--choose-account')
+        self.assertIn('MAIL_LENS_FAILED connection_failed none', self.stderr.getvalue())
+        prompt.assert_not_called()
+        self.scan.assert_not_called()
+
     def test_start_prompts_before_reading_and_keeps_the_requested_limit(self):
-        self.connect.side_effect = InputError(_PRIVATE)
+        self.connect.side_effect = connection.MissingConnection(_PRIVATE)
         with patch.object(agent, 'prompt_connection') as prompt:
             self.launch('--start', '--texts', '0', '--no-open', '--output', str(self.path))
         prompt.assert_called_once_with(0)
+        self.https.return_value.connect.assert_called_once_with()
+        self.https.return_value.close.assert_called_once_with()
+        self.https.return_value.request.assert_not_called()
         self.connect.assert_called_once_with()
         self.scan.assert_called_once_with(prompt.return_value, max_bodies=0, link=True, unsubscribe=True,progress=ANY)
         self.save.assert_called_once_with(self.scan.return_value, output=self.path)

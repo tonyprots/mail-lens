@@ -586,9 +586,12 @@ async function open(){
   if(!key)return finish(expired)
   const response=await send({open:true})
   if(!response.ok)return finish(expired)
-  const {seconds,texts}=await response.json()
+  const {seconds,texts,skip_unread,attachments}=await response.json()
   let scope='Программа запросит только заголовки. В них могут быть фрагменты писем.'
-  if(texts===null)scope='Программа проверит заголовки за все годы. Откроет только прочитанные письма от сервисов и по одному прочитанному выпуску каждой рассылки. Чтобы продолжить после сбоя, она может временно сохранить тексты на этом компьютере в зашифрованном виде.'
+  if(texts===null)scope='Программа проверит заголовки за все годы, письма от сервисов и по одному прочитанному выпуску каждой рассылки. '+
+    (skip_unread?'Тексты непрочитанных писем пропустит. ':'Непрочитанные письма от сервисов проверит только при сохранении статуса. ')+
+    (attachments===false?'Вложения пропустит. ':'Для билетов и броней может загрузить PDF и разобрать их на компьютере. ')+
+    'Для продолжения после сбоя она может временно сохранить тексты на компьютере в зашифрованном виде.'
   else if(texts>0)scope='Программа запросит заголовки. Из писем от сервисов и выпусков рассылок, которые вы уже прочитали, откроет не больше '+texts+'.'
   document.querySelector('#scope').textContent=scope
   timer=setTimeout(()=>finish(expired),seconds*1000)
@@ -625,10 +628,12 @@ class _PromptHandler(Handler):
 
 class _Prompt(App):
     """Один ввод в системном браузере. В этом режиме нет доступа к API обзора."""
-    def __init__(self, texts, *, api=YandexMail):
+    def __init__(self, texts, *, api=YandexMail, skip_unread=False, attachments=True):
         super().__init__(api=api)
         self.RequestHandlerClass = _PromptHandler
         self.texts = texts
+        self.skip_unread = skip_unread
+        self.attachments = attachments
         self.deadline = time.monotonic() + _PROMPT_TTL
         self.ready = threading.Event()
         self.connection = None
@@ -643,7 +648,12 @@ class _Prompt(App):
                 raise InputError('Окно подключения закрыто.')
             self.last = time.monotonic()
             if body == {'open': True}:
-                return {'seconds': max(0, int(self.deadline - self.last)), 'texts': self.texts}
+                scope = {'seconds': max(0, int(self.deadline - self.last)), 'texts': self.texts}
+                if self.skip_unread:
+                    scope['skip_unread'] = True
+                if not self.attachments:
+                    scope['attachments'] = False
+                return scope
             if set(body) == {'token'}:
                 token = body.pop('token')
                 if not isinstance(token, str) or not re.fullmatch(r'[a-zA-Z0-9._~+/=-]{20,4096}', token):
@@ -655,9 +665,9 @@ class _Prompt(App):
             return {}
 
 
-def prompt_connection(texts):
+def prompt_connection(texts, *, skip_unread=False, attachments=True):
     """Перед обращением к Почте закрываем порт и отдаём клиент вызывающему коду."""
-    with _Prompt(texts) as app, _browser_address(app) as address:
+    with _Prompt(texts, skip_unread=skip_unread, attachments=attachments) as app, _browser_address(app) as address:
         worker = threading.Thread(target=app.serve_forever, args=(.1,), daemon=True)
         worker.start()
         try:

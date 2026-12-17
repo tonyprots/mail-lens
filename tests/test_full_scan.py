@@ -59,6 +59,98 @@ class Inbox:
 
 
 class FullScanTests(unittest.TestCase):
+    def test_full_scan_reads_recent_repeat_tickets_before_old_unique_templates(self):
+        rows = [header(32001, DAY, 'Ваш билет на поезд', 'notice@rzd.ru'),
+                header(32002, '2026-12-10', 'Ваш билет на поезд', 'notice@rzd.ru'),
+                header(32003, OLD, 'Маршрутная квитанция', 'notice@airfrance.com'),
+                header(32004, OLD, 'Отмена бронирования', 'notice@booking.com')]
+        api = Inbox(rows, {row['id']: 'Документ' for row in rows})
+        api.scan(None)
+        self.assertEqual(api.read, ['32004', '32001', '32002', '32003'])
+        self.assertEqual([row['id'] for row in mailbox.shortlist(rows, 3)],
+                         ['32004', '32001', '32003'])
+
+    def test_selection_counts_headers_including_excluded_messages(self):
+        rows=[header(i,sender='person@gmail.example') for i in range(31001,32002)]
+        progress=[]
+        mailbox.scan(Inbox(rows,{}),today=DAY,max_bodies=0,progress=progress.append,pause=lambda _:None)
+        ticks=[(s['selection_processed'],s['selection_total']) for s in progress if 'selection_processed' in s]
+        self.assertGreater(len(ticks),2)
+        self.assertEqual(ticks[0],(0,len(rows)))
+        self.assertEqual(ticks[-1],(len(rows),len(rows)))
+        self.assertEqual(ticks,sorted(set(ticks)))
+
+    def test_one_unfamiliar_body_does_not_stop_the_rest_or_pollute_the_report(self):
+        rows=[header(i) for i in range(31001,31005)]
+        inbox=Inbox(rows,{'31001':ride(87001),'31002':{'unknown':'UNTRUSTED_DATA'},
+                          '31003':ride(87003),'31004':ride(87004)})
+        data=inbox.scan(None)
+        self.assertEqual(len(inbox.read),4)
+        self.assertEqual(len(data['cityRides']),3)
+        self.assertNotIn('UNTRUSTED_DATA',str(data))
+        c=data['coverage']
+        self.assertEqual((c['body_processed'],c['read_errors'],c['schema_skipped']),(4,1,1))
+        self.assertTrue(c['partial'] and c['schema_at_body_shape'])
+        self.assertFalse(c['reading_stopped'])
+
+    def test_repeated_unknown_shapes_stop_before_wasting_quota(self):
+        rows=[header(i) for i in range(31001,31005)]
+        inbox=Inbox(rows,{r['id']:{'unexpected':True} for r in rows})
+        c=inbox.scan(None)['coverage']
+        self.assertEqual(len(inbox.read),3)
+        self.assertTrue(c['reading_stopped'] and c['schema_failed'])
+        self.assertEqual(c['schema_skipped'],3)
+
+    def test_text_parts_are_not_separate_messages_or_a_reason_to_accept_partial_text(self):
+        rows=[header(i) for i in (31001,31002)]
+        for parts in (['a','b'],[{'type':'text','text':'a'},{'type':'text','text':'b'}]):
+            inbox=Inbox(rows,{'31001':parts,'31002':ride(81002)})
+            c=inbox.scan(None)['coverage']
+            self.assertEqual(inbox.read,['31001','31002'])
+            self.assertFalse(c['reading_stopped'])
+            self.assertTrue(c['partial'])
+            self.assertEqual((c['bodies'],c['schema_skipped']),(1,1))
+        for parts in (['a',{'id':31002,'text':'b'}], [{'id':31001},{'id':31002}]):
+            inbox=Inbox(rows,{'31001':parts,'31002':ride(81002)})
+            c=inbox.scan(None)['coverage']
+            self.assertTrue(c['reading_stopped'] and c['schema_at_identity'])
+            self.assertEqual(inbox.read,['31001'])
+
+    def test_multiple_read_items_are_discarded_without_losing_the_queue(self):
+        rows=[header(i) for i in range(31001,31007)]
+        ambiguous={'items':[{'text':'PRIVATE_A'},{'text':'PRIVATE_B'}]}
+        inbox=Inbox(rows,{r['id']:ambiguous for r in rows})
+        c=inbox.scan(None)['coverage']
+        self.assertEqual((len(inbox.read),c['body_processed'],c['schema_skipped']),(3,3,3))
+        self.assertTrue(c['reading_stopped'] and c['schema_failed'])
+        inbox=Inbox(rows,{r['id']:ride(81001) if i in (2,5) else ambiguous for i,r in enumerate(rows)})
+        data=inbox.scan(None)
+        c=data['coverage']
+        self.assertEqual((c['body_processed'],c['schema_skipped'],c['bodies']),(6,4,2))
+        self.assertFalse(c['reading_stopped'])
+        self.assertTrue(c['partial'] and c['schema_reason_items_multiple'])
+        self.assertNotIn('PRIVATE',json.dumps(data))
+
+    def test_multiple_items_cannot_hide_bad_identity_status_access_or_quota(self):
+        rows=[header(i) for i in (31001,31002)]
+        for value,flag in [({'id':'31002'},'schema_reason_id_conflict'),
+                           ({'metadata':{'mail_id':None}},'schema_reason_id_invalid'),
+                           ({'seen':False},'schema_reason_status_conflict'),
+                           ({'code':403},'access_denied'),({'result':{'status':429}},'rate_limited')]:
+            with self.subTest(value=value):
+                inbox=Inbox(rows,{'31001':{'items':[{'text':'first'},value]},'31002':ride(81002)})
+                c=inbox.scan(None)['coverage']
+                self.assertEqual(inbox.read,['31001'])
+                self.assertTrue(c['reading_stopped'] and c[flag])
+                self.assertNotIn('schema_skipped',c)
+
+    def test_a_wrong_message_id_remains_fatal(self):
+        rows=[header(i) for i in (31001,31002)]
+        inbox=Inbox(rows,{'31001':{'id':31002,'text':ride(81001)},'31002':ride(81002)})
+        c=inbox.scan(None)['coverage']
+        self.assertEqual(len(inbox.read),1)
+        self.assertTrue(c['reading_stopped'] and c['schema_failed'] and c['schema_at_identity'])
+
     def test_header_progress_counts_unique_ids_and_preserves_folder_snapshot(self):
         class ChangingInbox(Inbox):
             def _call(self,name,args):

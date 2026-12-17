@@ -270,7 +270,12 @@ def read(message: dict) -> list[Observation]:
     action = _action(subject, body)
     route = None
     if vendor == 'rzd.ru':
-        from .rail import reference,refund_notice,subject_route
+        from .rail import reference, refund_exception, refund_notice, subject_route
+        outcome = refund_exception(subject, body)
+        if outcome == 'denied':
+            return []
+        if outcome == 'review':
+            action = 'review'
         order = reference(text) or order
         route = subject_route(subject)
         if action=='planned' and refund_notice(subject):

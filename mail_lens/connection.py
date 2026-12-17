@@ -1,21 +1,55 @@
 """Запуск по явному запросу из чата, без передачи писем и секрета в контекст модели."""
+import http.client
 import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
+from contextlib import closing
 from pathlib import Path
 from .intake import InputError
-from .yandex import YandexMail, _TOOLS
+from .yandex import CertificateError, TemporaryError, YandexMail, _HOST, _TOOLS, _mail_tls_context
 
 _ENDPOINT = b'https://mcp.360.yandex.net/v1/mail/mcp'
-_FAIL = 'Не удалось использовать подключение yandex_mail в Claude Code. Откройте настройки Почты в приложении.'
-_AGENT_FAIL = 'Не удалось использовать подключение из чата. Подключите Яндекс Почту в локальном окне.'
 _ABSENT = b"Error: No MCP server named 'yandex_mail' found."
+CONNECTION_MESSAGES = {
+    'connection_check_failed': 'Не удалось проверить yandex_mail. Повторите запуск, когда команда агента '
+                               'станет доступна. Получать новый токен не нужно.',
+    'connection_invalid': 'Проверьте, включено ли yandex_mail и доступен ли программе заголовок OAuth. '
+                          'Для разового входа можно попросить агента «Хочу выбрать ящик сам».',
+}
 _MAIL_ENV = (
     'YANDEX_MAIL_AUTHORIZATION', 'YANDEX_MAIL_OAUTH_TOKEN', 'YANDEX_MAIL_TOKEN',
     'YANDEX_360_MAIL_AUTHORIZATION', 'YANDEX_360_MAIL_OAUTH_TOKEN', 'YANDEX_360_MAIL_TOKEN',
 )
+
+
+class MissingConnection(InputError):
+    """Команда агента отсутствует или явно подтвердила отсутствие yandex_mail."""
+
+
+class ConnectionProblem(InputError):
+    """Подключение могло сохраниться. Не запрашиваем повторный вход при сбое проверки."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(CONNECTION_MESSAGES[code])
+
+
+def check_mail_tls():
+    """До ручного ввода проверяем только TLS. Запрос HTTP и токен не отправляются."""
+    try:
+        context = _mail_tls_context()
+    except OSError:
+        raise CertificateError() from None
+    try:
+        with closing(http.client.HTTPSConnection(_HOST, timeout=10, context=context)) as client:
+            client.connect()
+    except ssl.SSLCertVerificationError:
+        raise CertificateError() from None
+    except OSError:
+        raise TemporaryError('Не удалось установить соединение с Почтой.') from None
 
 
 def _unique_fields(pairs):
@@ -70,34 +104,45 @@ def agent_connection() -> YandexMail:
             proc = subprocess.run([cli, 'mcp', 'get', 'yandex_mail', '--json'], cwd=Path.home(),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=25, check=False)
-            if proc.returncode == 0:
-                return YandexMail(_codex_token(proc.stdout))
-            # Любой иной сбой может скрывать уже настроенный аккаунт.
-            errors = proc.stderr.strip().splitlines()
-            if (proc.returncode != 1 or proc.stdout.strip() or not errors or errors[-1] != _ABSENT
-                    or any(not line.startswith(b'WARNING:') for line in errors[:-1])):
-                raise ValueError()
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        raise ConnectionProblem('connection_check_failed') from None
+    if not cli:
         return claude_connection()
-    except (OSError, ValueError, TypeError, RecursionError, subprocess.TimeoutExpired):
-        raise InputError(_AGENT_FAIL) from None
+    if proc.returncode == 0:
+        try:
+            return YandexMail(_codex_token(proc.stdout))
+        except (ValueError, TypeError, RecursionError):
+            raise ConnectionProblem('connection_invalid') from None
+    # Любой иной сбой может скрывать уже настроенный аккаунт.
+    errors = proc.stderr.strip().splitlines()
+    if (proc.returncode != 1 or proc.stdout.strip() or not errors or errors[-1] != _ABSENT
+            or any(not line.startswith(b'WARNING:') for line in errors[:-1])):
+        raise ConnectionProblem('connection_check_failed')
+    return claude_connection()
 
 
 def claude_connection():
     # Только известный сервер. Не читаем файлы произвольных проектов и не запускаем
     # команды, указанные в конфигурации MCP. Ответ CLI и stderr не журналируются.
-    cli=shutil.which('claude')
-    if not cli:
-        raise InputError(_FAIL)
     try:
-        proc=subprocess.run([cli,'mcp','get','yandex_mail'],cwd=Path.home(),
-                            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                            timeout=25,check=False,env=dict(os.environ,NO_COLOR='1'))
-    except (OSError,subprocess.TimeoutExpired):
-        raise InputError(_FAIL) from None
+        cli=shutil.which('claude')
+        if cli:
+            proc=subprocess.run([cli,'mcp','get','yandex_mail'],cwd=Path.home(),
+                                stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                timeout=25,check=False,env=dict(os.environ,NO_COLOR='1'))
+    except (OSError,ValueError,subprocess.TimeoutExpired):
+        raise ConnectionProblem('connection_check_failed') from None
+    if not cli:
+        raise MissingConnection('Команда Claude Code недоступна.')
     raw=proc.stdout
+    if proc.returncode:
+        response = (raw + b'\n' + (proc.stderr or b'')).strip()
+        if proc.returncode == 1 and response in (_ABSENT, b'No MCP server found with name: yandex_mail'):
+            raise MissingConnection('В Claude Code нет подключения yandex_mail.')
+        raise ConnectionProblem('connection_check_failed')
     urls=re.findall(rb'(?im)^[ \t]*(?:url|server url)[ \t]*:[ \t]*(\S+)[ \t\r]*$',raw)
     headers=re.findall(rb'(?im)^[ \t]*Authorization[ \t]*:[ \t]*([^\r\n]*)',raw)
     auth=re.fullmatch(rb'(?i)OAuth[ \t]+([a-z0-9._~+/\-=]{20,4096})[ \t]*',headers[0]) if len(headers)==1 else None
-    if proc.returncode or urls!=[_ENDPOINT] or not auth:
-        raise InputError(_FAIL)
+    if urls!=[_ENDPOINT] or not auth:
+        raise ConnectionProblem('connection_invalid')
     return YandexMail(auth[1].decode('ascii'))

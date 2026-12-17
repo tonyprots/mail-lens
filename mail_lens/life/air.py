@@ -29,10 +29,29 @@ _CARD_COLUMN = re.compile(r' +(?=(?:from|to|date|departure(?: time| date)?|arriv
 _NOT_DEPARTURE = re.compile(r'^(?:начало посадки|окончание посадки|посадка|выход|регистрация|'
                             r'gate|boarding(?! (?:pass|card))|check[ -]in|security|seat)\b',re.I)
 _SHORT_DATE = re.compile(r'(?<!\w)\d\d?[ .-]*[a-zа-яё]{3,10}\.?(?!\w|[ ,.-]*\d{4})',re.I)
+_SHORT_COLUMNS = re.compile(rf'({_SHORT_DATE.pattern})(?: +({_SHORT_DATE.pattern}))?',re.I)
 _CODES_LINE = re.compile(r'^([A-Z]{3})[ /|]+([A-Z]{3})(?= |$)')
 _NAMED_AIRPORT = re.compile(r"[\w .,'’‐‑-]{2,62}?\(([A-Z]{3})\)")
 _NAMED_PAIR = re.compile(_NAMED_AIRPORT.pattern+' '+_NAMED_AIRPORT.pattern)
 _DEPARTURE_HEADER = re.compile(r'\b(?:рейс|flight)\b.*\b(?:дата|date)\b.*\b(?:вылет|отправление|departure)\b',re.I)
+_FLIGHT_NOTICE = re.compile(r"(?:details (?:of|on) )?your flight to ([^()\d\n]{2,64}) "
+                            r"\((\d\d?)/(\d\d?)/(\d{4})\)", re.I)
+
+
+def notice_conflicts(subject, city, start, end):
+    """Дату рейса в теме сверяем в обоих порядках. Саму дату из темы не подставляем."""
+    from .international import known_town
+    match = _FLIGHT_NOTICE.fullmatch(' '.join(subject[:512].split()))
+    if not match or not start or not city or known_town(match[1]) != city:
+        return False
+    first, second, year = map(int, match.groups()[1:])
+    days = set()
+    for day, month in ((first, second), (second, first)):
+        try:
+            days.add(date(year, month, day).isoformat())
+        except ValueError:
+            continue
+    return bool(days) and days.isdisjoint((start, end))
 
 
 def boarding_pass(subject,text=''):
@@ -52,13 +71,17 @@ def boarding_pass(subject,text=''):
 def boarding_text(text,posted):
     """Нормализуем столбцы талона. Время закрытия выхода не относится к вылету."""
     from .international import _NOT_CODES,personal_field,skip_line
-    from .timetable import boarding_day
+    from .read import _MONTHS
+    from .timetable import boarding_day, BOARD_DATES
     lines=_CARD_COLUMN.sub('\n',_BILINGUAL.sub(r'\1',text)).splitlines()
     clean=[]
     skip_time=False
     def code(value):
         return value in AIRFIELDS and value not in _NOT_CODES
-    for line in lines:
+    def conflicting_date(value,days):
+        return (_SHORT_DATE.fullmatch(value) and value.lstrip('0123456789 .-')[:3].lower() in _MONTHS
+                and boarding_day(value,posted)!=days)
+    for i,line in enumerate(lines):
         if skip_time:
             skip_time=False
             if re.fullmatch(r'\d\d?:\d\d',line):continue
@@ -78,8 +101,26 @@ def boarding_text(text,posted):
                 line=pair[1]+' → '+pair[2]+line[pair.end():]
             if code(line) and clean and code(clean[-1]):
                 line=clean.pop()+' → '+line
+            columns=_SHORT_COLUMNS.fullmatch(line)
+            if columns or BOARD_DATES.fullmatch(line):
+                label=lines[i-1] if i else ''
+                if (skip_line(label) or personal_field(label) or _NOT_DEPARTURE.match(label)
+                        or re.fullmatch(r'(?:issue date|date of issue|дата выдачи) *:?',label,re.I)):
+                    continue
             # На талонах встречается «02MAR». Допускаем только ближайшие двое суток.
-            if match:=_SHORT_DATE.search(line):
+            if columns:
+                # Подписи могут быть в соседней строке. Два разных дня в двух
+                # отдельных строках без подписи не задают дату отправления.
+                days=[next(iter(boarding_day(v,posted)), '') for v in columns.groups() if v]
+                if len(days)==1 and days[0] and any(
+                        conflicting_date(other,days)
+                        for other in lines[max(i-1,0):i+2]):
+                    continue
+                if all(days) and days[0]<=days[-1]:
+                    line=' '.join(days)
+                elif len(days)==2:
+                    continue
+            elif match:=_SHORT_DATE.search(line):
                 prefix=line[:match.start()].strip(' :')
                 if not prefix or '→' in prefix or re.fullmatch(
                         r'дата(?: вылета)?|вылет|departure(?: date)?|date|flight date',prefix,re.I):

@@ -11,6 +11,7 @@ _STATIONS={
     'londres':'Лондон','amsterdam-zuid':'Амстердам',
 }
 _STATION=re.compile(r'\b('+'|'.join(_STATIONS)+r')\b',re.I)
+BOARD_DATES = re.compile(r'\d{4}-\d\d-\d\d(?: \d{4}-\d\d-\d\d)?')
 
 
 def boarding_day(line,posted):
@@ -28,9 +29,11 @@ def boarding_day(line,posted):
 
 
 def grid(text,posted,airline=False,*,sncb=False):
+    from .air import boarding_pass
     from .postcards import locations
     from .international import airports,endpoint,personal_field,skip_line
     text=_clean(text)
+    boarding=airline and boarding_pass('',text)
     if sncb:
         # У SNCB название станции может идти отдельной строкой после часов.
         text=re.sub(r'(?m)^(\d\d:\d\d)\n(?=[^\d\n])',r'\1 ',text)
@@ -38,6 +41,11 @@ def grid(text,posted,airline=False,*,sncb=False):
     for i,line in enumerate(lines):
         if len(line)>720 or personal_field(line) or skip_line(line):continue
         dates=[x for m in _DAY.finditer(line) if (x:=_day(line[m.start():m.end()+6],posted)) and x>=posted]
+        # У посадочного дата вылета может стоять под временем, рядом с датой прилёта.
+        column=''
+        if (boarding and dates and BOARD_DATES.fullmatch(line) and dates==line.split()
+                and dates[0]<=dates[-1] and (date.fromisoformat(dates[-1])-date.fromisoformat(posted)).days<=2):
+            column=dates[0]
         cities=[place] if sncb and (place:=endpoint(line)) else [_STATIONS[m[1].casefold()] for m in _STATION.finditer(line)]
         if not cities:cities=[name for name,_,_ in locations(line)]
         yield dict(i=i,t=[_clock(m[0]) for m in _CLOCK.finditer(line)],c=cities,
@@ -45,7 +53,7 @@ def grid(text,posted,airline=False,*,sncb=False):
             flight_date=airline and bool(re.match(r'^flight date[: ]',line,re.I) or
                 i and lines[i-1].casefold()=='flight' and re.match(r'^date[: ]',line,re.I)),
             connection=airline and bool(re.match(r'^connection time\b',line,re.I)),
-            d=dates or (boarding_day(line,posted) if airline else []))
+            board_date=column, d=dates or (boarding_day(line,posted) if airline else []))
 
 
 def segments(doc,vendor,posted,board=(),kind=''):
@@ -95,6 +103,11 @@ def segments(doc,vendor,posted,board=(),kind=''):
             times=values(j,'t')
             if len(times)!=2:continue
             days=values(j,'d') or values(i,'d') or values(i-1,'d') or values(i-2,'d') or board
+            if not days and vendor=='turkishairlines.com':
+                nearby=[rows[k] for k in range(i+1,j+3) if k in rows]
+                columns={r['board_date'] for r in nearby if r.get('board_date')}
+                if len(columns)==1 and not any(len(r.get('a',[]))==2 for r in nearby):
+                    days=list(columns)
             if not days or not valid(days[0]):break
             yield airports[0],airports[1],days[0],'',times[0]
             break

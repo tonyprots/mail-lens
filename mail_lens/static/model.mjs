@@ -112,7 +112,9 @@ function validateReport(r, decisions, collected, marketLimit=2000) {
       if(quoted)check(entry.kind==='order'&&entry.amount===null&&amount(entry.checkoutRUB)&&entry.checkoutRUB>0&&
         (entry.title==='Яндекс Лавка'||checkoutStores.has(entry.title)&&['ordered','ready'].includes(entry.status)))
       const updates=object(entry)&&Object.hasOwn(entry,'updates')
-      check(object(entry) && Object.keys(entry).length===9+Number(quoted)+Number(updates) &&
+      const conflict=object(entry)&&Object.hasOwn(entry,'evidence_conflict')
+      if(conflict)check(entry.kind==='order'&&entry.evidence_conflict===true)
+      check(object(entry) && Object.keys(entry).length===9+Number(quoted)+Number(updates)+Number(conflict) &&
         typeof entry.title==='string' && entry.title.trim() && entry.title.length<=100 &&
         typeof entry.summary==='string' && entry.summary.length<=150 &&
         ['Покупки','Продукты'].includes(entry.category) && shopStatuses.get(entry.kind)?.includes(entry.status) &&
@@ -167,6 +169,7 @@ function validateReport(r, decisions, collected, marketLimit=2000) {
     check(r.mode==='general'&&rows(items))
     for(const group of items){
       check(object(group)&&date(group.date)&&group.date<=r.asof&&refs(group.sources))
+      if(Object.hasOwn(group,'evidence_conflict'))check(!owned&&group.evidence_conflict===true)
       for(const src of group.sources){
         check(id(src)&&Object.hasOwn(r.sources,src)&&r.sources[src].date>=group.date&&
           (!owned||owned.has(src))&&!receiptSources.has(src))
@@ -300,6 +303,7 @@ function validateReport(r, decisions, collected, marketLimit=2000) {
     if ((g==='documents') !== (r.mode==='health')) check(!r[g].length)
     for (const row of r[g]) {
       check(object(row) && id(row.id) && !ids.has(row.id))
+      if(Object.hasOwn(row,'evidence_conflict'))check(['events','operations'].includes(g)&&row.evidence_conflict===true)
       ids.set(row.id,g)
       check(refs(row.sources) && row.sources.every(k=>id(k) && Object.hasOwn(r.sources,k)))
       check(['title',...fields[g].split(' ')].every(name=>typeof row[name]==='string'))

@@ -5,6 +5,7 @@ from datetime import date
 from .yandex import (_LIST, _FOLDERS, _field, _identifier, _page, _metadata, _date,
                      _was_read, _safe_text, _validate, _has_attachment, YandexError)
 from .health import is_health
+from .unread import confirmed
 
 IGNORED = {'trash','deleted','junk','spam','draft','drafts','outbox','отправляемые','черновики',
            'удаленные','удалённые','корзина','спам','исходящие','исходящие (отложенные)'}
@@ -116,7 +117,10 @@ def pages(api, folder, end, on_header=None, *, start='1997-01-01', resume=None, 
             # Неизвестный статус отличаем от «не прочитано». Если обёртка
             # и вложенные метаданные расходятся, текст не запрашиваем.
             if isinstance(item,dict) and type(item.get('is_read')) is bool:
-                row['is_read']=item['is_read'] and _was_read(item)
+                row['is_read']=(item['is_read'] and _was_read(item)
+                                and confirmed(item, row['id'], read=True))
+                if not row['is_read']:
+                    row['_unread_candidate'] = confirmed(item, row['id'])
             row['sent']=folder['kind']=='sent'
             row['attachment']=_has_attachment(item)
             if on_header and not row['sent']:

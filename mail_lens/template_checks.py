@@ -1,7 +1,7 @@
 """Подбираем проверки по форме документа. В выводе допустимы только коды каталога."""
 import re
 
-from . import layouts, templates
+from . import layouts, templates, unread
 from .contribute import _CASES, _options
 from .finance import taxi
 from .intake import key
@@ -25,7 +25,7 @@ def recover_rows(candidates):
     updates={}
     for row,kind in candidates:
         body=row.get('text') or ''
-        if row.get('is_read') is not True or '\n' not in body:
+        if not unread.usable(row) or '\n' not in body:
             continue
         text=layouts.recover(body,kind)
         if (text!=body and not templates._PRIVATE.search(body)
@@ -83,7 +83,7 @@ def discover(rows,report,recovered):
     for mid,(service,label,_,row) in samples.items():
         columns=row['id'] in recovered
         text=row.get('text') or ''
-        if not text.strip() or row.get('is_read') is not True:continue
+        if not text.strip() or not unread.usable(row):continue
         if _SKIP.search(row['subject']):continue
         if not columns and (_SKIP.search(text) or taxi._PROMO.search(text.casefold()[:180])):continue
         if mid in tickets:label='Билеты и события'

@@ -92,6 +92,11 @@ _RETURNED = re.compile(
     r'|средства возвращены|деньги зачислены|refunded|refund (?:was |has been )?(?:completed|issued|processed|sent)'
     r'|(?:issued|processed) (?:a |your )?refund|(?:amount|total) refunded|your refund from)\b'
 )
+_REFUND_TERMS = re.compile(
+    r"\b(?:(?:can|cannot|can['’]t|could|may|might|must|should|would) (?:not )?be"
+    r"|(?:not|never)(?: yet)?(?: be| been)?|if(?: you are)?)"
+    r" (?:fully |partially )?refunded\b"
+)
 _PROMISE = re.compile(r'\b(?:вернем|возвратим|верн[уе]тся|верн[еу]т|ожидайте возврата|буд[еу]т возвращен\w*|вернуть средства)\b')
 _CREDIT_PAID = re.compile(r'\b(?:баланс|счет|бюджет) (?:(?:автоматически|успешно) )?пополнен\b|\bвы (?:успешно )?пополнили\b|'
                           r'\bпополнен на (?:сумму )?\d|'
@@ -171,7 +176,8 @@ def _prices(text: str, *, signed=False):
         if match['coins'] and not digits:
             amount += int(match['coins'])
         score = 0
-        if re.search(r'\b(?:amount refunded|total refunded|refund amount|refunded|we refunded you)$',before):
+        if re.search(r'\b(?:amount refunded|total refunded|refund amount|refunded|we refunded you)$',
+                     _without_refund_terms(before)):
             score = 6
         elif re.search(r'\b(?:amount paid|total paid|(?:montant|total) payé|payment received|you paid|amount charged|you were charged|payment of|пополнен на(?: сумму)?)$',before):
             score = 5
@@ -219,6 +225,11 @@ _REVERSAL = re.compile(r'\b(?:сторно|сторнирован\w*|чек ко
 _DATED_CHECK = re.compile(r'\bчек от \d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b(?: \d\d?:\d\d(?::\d\d)?)? (?:на (?:сумму )?|итого?[: ]+)\d')
 
 
+def _without_refund_terms(words: str) -> str:
+    # Условия возврата не меняют знак платежа и не обозначают сумму возврата.
+    return _REFUND_TERMS.sub(' ', words) if 'refunded' in words else words
+
+
 def _status(words: str, fiscal: str, receipt: str, kind: int = 0) -> tuple[str, int, str]:
     if no_charge(words) or re.match(r'^(?:ваш )?чек[ -]лист\b',words):
         return '',1,''
@@ -238,7 +249,7 @@ def _status(words: str, fiscal: str, receipt: str, kind: int = 0) -> tuple[str, 
         return '', 1, ''
     if _PROMISE.search(words) or re.search(r'\b(?:возврат (?:оформлен|одобрен|принят)|заявка на возврат)\b', words):
         return 'pending', -1, 'Обещан возврат. Зачисление пока не подтверждено.'
-    if _RETURNED.search(words):
+    if _RETURNED.search(_without_refund_terms(words)):
         return 'confirmed', -1, 'Есть чек возврата или сообщение о завершённом возврате.'
     if re.match(r'^(?:partial )?refund\b', words):
         return 'pending', -1, 'Нет подтверждения возврата денег.'
@@ -510,7 +521,7 @@ def unpriced_document(row: dict, item: Evidence | None = None) -> str:
     if item.status or item.amount:
         return ''
     head=row.get('subject','').casefold().replace('ё','е')
-    if not (item.fiscal or _RETURN_CHECK.search(head) or _RETURNED.search(head) and
+    if not (item.fiscal or _RETURN_CHECK.search(head) or _RETURNED.search(_without_refund_terms(head)) and
             re.search(r'\b(?:refund\w*|возврат\w*|деньги|средства|оплат\w*)\b',head)):
         return ''
     kinds=receipt_kinds(item.words,row.get('text',''))

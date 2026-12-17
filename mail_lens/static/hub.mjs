@@ -17,6 +17,43 @@ const money=(v,c)=>v!=null&&c?(v%100?(v/100).toLocaleString('ru-RU',{minimumFrac
 const arrow='<svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4l6 6-6 6"/></svg>'
 const line=(v,max)=>`<svg class="hx-rule" viewBox="0 0 250 6" preserveAspectRatio="none" aria-hidden="true"><rect width="250" height="6" rx="3" fill="var(--track)"/><rect width="${Math.round(250*v/Math.max(1,max))}" height="6" rx="3" fill="currentColor"/></svg>`
 
+export function verification(report,links={},letter){
+  const c=report.coverage
+  if(c?.evidence_failed)return '<p>Не удалось завершить сверку с письмами. Итоги обзора сохранены.</p>'
+  const rows=[]
+  let conflicts=0
+  for(const [key,label] of [['amounts','Суммы платежей'],['dates','Даты событий'],['orders','Номера заказов']]){
+    const values=['matched','conflict','unknown'].map(s=>c?.[key+'_'+s])
+    if(!values.every(v=>Number.isSafeInteger(v)&&v>=0)||!values.some(Boolean))continue
+    const [same,different,unknown]=values
+    conflicts+=different
+    rows.push(`<div class="fix-summary"><strong>${label}</strong><span>Совпало ${n(same)} · расхождений ${n(different)} · не хватило данных ${n(unknown)}</span></div>`)
+  }
+  if(!rows.length)return ''
+  const buttons=new Map()
+  if(conflicts){
+    for(const [group,subject] of [['operations','Платёж'],['events','Событие'],['shopRecords','Заказ'],['ozonOrders','Заказ']]){
+      for(const row of report[group]||[]){
+        if(row.evidence_conflict!==true)continue
+        const refs=[...row.sources,...(row.updates||[]).map(u=>u.source)]
+        for(const ref of refs){
+          const src=report.sources?.[ref]
+          if(src&&!buttons.has(ref)&&typeof links[ref]==='string'&&/^\d{5,23}$/.test(links[ref])){
+            buttons.set(ref,letter(subject+' · письмо от '+day(src.date),ref))
+          }
+        }
+      }
+    }
+  }
+  const title='Сверка с письмами'+(conflicts?' · Расхождений '+n(conflicts):'')
+  return `<details data-id="verification"><summary>${title}</summary><div class="stack">
+    <p>Проверили поля на момент сбора по письмам и доступным вложениям. Для отелей заезд и выезд считаем отдельно.</p>
+    ${rows.join('')}
+    ${conflicts?'<p>Расхождения не меняют итоги автоматически. Проверьте спорные записи по оригиналам.</p>':''}
+    ${buttons.size?'<p>При открытии в Почте письмо может стать прочитанным.</p><div class="actions">'+[...buttons.values()].join('')+'</div>':''}
+    </div></details>`
+}
+
 export function coverageWarning(c){
   if(!(c?.partial||c?.interrupted||c?.reading_stopped))return null
   const reason=[
@@ -24,8 +61,10 @@ export function coverageWarning(c){
     ['access_denied','Почта отказала в доступе.'],
     ['certificate_failed','Не удалось проверить сертификат Почты.'],
     ['connection_failed','Соединение с Почтой прервалось.'],
-    ['schema_failed','Формат ответа Почты изменился.'],
+    ['unread_stopped','Не удалось подтвердить, что письмо осталось непрочитанным. Остальные непрочитанные пропущены.'],
+    ['schema_failed','Не удалось надёжно разобрать ответ Почты. Сбор остановлен.'],
     ['mail_failed','Почта вернула ошибку.'],
+    ['schema_skipped','Программа пропустила тексты в незнакомом формате и продолжила сбор.'],
     ['limited','Достигнут лимит выборки.'],
     ['pagination_unknown','Не удалось проверить, все ли страницы получены.'],
   ].find(([flag])=>c[flag])?.[1]

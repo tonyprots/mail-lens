@@ -10,6 +10,7 @@ import ssl
 import sys
 import time
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
@@ -17,6 +18,7 @@ from .health import is_health
 from .intake import _VisibleText, text_only
 from .newsletters import is_promo
 from .ozon import capture
+from .tls import load_mail_roots
 
 _HOST = "mcp.360.yandex.net"
 _PATH = "/v1/mail/mcp"
@@ -30,7 +32,7 @@ _TOOLS = frozenset((_FOLDERS, _LIST, _SEARCH, _GET, _READ))
 _MAX_RESPONSE = 2 * 1024 * 1024
 _MAX_PAGES = 200
 _MOSCOW = timezone(timedelta(hours=3))
-_SCHEMA = "Неизвестный формат MCP Почты. Обновите клиент или проверьте список инструментов."
+_SCHEMA = "Не удалось надёжно разобрать ответ Почты."
 _ACCESS = "Почта отклонила доступ. Проверьте аккаунт, подписку и токен."
 _LIMIT = "Ответ MCP Почты превысил безопасный размер. Сократите период поиска."
 _QUOTA = "Достигнут лимит запросов Почты. Повторите позже."
@@ -72,6 +74,59 @@ class CertificateError(YandexError):
 
 class _TextUnavailable(YandexError):
     """Локальный отказ инструмента чтения для одного выбранного сообщения."""
+
+
+SCHEMA_STAGES = ('identity', 'response', 'arguments', 'unpack', 'body_shape', 'body_parse')
+SCHEMA_REASONS = ('id_invalid', 'id_conflict', 'status_invalid', 'status_conflict', 'items_multiple',
+                  'items_shape', 'body_list', 'response_list', 'message_shape', 'nested_error')
+
+
+def record_schema_stage(stats, error):
+    stage = getattr(error, 'stage', None)
+    if stage in SCHEMA_STAGES:
+        stats['schema_at_' + stage] = True
+    reason = getattr(error, 'reason', None)
+    if stage == 'identity' and reason in SCHEMA_REASONS:
+        stats['schema_reason_' + reason] = True
+
+
+class _IdentityError(YandexError):
+    """Код причины задаётся клиентом. Поля и значения ответа не сохраняем."""
+    stage = "identity"
+
+    def __init__(self, reason):
+        super().__init__(_SCHEMA)
+        self.reason = reason
+
+
+class _AmbiguousItems(_IdentityError):
+    """Результат одного чтения отбрасываем целиком. Сохраняем только флаг статуса."""
+    def __init__(self, flags):
+        super().__init__('items_multiple')
+        self.read = next(iter(flags), None)
+
+    def check_status(self, expected):
+        if self.read is not None and self.read is not expected:
+            raise _IdentityError('status_conflict') from None
+
+
+class _MessageFormat(YandexError):
+    """Запрос выполнен, но безопасно разобрать текст одного письма не удалось."""
+
+    def __init__(self, stage="body_shape"):
+        super().__init__(_SCHEMA)
+        self.stage = "body_parse" if stage == "body_parse" else "body_shape"
+
+
+@contextmanager
+def _schema_stage(stage):
+    """Уточняем только место сбоя. Внутренний, более точный код сохраняется."""
+    try:
+        yield
+    except YandexError as error:
+        if error.args == (_SCHEMA,) and not hasattr(error, "stage"):
+            error.stage = stage
+        raise
 
 
 class _ResponseTooLarge(YandexError):
@@ -192,7 +247,7 @@ def _mail_tls_context():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     if sys.version_info >= (3, 13):
         context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN | ssl.VERIFY_X509_STRICT
-    context.load_default_certs(ssl.Purpose.SERVER_AUTH)
+    load_mail_roots(context)
     return context
 
 
@@ -374,6 +429,7 @@ class _Schema:
     def spec(self, key):
         return self.fields.get(key, (0, (), {}))[2]
 
+    @_schema_stage("arguments")
     def arguments(self, **values):
         out = {}
         passed = set()
@@ -408,11 +464,127 @@ class _Schema:
         return out
 
 
-def _unpack(result, *, body=False):
+_MESSAGE_IDS = ("messageid", "mid", "id", "mailid")
+
+
+def _reports_error(layer):
+    for key, part in layer.items():
+        name = _key(key)
+        if name in ("error", "errors", "iserror") and part:
+            return True
+        if name in ("status", "statuscode", "code") and part in (401, 403, 429, "401", "403", "429"):
+            return True
+    return False
+
+
+def _text_parts(parts):
+    """Массив только текстовых блоков не может содержать поля другого письма."""
+    return all(isinstance(part, str) or
+               (isinstance(part, dict) and part.keys() == {"type", "text"}
+                and part["type"] == "text" and isinstance(part["text"], str))
+               for part in parts)
+
+
+def _read_target(args):
+    """У чтения одно поле идентификатора, включая вложенные параметры схемы."""
+    found = []
+    pending = [args]
+    while pending:
+        for key, part in pending.pop().items():
+            if _key(key) in _MESSAGE_IDS:
+                found.append(_identifier(part))
+            elif isinstance(part, dict) and _key(key) in _NESTED:
+                pending.append(part)
+    if len(found) != 1 or not found[0]:
+        raise _IdentityError('id_invalid')
+    return found[0]
+
+
+def _check_message_wrappers(value, *, mid=None, metadata=False, local_errors=False):
+    """До слияния data/result проверяем все слои одного сообщения."""
+    pending = [("", value)]
+    ids, flags = set(), set()
+    multiple = False
+    errors = []
+    if mid is not None:
+        ids.add(mid)
+    while pending:
+        field, layer = pending.pop()
+        if isinstance(layer, list):
+            if len(layer) > 1:
+                if field == "items":
+                    # Проверяем каждый элемент до решения о пропуске, иначе
+                    # чужой ID или отказ в доступе может скрыться во втором.
+                    if len(layer) > 500:
+                        raise _IdentityError("items_shape")
+                    multiple = True
+                    pending.extend((field, part) for part in layer)
+                    continue
+                if field in _BODY_FIELDS and field != "message":
+                    # _body_variants отклонит весь текст с такими частями
+                    # после проверки остальных ID и статусов одного письма.
+                    if (isinstance(value, dict) and any(_key(k) in _MESSAGE_IDS for k in value)
+                            and _text_parts(layer)):
+                        continue
+                    raise _IdentityError("body_list")
+                raise _IdentityError("response_list")
+            if layer:
+                pending.append((field, layer[0]))
+            continue
+        if not isinstance(layer, dict):
+            continue
+        if _reports_error(layer):
+            errors.append(layer)
+        for key, part in layer.items():
+            name = _key(key)
+            if name in _MESSAGE_IDS:
+                ids.add(_identifier(part))
+            elif name in ("read", "isread", "seen", "isseen", "unread", "isunread"):
+                if type(part) is not bool:
+                    raise _IdentityError("status_invalid")
+                flags.add(not part if "unread" in name else part)
+            elif isinstance(part, (dict, list)) and (name in ("items", "metadata", "result", "data")
+                                                     or name in _BODY_FIELDS):
+                pending.append((name, part))
+    if "" in ids:
+        raise _IdentityError("id_invalid")
+    if len(ids) > 1:
+        raise _IdentityError("id_conflict")
+    if len(flags) > 1:
+        raise _IdentityError("status_conflict")
+    if errors:
+        # Отказ в доступе, квоту и ошибки протокола нельзя скрыть за
+        # временным сбоем в соседнем элементе и повторить запрос.
+        delay = None
+        for layer in errors:
+            local = (local_errors and not multiple and len(errors) == 1
+                     and not any(_key(k) in _MESSAGE_IDS for k in layer))
+            try:
+                _tool_error(layer, body=local)
+            except TemporaryError as error:
+                delay = error
+            except YandexError as error:
+                if error.args == (_SCHEMA,) and not (layer is value and local_errors):
+                    raise _IdentityError("nested_error") from None
+                raise
+        if delay is not None:
+            if multiple:
+                raise _IdentityError("nested_error")
+            raise delay
+    if multiple:
+        if mid is not None and not metadata:
+            raise _AmbiguousItems(flags)
+        raise _IdentityError("items_multiple")
+
+
+@_schema_stage("unpack")
+def _unpack(result, *, body=False, metadata=False, read_args=None):
     if isinstance(result, dict) and result.get("isError") is True:
         _tool_error(result, body=body)
     _validate(isinstance(result, dict) and not result.get("isError"),
               "Почта отклонила операцию. Проверьте права и версию MCP.")
+    if _reports_error(result):
+        _tool_error(result)
     value = result.get("structuredContent")
     if value is None:
         blocks = result.get("content")
@@ -425,28 +597,32 @@ def _unpack(result, *, body=False):
             if body and not text.lstrip().startswith(("{", "[")):
                 _validate(len(blocks) == 1)
                 return text
+            # В одном текстовом блоке может быть заголовок в скобках или
+            # Markdown-ссылка. Не трактуем их как JSON или проверенные данные.
+            if (body and len(blocks) == 1
+                    and re.match(r"\s*\[[^\W\d_][^][\n]{0,255}\](?:\s+\S|\()", text)
+                    and not re.search(r"\b(?:error|ошибк\w*|401|403|429|unauthorized|forbidden|quota)\b", text, re.I)):
+                raise _MessageFormat("body_parse")
             rows.append(_json(text))
         value = rows[0] if len(rows) == 1 else rows
-    for _ in range(3):
+    if body or metadata:
+        # Проверяем исходный ответ до слияния полей. Даже одно вложенное
+        # data.metadata может затереть идентификатор или ошибку снаружи.
+        mid = _read_target(read_args) if read_args is not None else None
+        _check_message_wrappers(value, mid=mid, metadata=metadata, local_errors=body)
+    for depth in range(3):
         if not isinstance(value, dict):
             break
-        if _field(value, "error", "errors"):
+        if _reports_error(value):
             # Учитываем и статус рядом с ошибкой. До проверки ID письмо пропускать нельзя.
-            local = body and not any(_key(k) in ("messageid", "mid", "id") for k in value)
+            local = body and not any(_key(k) in _MESSAGE_IDS for k in value)
             _tool_error(value, body=local)
         inner = _field(value, "result", "data")
         if inner is None:
             break
-        if body:
-            # При объединении словарей внутренний id иначе заменит внешний.
-            ids = {_identifier(v) for k, v in value.items() if _key(k) in ("messageid", "mid", "id")}
-            _validate(len(ids) <= 1 and "" not in ids)
-            if ids:
-                outer_id = ids.pop()
-                if isinstance(inner, dict):
-                    _check_message_id(inner, outer_id)
-                elif isinstance(inner, str):
-                    return {"message_id": outer_id, "body": inner}
+        if body and isinstance(inner, str):
+            # Строка не должна вытеснять идентификатор или флаги из обёртки.
+            inner = {"body": inner}
         if isinstance(inner, dict):
             value = {**{k: v for k, v in value.items() if _key(k) not in ("result", "data")}, **inner}
         elif isinstance(inner, list):
@@ -531,17 +707,25 @@ def _has_attachment(row):
 
 
 def _check_message_id(value, mid):
-    _validate(isinstance(value, dict))
+    if not isinstance(value, dict):
+        raise _IdentityError("message_shape")
     for key, identifier in value.items():
-        if isinstance(key, str) and _key(key) in ("messageid", "mid", "id"):
-            _validate(_identifier(identifier) == mid)
+        if isinstance(key, str) and _key(key) in _MESSAGE_IDS:
+            actual = _identifier(identifier)
+            if not actual:
+                raise _IdentityError("id_invalid")
+            if actual != mid:
+                raise _IdentityError("id_conflict")
 
 
 def _single_item(value, mid):
     _check_message_id(value, mid)
     if "items" in value:
         items = value["items"]
-        _validate(isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict))
+        if isinstance(items, list) and len(items) > 1:
+            raise _IdentityError("items_multiple")
+        if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+            raise _IdentityError("items_shape")
         value = items[0]
         _check_message_id(value, mid)
     return value
@@ -552,8 +736,12 @@ _BODY_FIELDS = _HTML_FIELDS + ("body", "text", "content", "message", "plain", "t
                                "bodytext", "plaintext", "textplain", "text/plain")
 
 
+@_schema_stage("body_shape")
 def _body_variants(value, mid):
     """Проверяем все варианты одного письма до извлечения текста или метаданных."""
+    # Даже если первая часть повреждена, остальные ещё могут содержать
+    # несовпадающий ID, несколько сообщений или отказ в доступе.
+    _check_message_wrappers(value, mid=mid)
     pending = [("", value)]
     variants = []
     containers = 0
@@ -564,16 +752,28 @@ def _body_variants(value, mid):
             continue
         containers += 1
         _validate(containers <= 6)
+        if not isinstance(value, dict):
+            raise _MessageFormat()
+        items = value.get("items")
+        if isinstance(items, list) and (not items or not isinstance(items[0], dict)):
+            raise _MessageFormat()
+        outer_id = _field(value, "message_id", "mid", "id", "mail_id")
         value = _single_item(value, mid)
         fields = {}
         for key, part in value.items():
             if isinstance(key, str) and (name := _key(key)) in _BODY_FIELDS:
-                _validate(name not in fields)
+                if name in fields:
+                    raise _MessageFormat()
                 fields[name] = part
         parts = [(key, fields[key]) for key in _BODY_FIELDS if fields.get(key) is not None]
         if not parts:
-            # Явный null у текста одного проверенного письма отличается от неизвестной схемы.
-            _validate("message" not in fields and any(key in fields for key in _BODY_FIELDS))
+            # У письма может быть только вложение. Как и при явном null,
+            # его можно обработать отдельно после проверки идентификатора.
+            message_id = _field(value, "message_id", "mid", "id", "mail_id", default=outer_id)
+            if not fields and _identifier(message_id) == mid and _has_attachment(value):
+                continue
+            if "message" in fields or not fields:
+                raise _MessageFormat()
         pending.extend(reversed(parts))
     if not variants:
         raise _TextUnavailable("Текст выбранного сообщения недоступен.")
@@ -618,6 +818,8 @@ def _visible_body(name, raw):
 
 
 def _body(value, mid, *, item=None):
+    if item is not None:
+        _check_message_id(item, mid)
     variants = _body_variants(value, mid)
     try:
         for name, value in variants:
@@ -625,18 +827,20 @@ def _body(value, mid, *, item=None):
             if visible:
                 break
         if item is not None:
-            _check_message_id(item, mid)
             # Разметка и ссылки могут быть только в одной части. При конфликте
             # идентификаторов товара соответствующий анализатор отбросит связь.
             bodies = [part for field, part in variants if field != "message" or part is value]
-            visible = capture(item, visible, *bodies)
+            draft = deepcopy(item)
+            visible = capture(draft, visible, *bodies)
             from .life import air
             from .finance.receipts import capture_fiscal
-            air.capture(item,*bodies)
-            capture_fiscal(item, *bodies)
+            air.capture(draft, *bodies)
+            capture_fiscal(draft, *bodies)
+            item.clear()
+            item.update(draft)
         return visible
     except (ValueError, AssertionError, RecursionError):
-        raise YandexError(_SCHEMA) from None
+        raise _MessageFormat("body_parse") from None
 
 
 def _page(data, schema, state, count, processed, requested):
@@ -670,6 +874,33 @@ def _page(data, schema, state, count, processed, requested):
     return None, not requested or count >= requested
 
 
+_FORMAT_ONLY = frozenset((
+    "если is_markdown=true, содержимое каждой части возвращается в формате markdown.",
+    "если параметр не передан или равен false, содержимое возвращается в формате html.",
+))
+
+
+def _preserves_unread(description):
+    """Принимаем известную гарантию отдельным предложением без оговорок."""
+    if not isinstance(description, str):
+        return False
+    text = " ".join(description.casefold().split())
+    # Исключаем только целые известные предложения о формате ответа.
+    # Любое иное условие может относиться к отметке о прочтении.
+    sentences = [s for s in re.split(r"(?<=[.!?]) ", text) if s not in _FORMAT_ONLY]
+    claim = "не отмечает письмо как прочитанное"
+    if claim + "." in sentences:
+        sentences.remove(claim + ".")
+    elif claim in sentences:
+        sentences.remove(claim)
+    else:
+        return False
+    other = " ".join(sentences)
+    return not re.search(r"прочитан|прочтени|помеч|отмеч|статус|флаг|\b(?:только если|при условии|если|кроме)\b|"
+                         r"(?<![a-z])(?:is|un|markas|mark|set)?(?:read|seen)(?![a-z])|"
+                         r"\b(?:marks?|flags?|status|if|unless|except)\b", other)
+
+
 class YandexMail:
     """Один экземпляр — один пользователь. Не помещайте его в общее состояние."""
 
@@ -681,6 +912,7 @@ class YandexMail:
         self._version = None
         self._counter = 0
         self._tools = None
+        self.preserves_unread = False
         self.before_rpc = None
 
     def resume_key(self, salt: bytes) -> bytes:
@@ -692,6 +924,7 @@ class YandexMail:
             self._transport.before_retry = None
             self._transport.close()
 
+    @_schema_stage("response")
     def _rpc(self, method, params):
         if self.before_rpc:
             self.before_rpc()
@@ -745,6 +978,7 @@ class YandexMail:
         self._version = init["protocolVersion"]
         self._rpc("notifications/initialized", {})
         tools, cursors = {}, set()
+        preserves_unread = False
         params = {}
         for _ in range(10):
             page = self._rpc("tools/list", params)
@@ -755,9 +989,13 @@ class YandexMail:
                 if isinstance(name, str) and name in _TOOLS:
                     _validate(name not in tools and isinstance(entry.get("inputSchema"), dict))
                     tools[name] = entry["inputSchema"]
+                    if name == _READ:
+                        # Храним только признак известного контракта, без описания сервера.
+                        preserves_unread = _preserves_unread(entry.get("description"))
             cursor = page.get("nextCursor")
             if not cursor:
                 self._tools = tools
+                self.preserves_unread = preserves_unread and _GET in tools
                 return
             _validate(isinstance(cursor, str) and len(cursor) <= 4096 and cursor not in cursors)
             cursors.add(cursor)
@@ -775,6 +1013,7 @@ class YandexMail:
                              and key != self._token}
         return summary
 
+    @_schema_stage("arguments")
     def _schema(self, name):
         self._discover()
         _validate(name in self._tools, "В этой версии MCP Почты нет нужного инструмента для чтения.")
@@ -782,7 +1021,8 @@ class YandexMail:
 
     def _call(self, name, args):
         result = self._rpc("tools/call", {"name": name, "arguments": args})
-        return _unpack(result, body=name == _READ)
+        return _unpack(result, body=name == _READ, metadata=name == _GET,
+                       read_args=args if name in (_READ, _GET) else None)
 
     def folders(self) -> list[dict]:
         out = []

@@ -34,7 +34,7 @@ def title_for(domain,default='',hint=''):
         return clean
     return slug[:1].upper()+slug[1:] if slug else value
 
-def decorate(data,rows,*,link=False):
+def decorate(data,rows,*,link=False,order_codes=None):
     """На входе уже исключены черновики, корзина и спам. Таблица ссылок живёт только в сеансе."""
     if data['mode']!='general':return data
     from . import shows,billing
@@ -44,8 +44,10 @@ def decorate(data,rows,*,link=False):
     from .orders import attach
     from .ozon import attach_groups,add_tariff
     details=[]
-    attach(data,rows,details=details,link=link)
-    attach_groups(data,details)
+    # Ключи группировки нужны только на время сверки с оригиналами.
+    # В словарь сводки не переносим ни номера, ни их хеши.
+    attach(data,rows,details=details,link=link,order_codes=order_codes)
+    attach_groups(data,details,order_codes=order_codes)
     add_tariff(data,rows)
     profile=data.get('profile',{})
     asof=date.fromisoformat(data['asof'])

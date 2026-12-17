@@ -247,7 +247,12 @@ class RestartTests(unittest.TestCase):
         self.assertEqual((first['body_processed'],first['attachments_missing']),(1,1))
         cache.close()
         cache=self.open(client)
-        again=client.scan(cache)['coverage']
+        updates=[]
+        again=mailbox.scan(client,today=DAY,max_bodies=None,link=True,pause=lambda _:None,
+                           checkpoint=cache,progress=updates.append)['coverage']
+        self.assertEqual([(u['files_processed'],u['files_planned']) for u in updates
+                          if 'files_planned' in u],[(0,1)])
+        self.assertNotIn('files_planned',again)
         self.assertFalse(again['partial'])
         self.assertEqual((again['resumed'],again['attachment_messages']),(1,1))
         self.assertNotIn('Билет на поезд'.encode(),cache.path.read_bytes())
@@ -257,6 +262,52 @@ class RestartTests(unittest.TestCase):
                      checkpoint=cache,refine_rows=lambda rows:seen.extend(rows))
         self.assertNotIn('_attachment_texts',seen[0])
         self.assertEqual((client.read,client.fetched),(['31001'],2))
+
+    def test_resume_remembers_a_ticket_discovered_only_in_the_body_response(self):
+        class Ticket(Client):
+            def _schema(self, name):
+                return super()._schema(_READ if name == _GET else name)
+
+            def _call(self, name, args):
+                if name == _GET:
+                    if self.failures.pop('metadata', False):
+                        raise RateLimitError()
+                    return dict(id='31001', is_read=True,
+                                attachments=[dict(content_type='text/plain', text='Билет на поезд')])
+                result = super()._call(name, args)
+                if name == _READ:
+                    result['attachments_count'] = 1
+                return result
+
+        client = Ticket(rows=[header(31001, subject='Ваш билет на поезд', sender='notice@rzd.ru')],
+                        failure={'metadata': True})
+        client._tools = {_GET: True}
+        cache = self.open(client)
+        first = client.scan(cache)['coverage']
+        self.assertTrue(first['rate_limited'])
+        cache.close()
+        second = client.scan(self.open(client))['coverage']
+        self.assertEqual((second['resumed'], second['attachment_messages']), (1, 1))
+        self.assertEqual(client.read, ['31001'])
+
+    def test_resume_retries_missing_text_without_losing_verified_attachments(self):
+        class Ticket(Client):
+            def _call(self,name,args):
+                result=super()._call(name,args)
+                if name==_READ and len(self.read)==1:
+                    return dict(message_id='31001',body=None,
+                                attachments=[dict(content_type='text/plain',text='Билет на поезд')])
+                return result
+        client=Ticket(rows=[header(31001,subject='Ваш билет на поезд',sender='notice@rzd.ru')])
+        cache=self.open(client)
+        self.assertEqual(client.scan(cache)['coverage']['read_errors'],1)
+        cache.close()
+        cache=self.open(client)
+        usage=client.scan(cache)['coverage']
+        self.assertEqual((usage['read_errors'],usage['attachment_messages'],usage['bodies']),(0,1,1))
+        self.assertFalse(usage['partial'])
+        self.assertEqual(client.scan(cache)['coverage']['resumed'],1)
+        self.assertEqual(client.read,['31001','31001'])
 
     def test_attachment_without_body_retains_unavailable_text_warning(self):
         class Ticket(Client):

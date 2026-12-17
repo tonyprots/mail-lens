@@ -209,8 +209,11 @@ def refine(message: dict, observations: list[Observation]) -> list[Observation]:
     if item.action!='planned' or item.kind not in MODES|{'hotel'}:
         return observations
     if item.kind=='flight':
+        from .air import notice_conflicts
         start=_CODES.get(item.origin,item.origin)
         finish=_CODES.get(item.city,item.city)
+        if notice_conflicts(message['subject'],finish,item.day,item.end):
+            return [replace(item,action='review')]
         if (start,finish)!=(item.origin,item.city) and start and finish and start!=finish:
             return [replace(item,origin=start,city=finish,title=start+' → '+finish)]
     if item.day and item.city and item.title and (item.end if item.kind=='hotel' else item.origin):
@@ -228,6 +231,29 @@ def refine(message: dict, observations: list[Observation]) -> list[Observation]:
 
 
 _STAY_COLUMNS = re.compile(r'(?:заезд|check[ -]?in)(?: *[|/·] *)? *(?:выезд|check[ -]?out)', re.I)
+_PROPERTY = re.compile(r'\b(?:отель|гостиница|объект размещения|проживание|hotel|accommodation|property)\b', re.I)
+_STREET = re.compile(r'\b(?:ул\.?|улица|площадь|проспект|переулок|road|street|platz|rue|\w*stra(?:ss|ß)e)\b', re.I)
+
+
+def _voucher_towns(lines):
+    """Адрес без подписи под названием отеля. В ответ попадает только город из справочника."""
+    from .read import _COUNTRIES
+    for i, line in enumerate(lines):
+        if len(line)>240 or international.skip_line(line) or international.personal_field(line):
+            continue
+        if i and international.personal_field(lines[i-1]):
+            continue
+        if town := international.known_town(line):
+            yield town
+        if not i or not _PROPERTY.search(lines[i-1]) or ',' not in line or ':' in line:
+            continue
+        parts = [part.strip() for part in line.split(',')]
+        if not (_STREET.search(line) or any(part.casefold() in _COUNTRIES for part in parts)):
+            continue
+        for part in parts:
+            name = re.sub(r'^\d{4,6} +', '', part)
+            if town := international.known_town(name):
+                yield town
 
 
 def _printed_stay(item, document):
@@ -247,7 +273,7 @@ def _printed_stay(item, document):
         start, end = arrival, departure
     if not start or not end or not 0 < (date.fromisoformat(end)-date.fromisoformat(start)).days <= 90:
         return None
-    cities = {name for line in lines[:12] if (name := _towns().get(_canon(line)))}
+    cities = set(_voucher_towns(lines[:12]))
     if item.city:
         cities.add(item.city)
     if len(cities) != 1:

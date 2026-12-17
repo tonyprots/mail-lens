@@ -54,6 +54,31 @@ class PublicGuide(unittest.TestCase):
         for jargon in ('python3', 'SHA-256', '--setup', '--version', 'config.toml'):
             self.assertNotIn(jargon,start)
 
+    def test_chat_launch_and_update_interval_agree_across_guides(self):
+        root = Path(__file__).resolve().parents[1]
+        for path in ('README.md', 'llms.txt', 'docs/chat.md', 'skills/mail-lens/SKILL.md'):
+            with self.subTest(path=path):
+                text = (root / path).read_text(encoding='utf-8')
+                self.assertIn('--start --chat-progress', text)
+                self.assertIn('10–15 минут', text)
+                self.assertNotRegex(text.lower(), r'через минуту|раз в (?:пять|5) минут')
+        skill = (root / 'skills/mail-lens/SKILL.md').read_text(encoding='utf-8')
+        self.assertIn('python3 -I -B ./mail-lens.pyz --start --chat-progress', skill)
+        self.assertIn('python3 -B -m mail_lens --start --chat-progress', skill)
+        self.assertIn('--agent --chat-progress', skill)
+        self.assertIn('вместо `--chat-progress`', skill)
+        self.assertNotIn('предложи проверить обновления программы', skill)
+
+    def test_first_message_is_short_and_does_not_promise_a_deadline(self):
+        root = Path(__file__).resolve().parents[1]
+        skill = (root / 'skills/mail-lens/SKILL.md').read_text(encoding='utf-8')
+        section = skill.split('### Что сказать перед сбором', 1)[1].split('### ', 1)[0]
+        example = next(line for line in section.splitlines() if line.startswith('> '))
+        self.assertLessEqual(len(example), 220)
+        self.assertIn('Яндекс Почт', example)
+        self.assertIn('итоги года', example)
+        self.assertNotRegex(example.lower(), r'провайдер|pdf|mcp|oauth|шифров|в один клик|полчаса|--|\d+ минут')
+
     def test_setup_cannot_be_combined_with_access(self):
         for other in (['--agent'], ['--claude'], ['--contribute'], ['--texts','0'],
                       ['--output','PRIVATE_MARKER'], ['--no-open'], ['--audit-templates'],
@@ -77,6 +102,7 @@ class PublicGuide(unittest.TestCase):
                              '--start','--choose-account','SHA-256','Почту не подключай',
                              'Все команды выполняй сам','Не проси открывать терминал',
                              'Дождись завершения того же процесса','--setup',
+                             '--start --chat-progress','10–15 минут','12 минут',
                              'MAIL_LENS_PROGRESS headers 20 4 200 3','--no-progress','▰▰▱▱▱▱▱▱▱▱',
                              'платная подписка Яндекс 360','yandex_mail','mail#connect',
                              'https://mcp.360.yandex.net/v1/mail/mcp'):

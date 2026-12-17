@@ -11,7 +11,7 @@ from threading import Thread, Timer
 import time
 from urllib.parse import urlsplit
 
-from . import health
+from . import health, unread
 from .intake import text_only
 
 _MAX_FILES = 4
@@ -19,6 +19,9 @@ _MAX_CHARS = 120_000
 _MAX_BYTES = 3_000_000
 _MAX_OUTPUT = 500_000
 _HOST = 'webattach.mail.yandex.net'
+_NO_SOURCE = '_attachment_no_source'
+_NO_READER = '_attachment_no_reader'
+_UNAVAILABLE = '_attachment_unavailable'
 
 
 def _pdftotext():
@@ -110,31 +113,45 @@ def attach_local(row, message):
         row['_attachment_texts'] = texts
 
 
-def _download(file):
-    """Только служебная ссылка MCP. У этого соединения нет токена, кук и переадресаций."""
-    from .yandex import _mail_tls_context, _set_timeout, TemporaryError
+def _pdf_request(file):
+    """Проверяем ссылку и размер до выбора между описаниями одного файла."""
     link = file.get('download_link')
     if not isinstance(link, dict) or link.get('method') != 'GET' or link.get('templated'):
-        return b''
+        return None
     url = link.get('href')
     size = file.get('size')
     if not isinstance(url, str) or not re.fullmatch(r'[\x21-\x7e]{1,8192}', url):
-        return b''
+        return None
     if not isinstance(size, (int, str)) or not re.fullmatch('[0-9]{1,7}', str(size)):
-        return b''
+        return None
     expected = int(size)
-    if not 0 < expected <= _MAX_BYTES or not _pdftotext():
-        return b''
+    if not 0 < expected <= _MAX_BYTES:
+        return None
     try:
         parts = urlsplit(url)
-        if (parts.scheme != 'https' or parts.netloc != _HOST or not parts.query
-                or not parts.path.startswith('/') or parts.path.startswith('//')
-                or '#' in url or '\\' in url):
-            return b''
+    except ValueError:
+        return None
+    if (parts.scheme != 'https' or parts.netloc != _HOST or not parts.query
+            or not parts.path.startswith('/') or parts.path.startswith('//')
+            or '#' in url or '\\' in url):
+        return None
+    return parts.path + '?' + parts.query, expected
+
+
+def _download(file):
+    """Только служебная ссылка MCP. У этого соединения нет токена, кук и переадресаций."""
+    from .yandex import _mail_tls_context, _set_timeout, TemporaryError
+    request = _pdf_request(file)
+    if not request:
+        return b''
+    if not _pdftotext():
+        return None
+    path, expected = request
+    try:
         deadline = time.monotonic() + 15
         client = HTTPSConnection(_HOST, timeout=8, context=_mail_tls_context())
         try:
-            client.request('GET', parts.path + '?' + parts.query, headers={'Accept': 'application/pdf'})
+            client.request('GET', path, headers={'Accept': 'application/pdf'})
             sock = client.sock
             _set_timeout(sock, deadline)
             response = client.getresponse()
@@ -156,25 +173,41 @@ def _download(file):
         return b''
 
 
-def _contents(file, mime):
-    text = file.get('extracted_text') or file.get('text')
-    if isinstance(text, str) and text.strip():
-        return text
-    encoded = file.get('content_base64')
-    if isinstance(encoded, str) and len(encoded) <= _MAX_BYTES * 4 // 3:
-        try:
-            return _document(base64.b64decode(encoded, validate=True), mime)
-        except ValueError:
-            return ''
-    if mime == 'application/pdf':
-        return _document(_download(file), mime)
+def _ready_text(file):
+    for key in ('extracted_text', 'text'):
+        text = file.get(key)
+        if isinstance(text, str) and text.strip():
+            return text
     return ''
 
 
-def _files(raw, mid, *, require_read):
-    from .yandex import _key, _single_item, _was_read
+def _contents(file, mime):
+    if text := _ready_text(file):
+        return text, None
+    encoded = file.get('content_base64')
+    if isinstance(encoded, str) and 0 < len(encoded) <= _MAX_BYTES * 4 // 3:
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            return '', _UNAVAILABLE
+        if mime == 'application/pdf' and data.startswith(b'%PDF-') and not _pdftotext():
+            return '', _NO_READER
+    elif mime == 'application/pdf' and file.get('download_link'):
+        data = _download(file)
+        if data is None:
+            return '', _NO_READER
+    else:
+        return '', _UNAVAILABLE if encoded or file.get('download_link') else _NO_SOURCE
+    text = _document(data, mime)
+    return text, None if text.strip() else _UNAVAILABLE
+
+
+def _files(raw, mid, *, require_read, guarded=False):
+    from .yandex import _has_attachment, _key, _single_item, _was_read
     if not isinstance(raw, dict):
-        return []
+        return None if require_read else ([], False)
+    if guarded and not unread.confirmed(raw,mid,require_status=require_read):
+        return None
     msg = _single_item(raw, mid)
     layers = [raw, msg] if msg is not raw else [msg]
     for key in ('metadata', 'message'):
@@ -184,43 +217,118 @@ def _files(raw, mid, *, require_read):
             value = _single_item(nested, mid)
             if value is not nested:
                 layers.append(value)
-    confirmed = False
+    confirmed = has_files = False
     files = []
     for layer in layers:
         flags = {k: v for k, v in layer.items()
                  if isinstance(k, str) and _key(k) not in ('message', 'metadata')}
-        if not _was_read(flags, missing=True):
+        if not guarded and not _was_read(flags, missing=True):
             return None
         confirmed |= _was_read(flags)
+        has_files |= _has_attachment(flags)
         if isinstance(layer.get('attachments'), list):
             files.extend(layer['attachments'])
-    return files if confirmed or not require_read else None
+    return (files, has_files) if guarded or confirmed or not require_read else None
 
 
-def attach_available(item, raw, *, api=None):
-    """Вызывается только при полном чтении писем с билетами и бронями."""
-    from .yandex import _GET
-    if (item.get('is_read') is not True or item.get('sent') or item.get('medical')
-            or health.is_health(item)):
-        return
-    files = _files(raw, item['id'], require_read=False)
-    if files == [] and item.get('attachment') and _GET in (getattr(api, '_tools', None) or {}):
-        if callable(getattr(api, 'pause', None)):
-            api.pause(.65)
-        meta = api._call(_GET, api._schema(_GET).arguments(message=item['id']))
-        files = _files(meta, item['id'], require_read=True)
-    values = []
+def _documents(files):
     for file in files or ():
-        if not isinstance(file, dict) or len(values) >= _MAX_FILES:
+        if not isinstance(file, dict):
             continue
         mime = str(file.get('content_type', '')).partition(';')[0].strip().lower()
         if mime == 'application/octet-stream' and str(file.get('file_name', '')).lower().endswith('.pdf'):
             mime = 'application/pdf'
-        elif mime not in ('text/plain', 'application/pdf'):
+        if mime in ('text/plain', 'application/pdf'):
+            yield file, mime
+
+
+def _source_priority(file, mime):
+    if _ready_text(file):
+        return 3
+    encoded = file.get('content_base64')
+    if isinstance(encoded, str) and 0 < len(encoded) <= _MAX_BYTES * 4 // 3:
+        return 2
+    return 1 if mime == 'application/pdf' and _pdf_request(file) else 0
+
+
+def _preferred(documents):
+    """Два описания части письма могут отличаться. Готовый текст предпочтительнее загрузки."""
+    parts = {}
+    complete = set()
+    for file, mime in documents:
+        rank = _source_priority(file, mime)
+        name, hid = file.get('file_name'), file.get('hid')
+        if rank and isinstance(name, str) and name:
+            complete.add((name, mime))
+        if isinstance(hid, str) and hid:
+            key = (hid, mime)
+            if key not in parts or rank >= parts[key][0]:
+                parts[key] = rank, file
+    for file, mime in documents:
+        name, hid = file.get('file_name'), file.get('hid')
+        if isinstance(hid, str) and hid:
+            if file is not parts[hid, mime][1]:
+                continue
+        # Без идентификатора пропускаем только пустое описание. У нескольких
+        # самостоятельных билетов может оказаться одинаковое имя файла.
+        elif isinstance(name, str) and (name, mime) in complete and not _source_priority(file, mime):
             continue
-        values.append(_contents(file, mime))
+        yield file, mime
+
+
+def attach_available(item, raw, *, api=None, meta=None):
+    """Вызывается только при полном чтении писем с билетами и бронями."""
+    from .yandex import _GET
+    if (not unread.usable(item) or item.get('sent') or item.get('medical')
+            or health.is_health(item)):
+        return
+    guarded = item.get('is_read') is False
+    initial = _files(raw, item['id'], require_read=False, guarded=guarded)
+    if initial is None:
+        return
+    files, has_files = initial
+    listed = item.get('attachment') or item.get('_attachment_missing')
+    documents = list(_documents(files))
+    # Счётчик или неполное описание документа иногда есть только в ответе с текстом.
+    missing = ((listed and not documents) or (has_files and not files)
+               or any(not _source_priority(file, mime) for file, mime in documents))
+    if (meta is None and missing
+            and _GET in (getattr(api, '_tools', None) or {})):
+        if callable(getattr(api, 'pause', None)):
+            api.pause(.65)
+        meta = api._call(_GET, api._schema(_GET).arguments(message=item['id']))
+    if meta is not None:
+        extra = _files(meta, item['id'], require_read=True, guarded=guarded)
+        if extra is None:
+            return
+        # В списке писем может не быть счётчика вложений, а в теле — только
+        # название файла. Учитываем и подтверждённые метаданные того же письма.
+        extra_files, extra_expected = extra
+        documents.extend(_documents(extra_files))
+        files = files or extra_files
+        has_files |= extra_expected
+    reasons = set()
+    values = []
+    used = []
+    for file, mime in _preferred(documents):
+        if len(used) >= _MAX_FILES:
+            break
+        if file in used:
+            continue
+        used.append(file)
+        value, reason = _contents(file, mime)
+        if reason:
+            reasons.add(reason)
+        values.append(value)
     if texts := checked_texts(values):
-        item['_attachment_texts'] = texts
-        item.pop('_attachment_missing', None)
-    if (item.get('attachment') and not files) or any(not v for v in values):
+        existing = tuple(item.get('_attachment_texts', ()))
+        merged = tuple(dict.fromkeys(existing + texts))[:_MAX_FILES]
+        item['_attachment_texts'] = checked_texts(merged)
+    if (listed or has_files) and not files and not item.get('_attachment_texts'):
+        reasons.add(_NO_SOURCE)
+    for flag in (_NO_SOURCE, _NO_READER, _UNAVAILABLE, '_attachment_missing'):
+        item.pop(flag, None)
+    if reasons:
         item['_attachment_missing'] = True
+        for reason in reasons:
+            item[reason] = True

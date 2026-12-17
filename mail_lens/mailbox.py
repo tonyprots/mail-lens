@@ -6,14 +6,14 @@ from datetime import datetime, timedelta, timezone
 import re
 import time
 
-from . import admissions, health, newsletters, orders, shows, memberships, retail, templates
+from . import admissions, health, newsletters, orders, shows, memberships, retail, templates, unread
 from .engine import report, safe_title
 from .finance import city, registrar
 from .history import inventory, totals, pages
 from .intake import key, InputError
 from .profile import MailProfile, _classify, _stream, _ROLE
-from .yandex import (_READ, _SEARCH, _body, _field, _metadata, _TextUnavailable,
-                     failure_code, _retry_read, YandexError)
+from .yandex import (_READ, _SEARCH, _body, _field, _metadata, _TextUnavailable, _MessageFormat, _AmbiguousItems,
+                     failure_code, record_schema_stage, _retry_read, YandexError)
 
 _TRIP = re.compile(r'электронн[ыо].{0,7}билет|авиабилет|\b(?:train tickets?|rail(?:way)? tickets?|boarding cards?|контрольный купон)\b|посадочн|маршрутн.{1,4}квитанц|confirm.{0,8}booking|booking.{0,18}confirm|заброниров|бронировани|бронь|заезд|поезд[акуи]? |рейс|ваучер|регистраци.{1,8}на рейс|flight |boarding pass|e-ticket|поездк[аиу].{0,16}(?:отел|самол|поездом)',re.I)
 _SHOW = re.compile(r'билет|ваша экскурсия|ваша прогулка|на сеанс|экскурси.{0,13}(?:подтвержд|оплачен)|пригласительн|ticket|ваш заказ на (?:спектакль|фильм|концерт)',re.I)
@@ -167,7 +167,8 @@ def _priority_updates(candidates):
 
 
 def _rank(candidates,max_bodies,focus,*,priority=None):
-    if max_bodies is None:max_bodies=len(candidates)
+    full=max_bodies is None
+    if full:max_bodies=len(candidates)
     if priority is None:priority=_priority_updates(candidates)
     urgent=[row for row,_ in candidates if row['id'] in priority]
     urgent.sort(key=lambda row:row['date'],reverse=True)
@@ -178,6 +179,11 @@ def _rank(candidates,max_bodies,focus,*,priority=None):
     sampled=set()
     for row,kind in sorted(candidates,key=lambda pair:pair[0]['date'],reverse=True):
         if row['id'] in priority:continue
+        # При полном сборе свежие билеты одного формата не должны ждать,
+        # пока будут прочитаны все редкие шаблоны за прошлые годы.
+        if full and kind in ('trips','film'):
+            queues[kind].append(((),row))
+            continue
         domain=newsletters.address(row['sender']).partition('@')[2]
         bucket=focus.get(row['id']) if focus and kind=='money' else None
         signature=(kind,bucket,templates._signature(domain,templates.normalize(row['subject'])))
@@ -249,22 +255,22 @@ def _focus(api, rows, limit, today, stats, progress=None, pause=None):
     return result
 
 
-def _include_attachments(api,item,raw,checkpoint,opt_out):
+def _include_attachments(api,item,raw,checkpoint,opt_out,meta=None):
     from .attachments import attach_available
     try:
-        attach_available(item,raw,api=api)
+        attach_available(item,raw,api=api,meta=meta)
     except (YandexError,KeyboardInterrupt):
         # При обрыве запроса метаданных сохраняем уже проверенный текст.
         # Продолжение запросит только сведения о вложении.
+        item['_attachment_missing']=True
         if checkpoint and not item.get('_body_unavailable'):
             checkpoint.record(item,opt_out)
-        item['_attachment_missing']=True
         raise
 
 
 def read_selected(api, plan, progress=None, *, opt_out=None, checkpoint=None,
                   full=False, stats=None, attachments=True):
-    """Работаем только с локальными кандидатами, для которых метаданные подтверждают прочтение."""
+    """Непрочитанные допускаем только при полном сборе с проверкой состояния."""
     if stats is None:stats={}
     stats.update(body_requests=0,read_errors=stats.get('read_errors',0),bodies=stats.get('bodies',0),
                  body_processed=stats.get('resumed',0),reading_stopped=False)
@@ -273,29 +279,63 @@ def read_selected(api, plan, progress=None, *, opt_out=None, checkpoint=None,
     schema=api._schema(_READ)
     guard={k:v for k,v in (('mark',False),('peek',True)) if k in schema.fields}
     streak=0
+    format_streak=0
     for item in plan:
-        if item.get('is_read') is not True or not (kind:=category(item)):
+        if not (kind:=category(item)):
+            continue
+        guarded = item.get('is_read') is not True
+        if guarded and not (full and unread.allowed(api, item)):
+            continue
+        if guarded and stats.get('unread_stopped'):
+            stats['unread_skipped'] = stats.get('unread_skipped',0)+1
+            stats['body_processed']+=1
             continue
         if progress: progress(stats.copy())
-        stats['body_requests']+=1
         raw=None
+        meta=None
         with_files=full and attachments and kind in ('film','trips')
         try:
-            raw=api._call(_READ,schema.arguments(message=item['id'],**guard))
+            args=schema.arguments(message=item['id'],**guard)
+            if guarded:
+                raw,meta=unread.fetch(api,item,args,stats)
+                if meta is None:
+                    stats['body_processed']+=1
+                    continue
+            else:
+                stats['body_requests']+=1
+                raw=api._call(_READ,args)
             body=_body(raw,item['id'],item=item)
-        except _TextUnavailable:
+        except (_MessageFormat, _AmbiguousItems) as error:
+            # Изолируем только непонятное содержимое одного ответа.
+            # Нарушение протокола или несовпадение ID останавливает проход.
+            if not full:
+                raise
+            if isinstance(error, _AmbiguousItems):
+                error.check_status(not guarded)
+            item['_body_rejected']=True
+            record_schema_stage(stats,error)
+            stats['schema_skipped']=stats.get('schema_skipped',0)+1
             stats['read_errors']+=1
             stats['body_processed']+=1
-            if raw is not None and with_files:
+            format_streak+=1
+            if format_streak>=3:
+                stats.update(reading_stopped=True,schema_failed=True)
+                break
+            continue
+        except _TextUnavailable:
+            format_streak=0
+            stats['read_errors']+=1
+            stats['body_processed']+=1
+            if with_files and (raw is not None or item.get('attachment')):
                 item['_body_unavailable']=True
-                _include_attachments(api,item,raw,checkpoint,opt_out)
+                _include_attachments(api,item,raw,checkpoint,opt_out,meta)
                 if checkpoint and item.get('_attachment_texts'):checkpoint.record(item,opt_out)
             streak+=1
             if not full and streak==3:
                 stats['reading_stopped']=True
                 break
             continue
-        streak=0
+        streak=format_streak=0
         stats['body_processed']+=1
         if health.is_health({'text':body}):
             item.pop('ozon_ref',None)
@@ -304,13 +344,14 @@ def read_selected(api, plan, progress=None, *, opt_out=None, checkpoint=None,
             item.pop('_fiscal_qr',None)
             item.update(subject='',sender='',medical=True)
             continue
+        item.pop('_body_unavailable',None)
         item['text']=templates._BOOKING_PIN.sub('…',body)
         stats['bodies']+=bool(body)
-        if opt_out is not None:
+        if opt_out is not None and not guarded:
             from .unsubscribe import remember
             remember(opt_out,item,raw)
         if with_files:
-            _include_attachments(api,item,raw,checkpoint,opt_out)
+            _include_attachments(api,item,raw,checkpoint,opt_out,meta)
         if checkpoint:checkpoint.record(item,opt_out)
     return stats
 
@@ -402,13 +443,18 @@ class _Retry:
     @property
     def _tools(self):return getattr(self.api,'_tools',None) or {}
 
+    @property
+    def preserves_unread(self):return getattr(self.api,'preserves_unread',False) is True
+
+    def read_once(self,args):return self.api._call(_READ,args)
+
     def _call(self,*args):return _retry_read(self.api._call,*args,pause=self.pause)
     def _schema(self,name):return _retry_read(self.api._schema,name,pause=self.pause)
 
 
 def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscribe=True,
          template_counts=None, template_hints=None, pause=None, checkpoint=None,
-         attachments=True, refine_rows=None) -> dict:
+         attachments=True, refine_rows=None, skip_unread=False) -> dict:
     """None — все подходящие письма. Для прямого вызова без выбора оставляем только заголовки."""
     if max_bodies is not None and (type(max_bodies)!=int or max_bodies<0):
         raise InputError('Укажите целое число текстов от 0.')
@@ -452,45 +498,58 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     except YandexError as error:
         if not rows:raise
         coverage.update(partial=True,interrupted=True)
+        record_schema_stage(coverage,error)
         coverage[failure_code(error)]=True
         interrupted=True
     del all_ids
     # Ящик мог пополниться после запроса счётчиков папок.
     if not unknown and len(rows)>count:coverage['header_count_changed']=True
     if len(rows)<count:coverage['partial']=True
-    if progress: progress(dict(coverage,selecting=True))
-    rows=[templates.redact_booking(row) for row in rows]
+    if progress:
+        progress(dict(coverage,selecting=True,selection_processed=0,selection_total=len(rows)))
     headers_complete=not coverage['partial']
     budget=None if full else max_bodies-reserve
     # Одна классификация для отбора и разбора. Перед самим чтением read_selected
     # независимо проверит доступность заголовка и статус прочтения.
     eligible=[]
     candidates=[]
-    for row in rows:
+    for i, original in enumerate(rows):
+        if progress and i and i%250==0:
+            progress(dict(coverage,selecting=True,selection_processed=i,selection_total=len(rows)))
+        row=rows[i]=templates.redact_booking(original)
         address=templates.safe_header(row)
         if not address:continue
         eligible.append(row)
         if kind:=_category(row,address):
             candidates.append((row,kind))
+    if progress and rows:
+        progress(dict(coverage,selecting=True,selection_processed=len(rows),selection_total=len(rows)))
     opt_out={} if reserve!=0 else None
     readable=[]
     pending_files=[]
     counts={}
+    include_unread=full and not skip_unread and api.preserves_unread
     if budget!=0:
         for row,kind in candidates:
-            if 'is_read' not in row:
+            if 'is_read' not in row or row.get('_unread_candidate') is False:
                 counts['read_status_unknown']=counts.get('read_status_unknown',0)+1
                 coverage['partial']=True
                 continue
-            if row.get('is_read') is not True:continue
+            if row.get('is_read') is not True and not (include_unread and unread.allowed(api,row)):
+                counts['unread_skipped']=counts.get('unread_skipped',0)+1
+                continue
             # Сначала восстанавливаем все совпадения. Новый обрыв на первом
             # запросе не должен лишить частичный отчёт уже проверенных данных.
             if checkpoint and checkpoint.restore(row,opt_out):
+                if row.get('is_read') is False:row['_unread_verified']=True
                 if not attachments:
                     row.pop('_attachment_texts',None)
                     row.pop('_attachment_missing',None)
-                elif (kind in ('film','trips') and row.get('attachment')
-                      and not row.get('_attachment_texts') and not row.get('_attachment_missing')):
+                if row.get('_body_unavailable') and row.pop('_retry_body',False):
+                    readable.append((row,kind))
+                    continue
+                if (attachments and kind in ('film','trips') and
+                        (row.get('_attachment_missing') or row.get('attachment') and not row.get('_attachment_texts'))):
                     pending_files.append(row)
                 if row.get('_body_unavailable'):
                     counts['read_errors']=counts.get('read_errors',0)+1
@@ -511,12 +570,17 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
         try:
             if not full and len(readable)>budget:
                 focus=_focus(api,(r for r,k in readable if k=='money'),budget,today,coverage,progress,pause)
-            for row in pending_files:
+            for index,row in enumerate(pending_files):
+                if progress:
+                    progress(dict(coverage,files_processed=index,files_planned=len(pending_files)))
                 _include_attachments(api,row,{},None,opt_out)
                 checkpoint.record(row,opt_out)
+            if pending_files and progress:
+                progress(coverage.copy())
             priority=None
             if counts.get('resumed'):
-                priority=_priority_updates([(r,k) for r,k in candidates if r.get('is_read') is True])
+                priority=_priority_updates([(r,k) for r,k in candidates if unread.usable(r)
+                                            or (include_unread and unread.allowed(api,r))])
             plan=_rank(readable,budget,focus,priority=priority)
             coverage['body_planned']=len(plan)+counts.get('resumed',0)
             read_selected(api,plan,notify,opt_out=opt_out,checkpoint=checkpoint,full=full,stats=counts,
@@ -525,6 +589,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
         except YandexError as error:
             coverage['partial']=True
             counts['reading_stopped']=True
+            record_schema_stage(counts,error)
             coverage[failure_code(error)]=True
         coverage.update(counts)
     if progress: progress(dict(coverage,assembling=True))
@@ -534,23 +599,37 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     from . import template_checks
     details=[(r,k) for r,k in candidates if not r.get('medical')]
     if refine_rows is not None and budget!=0:
-        refine_rows([r for r,_ in details if r.get('is_read') is True])
+        refine_rows([r for r,_ in details if unread.usable(r)])
         coverage['supplemented_messages']=sum(bool(r.get('_supplemented')) for r,_ in details)
     if attachments and full:
         coverage['attachment_messages']=sum(bool(r.get('_attachment_texts')) for r,_ in details)
         coverage['attachments_missing']=sum(bool(r.get('_attachment_missing')) for r,_ in details)
+        for reason in ('attachment_no_source','attachment_no_reader','attachment_unavailable'):
+            if count_reason:=sum(bool(r.get('_'+reason)) for r,_ in details if r.get('_attachment_missing')):
+                coverage[reason]=count_reason
     try:
         recovered=template_checks.recover_rows(details)
     except Exception:
         # Дополнительная проверка не должна лишать владельца обычного обзора.
         recovered={}
         coverage['template_check_failed']=True
-    eligible=[recovered.get(r['id'],r) for r in eligible if not r.get('medical')]
+    originals=[r for r in eligible if not r.get('medical')]
+    eligible=[recovered.get(r['id'],r) for r in originals]
     analysis=_detail_report([recovered.get(r['id'],r) for r,_ in details],today,coverage)
     from .insights import decorate
     # Итоговые рассылки строит decorate с учётом платежей, броней и заказов.
     answer=assemble(rows,today,analysis,snapshot,headers_complete,include_lists=False)
-    decorate(answer,eligible,link=link)
+    order_codes={}
+    decorate(answer,eligible,link=link,order_codes=order_codes)
+    if budget!=0:
+        from . import evidence, date_evidence
+        try:
+            answer['coverage'].update(evidence.verify(answer,originals,order_codes))
+            answer['coverage'].update(date_evidence.verify(answer,originals))
+        except Exception:
+            # Сбой сверки не должен уничтожить собранные данные.
+            answer['coverage']['evidence_failed']=True
+    order_codes.clear()
     # Счётчик engine.report относится к ранней классификации. К этому моменту
     # добавлены заказы, перевозчики и остальные карточки, включая разбор чеков.
     linked=templates._linked_sources(answer)
@@ -569,7 +648,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     if template_hints is not None:
         # Исходные столбцы нужны только для выбора вымышленного примера.
         # Письма без текста не содержат сведений о разметке.
-        samples=(r for r,_ in details if r.get('text') and r.get('is_read') is True)
+        samples=(r for r,_ in details if r.get('text') and unread.usable(r))
         try:
             template_hints.update(template_checks.discover(samples,answer,recovered))
         except Exception:

@@ -386,7 +386,7 @@ def _partial_refunds(payments):
 
 
 def orders_by_year(rows,asof,extra=None,*,monthly=False,details=None,confirmed=None,records=None,
-                   elsewhere=(),shared=None,payments=None):
+                   elsewhere=(),shared=None,payments=None,order_codes=None):
     """Месяц первого подтверждения. Отмены и письма без номера в сводку не попадают."""
     from . import templates
     seen=set()
@@ -503,6 +503,8 @@ def orders_by_year(rows,asof,extra=None,*,monthly=False,details=None,confirmed=N
             docs=sorted(records.values())
             details.append(dict(kind=kind,day=accepted[code] if kind=='order' else docs[0][0],docs=docs,
                                 updates=sorted(dispatches.get(code,())) if kind=='order' else []))
+            if kind=='order' and order_codes is not None:
+                order_codes[id(details[-1])]=code
     result=[]
     for group in sorted(orders):
         row=dict(year=group[0],title=group[1],count=sum(orders[group]),receipts=sum(receipts[group]))
@@ -511,7 +513,7 @@ def orders_by_year(rows,asof,extra=None,*,monthly=False,details=None,confirmed=N
     return result
 
 
-def attach(report,rows,extra=None,*,details=None,link=False):
+def attach(report,rows,extra=None,*,details=None,link=False,order_codes=None):
     """Главная, итог года и подробности используют один календарный срез."""
     confirmed={}
     shared={}
@@ -521,12 +523,12 @@ def attach(report,rows,extra=None,*,details=None,link=False):
                for item in report.get(group,()) for src in (*item.get('sources',()), item.get('source')) if src}
     payments={s:op for op in report.get('operations',()) for s in op['sources']}
     totals=orders_by_year(rows,report['asof'],extra,monthly=True,details=details,confirmed=confirmed,
-                          records=records,elsewhere=elsewhere,shared=shared,payments=payments)
+                          records=records,elsewhere=elsewhere,shared=shared,payments=payments,order_codes=order_codes)
     year=report['asof'][:4]
     shops=sorted((dict(title=o['title'],count=o['count']) for o in totals if o['year']==year),
                  key=lambda o:-o['count'])
     report.update(marketOrders=totals,shopping=shops[:12],order_count=sum(o['count'] for o in shops))
-    retail.add_records(report,records,confirmed,link=link,shared=shared,payments=payments)
+    retail.add_records(report,records,confirmed,link=link,shared=shared,payments=payments,order_codes=order_codes)
     from . import shipments
     shipments.attach(report,rows,confirmed)
     from .billing import inherit_refunds

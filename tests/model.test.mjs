@@ -293,6 +293,8 @@ test('Прокат не дублирует такси, а цена при офо
   const order={date,sources:[source],title:'Яндекс Лавка',kind:'order',category:'Продукты',status:'ordered',
     amount:null,currency:'',summary:'',checkoutRUB:15220}
   assert.doesNotThrow(()=>validate({...general,shopRecords:[order]}))
+  assert.doesNotThrow(()=>validate({...general,shopRecords:[{...order,evidence_conflict:true}]}))
+  assert.throws(()=>validate({...general,shopRecords:[{...order,evidence_conflict:'yes'}]}))
   for(const title of ['PiterGSM','Мир Кубиков','SimpleWine','Золотое Яблоко']){
     const item={...order,title,status:'ready',category:'Покупки',checkoutRUB:2050000}
     const data={...general,marketOrders:[],shopRecords:[item],operations:[]}

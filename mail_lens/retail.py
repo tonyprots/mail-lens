@@ -607,7 +607,7 @@ def gateway_order(row,payment):
     return checked.order_seller,key('purchase',checked.order_seller,checked.order)
 
 
-def add_records(report,rows,confirmed,*,link=False,shared=None,payments=None):
+def add_records(report,rows,confirmed,*,link=False,shared=None,payments=None,order_codes=None):
     """Подтверждённые номера, кассовые чеки без номера и сообщения Авито храним раздельно."""
     from .orders import market, _day, _ids, order_fact, _CATALOGUE, _CHECK_STAGE, _new_stage, _requires_stage
     from .life.schema_org import facts, Purchase
@@ -778,6 +778,8 @@ def add_records(report,rows,confirmed,*,link=False,shared=None,payments=None):
                 report.setdefault('mailLinks',{})[src]=str(row['id'])
         result.append(dict(title=shop,date=date,kind=kind,status=status,category=category(shop),
                            summary=summary,amount=amount,currency=currency,sources=sources))
+        if kind=='order' and order_codes is not None:
+            order_codes[id(result[-1])]=code
         if shop=='Авито' and len(sources)>1:
             updates=[_avito_update(selected[s],s) for s in sources]
             if len({u['status'] for u in updates})>1:result[-1]['updates']=updates

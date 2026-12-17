@@ -255,14 +255,17 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
     """Ищем ссылку только в уже прочитанном выпуске, не выходим за бюджет."""
     if not summary.get('mailLinks') or summary.get('mode')!='general':
         return
-    from .yandex import _READ, _TextUnavailable, failure_code, YandexError
+    from .yandex import (_READ, _TextUnavailable, _MessageFormat, _AmbiguousItems, _check_message_wrappers,
+                         failure_code, record_schema_stage, YandexError)
     from .intake import key
     from .insights import _RECEIPT
     links=summary['mailLinks']
     allowed=set(links.values())
-    seen={key('mail',r['id']):r for r in rows if r.get('id') in allowed and _candidate(r)}
+    seen={key('mail',r['id']):r for r in rows if r.get('id') in allowed and _candidate(r)
+          and not r.get('_body_rejected')}
     usage=summary['coverage']
     schema=None
+    format_streak=0
     ready=summary.get('optOut',{}).keys() | summary.get('optOutReview',{}).keys()
     targets=[target for target in summary.get('lists',[]) if target['id'] not in ready]
     usage.update(newsletters_planned=len(targets),newsletters_processed=0)
@@ -303,15 +306,32 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
                 if budget is not None:budget-=1
                 usage['body_requests']=usage.get('body_requests',0)+1
                 raw=api._call(_READ,schema.arguments(message=mid,**guard))
+                _check_message_wrappers(raw,mid=mid)
                 url,external=_extract(raw,mid,domain)
+                format_streak=0
                 if checkpoint:checkpoint.record_links(seen[ref],url,external)
             if known is not None:known[mid,domain]=(url,external)
             if url:summary.setdefault('optOut',{})[target['id']]=url
             elif external:summary.setdefault('optOutReview',{})[target['id']]=external
+        except (_MessageFormat, _AmbiguousItems) as error:
+            if isinstance(error, _AmbiguousItems) and error.read is False:
+                usage.update(partial=True,reading_stopped=True,schema_failed=True,
+                             schema_at_identity=True,schema_reason_status_conflict=True)
+                continue
+            seen.pop(ref,None)
+            record_schema_stage(usage,error)
+            usage['schema_skipped']=usage.get('schema_skipped',0)+1
+            usage['read_errors']=usage.get('read_errors',0)+1
+            usage['partial']=True
+            format_streak+=1
+            if format_streak>=3 or budget is not None:
+                usage.update(schema_failed=True,reading_stopped=True)
         except (_TextUnavailable,ValueError,RecursionError,AssertionError):
+            format_streak=0
             usage['read_errors']=usage.get('read_errors',0)+1
             usage['partial']=True
         except YandexError as error:
+            record_schema_stage(usage,error)
             usage['reading_stopped']=True
             usage['partial']=True
             usage[failure_code(error)]=True

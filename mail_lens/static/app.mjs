@@ -4,7 +4,7 @@ import {newStory,wrapped,bindViewer,information,savePicture,saveMovie,sharePictu
 import {saveSlide} from './slidepng.mjs'
 import {projectURL} from './stamp.mjs'
 import {overview,fitChart} from './dashboard.mjs'
-import {listsPage,library,directory,unsubscribeTargets,sectionsFor,transportTitle,coverageWarning} from './hub.mjs'
+import {listsPage,library,directory,unsubscribeTargets,sectionsFor,transportTitle,coverageWarning,verification} from './hub.mjs'
 import {journeys} from './journeys.mjs'
 import {taxiPage,ordersPage} from './everyday.mjs'
 import {billing,billingPeriod,paymentChecks,reminderOn,spendingRows,plans} from './billing.mjs'
@@ -602,8 +602,13 @@ function detailCounts(c){
   if(c.detail_linked==null||c.detail_unlinked==null)return []
   return [['Писем для подробного разбора',c.detail_linked+c.detail_unlinked],
     ['Связаны с карточками',c.detail_linked],['Остались без карточки',c.detail_unlinked],
+    ['Проверено без отметки о прочтении',c.unread_checked],['Пропущено непрочитанных',c.unread_skipped],
     ['Писем с текстом вложений',c.attachment_messages],['Из них дополнены из файла',c.supplemented_messages],
-    ['Писем с недоступными вложениями',c.attachments_missing]].filter(([,n])=>Number.isSafeInteger(n))
+    ['Писем с недоступными вложениями',c.attachments_missing],
+    ['Почта не передала файл или ссылку',c.attachment_no_source],
+    ['Для PDF нужна программа pdftotext',c.attachment_no_reader],
+    ['Не удалось прочитать файл',c.attachment_unavailable],
+    ['Текстов в незнакомом формате',c.schema_skipped]].filter(([,n])=>Number.isSafeInteger(n))
 }
 function unknownReadStatus(c){
   return c.read_status_unknown?note('Писем с неизвестным статусом прочтения — '+formatter.format(c.read_status_unknown)+
@@ -617,7 +622,7 @@ function privacy(){
     ...(counts.length?counts:[[c.local_snapshot?'Заголовков в истории':'Писем для разбора событий и покупок',c.selected],['Связано с записями',c.classified],['Без распознанных событий и рассылок',c.unclassified]]),
     [c.local_snapshot?'Новых текстов для разбора':'Из них с текстом',c.texts],['Отдельно проверено чеков',c.additional_receipts],['Пропущено',c.invalid+(c.skipped||0)],['Повторов',c.repeated+(c.duplicates||0)],
     ['Запросов поиска',c.queries],['Страниц',c.pages],['Строк выдачи',c.examined],['Запросов текста',c.body_requests],
-    ['Писем без отметки о прочтении',c.unread_skipped],['Рекламных тем без чтения',c.promo_skipped],['Ошибок чтения',c.read_errors],['Отсеяно по режиму',c.health_skipped]]
+    ['Рекламных тем без чтения',c.promo_skipped],['Ошибок чтения',c.read_errors],['Отсеяно по режиму',c.health_skipped]]
     .filter(([,n])=>n!=null).map(([name,value])=>`<div class="row"><span>${name}</span><b>${formatter.format(value)}</b></div>`).join(''):''
   const storage=viewTicket?'Обзор хранится в памяти программы на этом компьютере. Если обновить вкладку, на восстановление есть 30 секунд. Перед закрытием сохраните нужные пометки.':
     restorable?'Вкладка может восстановить сводку, если перезагрузка займёт меньше 30 секунд. Сводка хранится на этом Mac в зашифрованном виде. Ключ лежит в той же закрытой папке. Очистка окна оставит эту копию на диске. Перед закрытием сохраните пометки отдельно.':
@@ -627,6 +632,7 @@ function privacy(){
     +(report?`<section class="panel"><h2>Что попало в обзор</h2>
       <p>${report.period?report.period.map(date).join(' — '):'Сводка на '+date(report.asof)}. ${p?.totals?(p.complete?'Число заголовков совпало с числом писем в папках. ':'Часть заголовков могла не попасть в обзор. ')+'Спам, корзина и черновики исключены. ':''}${c.since_year?'События и платежи искали с '+Number(c.since_year)+' года. ':''}${c.partial?'Подробно разобрана только часть писем. ':''}${c.limited?'Достигнут предел выборки. ':''}${c.body_limited?'Чтение текстов ограничено. ':''}${c.reading_stopped?'Чтение текстов прервалось. ':''}${c.pagination_unknown?'Почта не сообщила, остались ли ещё письма.':''}</p>
       ${unknownReadStatus(c)}
+      ${verification(report,links,(label,ref)=>btn('letter',label,ref))}
       ${p?.last_sent?'<p>Последнее исходящее письмо отправлено '+date(p.last_sent)+'. В эту статистику входят и автоматические письма.</p>':''}
       ${stats}${note('Даже без пропусков выводы относятся только к выбранным источникам. Для обновления заново выберите полный период. После сравнения можно перенести пометки.')}</section>`:'')+
     (`<section class="panel"><h2>Как защитить данные</h2>
@@ -676,7 +682,8 @@ function page(){
   const lookup=count?`<details data-id="search-all" class="db-more"><summary>Поиск по всем записям · ${count}</summary>${listSection(choices[current])}</details>`:''
   const extra=current==='lists'?noteHTML(external('https://yandex.ru/support/yandex-360/customers/mail/ru/web/preferences/manage-subscriptions','Как скрыть рассылку в Почте')+' · Отписка от писем не отменяет платный тариф. Его можно отключить в самом сервисе.'):''
   const hint=['money','life','film','subscriptions'].includes(current)&&report?.profile?.totals?
-    note((report.coverage.since_year?'По письмам с '+Number(report.coverage.since_year)+' года. ':'')+'Изучено текстов сервисных писем — '+formatter.format(report.coverage.texts||0)+'. Вложения не учитывались. Здесь может быть лишь часть истории.'):''
+    note((report.coverage.since_year?'По письмам с '+Number(report.coverage.since_year)+' года. ':'')+'Изучено текстов сервисных писем — '+formatter.format(report.coverage.texts||0)+'. '+
+      (report.coverage.attachment_messages?'Писем с текстом вложений — '+formatter.format(report.coverage.attachment_messages)+'. ':'')+'Здесь может быть лишь часть истории.'):''
   return `<h1>${names[current]}</h1>`+filter+details+lookup+extra+hint
 }
 // В сохранённой копии и локальных файлах нет адресов перехода к оригиналам.
@@ -792,7 +799,7 @@ function query(){
   const bodies=all&&$('#allTexts').checked?null:Number($('#bodies').value)
   if(bodies!==null&&!Number.isSafeInteger(bodies))throw new UserError('Укажите целое число писем или выберите разбор без ограничения.')
   if(all){
-    const coverage=bodies===null?'Разберём все подходящие письма от сервисов и выпуски рассылок, которые вы уже прочитали. Это может занять много времени.':
+    const coverage=bodies===null?'Разберём все подходящие письма от сервисов и прочитанные выпуски рассылок. Если Почта подтверждает сохранение статуса, проверим и непрочитанные письма от сервисов. Для билетов и броней можем загрузить PDF и разобрать их на компьютере.':
       bodies===0?'Тексты запрашивать не будем.':'Из писем от сервисов и выпусков рассылок, которые вы уже прочитали, откроем не больше '+bodies+'.'
     ask('Разобрать всю историю?',`<p>Запросим заголовки входящих и отправленных писем. ${coverage} ${bodies===0?'':'Ссылки для отписки открывать не будем.'}</p>`,'Собрать обзор',()=>{
       const payload={token:$('#token').value,mode:'general',history:true,bodies}
@@ -869,15 +876,23 @@ async function collect(payload,existing=''){
       if(result.state!=='running') throw new UserError(result.message||'Разбор остановлен.')
       const c=result.coverage
       const meter=$('#scan-meter')
-      meter.hidden=!c.total||c.body_requests!=null
+      const received=c.headers_unique??c.examined??0
+      const total=c.selecting?c.selection_total:c.total
+      const done=c.selecting?c.selection_processed:received
+      meter.hidden=!total||done>=total||c.body_requests!=null||!!c.assembling
       if(!meter.hidden){
-        meter.max=c.total
-        meter.value=Math.min(c.examined||0,c.total)
+        meter.setAttribute('aria-label',c.selecting?'Отбор писем':'Заголовки писем')
+        meter.max=total
+        meter.value=done
       }
-      if(c.body_requests!=null){
+      if(c.assembling){
+        $('#progress').textContent='Подвожу итоги и собираю обзор.'
+      }else if(c.selecting){
+        $('#progress').textContent=done<total?`Выбираю письма для разбора. Проверено ${formatter.format(done)} из ${formatter.format(total)}.`:'Определяю порядок разбора писем.'
+      }else if(c.body_requests!=null){
         $('#progress').textContent=`Ищем покупки, поездки и подписки. Разобрано ${count(c.bodies||0,'письмо','письма','писем')}.`
       }else if(c.total){
-        $('#progress').textContent=`Собираем заголовки писем. Получено ${formatter.format(c.examined||0)} из ${formatter.format(c.total)}.`
+        $('#progress').textContent='Собираем заголовки писем. Получено '+formatter.format(received)+(received<c.total?' из '+formatter.format(c.total):'')+'.'
       }else if(c.examined!=null){
         $('#progress').textContent=`Проверено записей — ${formatter.format(c.examined)}. Отобрано — ${c.messages||0}.`
       }
@@ -1164,6 +1179,7 @@ async function handle(button){
         <p>Данные Яндекс Почты на ${date(report.asof)}. ${p?.totals?'Спам, корзину и черновики пропустили.':''}</p>
         ${summary}
         ${unknownReadStatus(c)}
+        ${verification(report,links,(label,ref)=>btn('letter',label,ref))}
         ${c.detail_unlinked?'<p>Среди писем без карточки могут быть реклама и напоминания. По их числу нельзя судить о количестве пропущенных покупок.</p>':''}
         ${c.missing_sources?'<p>Для части записей не удалось восстановить ссылки на письма. Открыть их из обзора не получится.</p>':''}
         <p>Курсы доллара и евро по данным Банка России доступны по ${date(rateEnd)} включительно. Покупки без курса показаны отдельно в разделе «Деньги».</p>
@@ -1385,7 +1401,7 @@ document.addEventListener('change',e=>{
     const allTexts=$('#scope').value==='all'&&$('#allTexts').checked
     $('#textLimit').hidden=$('#bodies').disabled=allTexts
     $('#textHint').textContent=allTexts?
-      'Разберём письма от сервисов и выпуски рассылок, которые вы уже прочитали. Это может занять много времени. Вложения не откроем.':
+      'Проверим письма от сервисов и прочитанные выпуски рассылок. Для билетов и броней можем загрузить PDF. Непрочитанные письма от сервисов проверим только при сохранении статуса.':
       'Укажите 0, чтобы разобрать только заголовки. Вложения не откроем.'
   }
   if(id==='period-select'){

@@ -30,7 +30,7 @@ _MONTHS['fev']=2
 _WORD=r'[a-zÀ-žı]{3,14}'
 _JOIN=r'(?:[./ -]{0,3}(?:de )?)'
 _DATE=re.compile(
-    rf'(?<!\w)(?:(\d{{1,2}}){_JOIN}({_WORD}),?{_JOIN}((?:19|20)?\d{{2}})(?!:\d)|'
+    rf'(?<!\w)(?:(\d{{1,2}}){_JOIN}({_WORD}),?{_JOIN}((?:19|20)?\d{{2}})(?!:\d|\w)|'
     rf'({_WORD})[ .-]{{1,3}}(\d{{1,2}})(?:st|nd|rd|th)?[,]? ((?:19|20)\d{{2}})|'
     r'((?:19|20)\d{2})年(\d{1,2})月(\d{1,2})日)(?!\d)', re.I)
 CLOCK_PATTERN = r'([01]?\d|2[0-3])[:h]([0-5]\d)(?:[ \t\u202f\u00a0]?([ap])\.?m\.?(?!\w))?(?!\d)'
@@ -114,6 +114,10 @@ def reference(text):
 
 def _date(match):
     if match[1]:
+        # В соседних колонках «03 MAR 04 MAR» второе число — день, не год.
+        if len(match[3]) == 2 and (word := re.match(r' +([a-zÀ-ž]{3,14})\b', match.string[match.end():match.end()+18], re.I)):
+            if _fold(word[1]) in _MONTHS:
+                return match[0]
         day=int(match[1])
         month=_MONTHS.get(_fold(match[2]),0)
         year=int(match[3])+(2000 if len(match[3])==2 else 0)
@@ -249,11 +253,16 @@ def endpoint(value,air=False):
     return names[0] if names and len(set(names))==1 else ''
 
 
-def city_key(name):
-    """Сопоставляем известные написания города, сохраняя исходные поля в событии."""
+def known_town(name):
+    """Распознаём только полное название, включая местные варианты написания."""
     from .postcards import _towns, _canon
     word=_canon(name)
-    return _STATIONS.get(word,_towns().get(word,name)).casefold()
+    return _STATIONS.get(word) or _towns().get(word,'')
+
+
+def city_key(name):
+    """Сопоставляем известные написания города, сохраняя исходные поля в событии."""
+    return (known_town(name) or name).casefold()
 
 
 def skip_line(line):

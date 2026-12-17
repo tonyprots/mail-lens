@@ -206,7 +206,7 @@ _QUANTITY = re.compile(r'\b([1-9]\d?) шт\.?(?=\s|$)',re.I)
 
 _FILM_LINE=re.compile(
     r'^\d{1,3}[:.] +(\d\d)\.(\d\d)\.(20\d\d) +([01]?\d|2[0-3]):([0-5]\d) +к/ф +'
-    r'(.{2,85}?)(?: +[234]D)?\s*,\s*(?:0|6|12|16|18)\+\s*,\s*з(?:ал)?\.?\s*(\d{1,3})'
+    r'([^\n]{2,85}?)(?: +[234]D)?\s*,\s*(?:0|6|12|16|18)\+\s*,\s*з(?:ал)?\.?\s*(\d{1,3})'
     r'[^,\n]{0,40},\s*р(?:яд)?\.?\s*(\d{1,3}),\s*м(?:есто)?\.?\s*(\d{1,3})\b',re.I)
 
 
@@ -214,9 +214,12 @@ def cinema_receipt(text,posted,source):
     """Из чека с рядами и местами берём только название, сеанс и число разных мест."""
     seats=set()
     sessions=set()
-    for line in text.splitlines():
+    lines=text.splitlines()
+    for i,line in enumerate(lines):
         if not re.match(r'^\d{1,3}[:.].{0,32}\bк/ф\b',line,re.I):continue
-        item=_FILM_LINE.match(line)
+        # Перенос после запятой допустим только внутри строгой последовательности
+        # «возраст, зал, ряд, место». Название заканчивается на той же строке.
+        item=_FILM_LINE.match('\n'.join(lines[i:i+5]))
         if not item:return
         day,month,year,hour,minute,label,hall,row,seat=item.groups()
         try:start=date(int(year),int(month),int(day))
@@ -330,6 +333,8 @@ def _city(metadata):
 
 _DEADLINE = re.compile(r'крайни[йе]|срок|действ(?:ует|ител)|продаж|оплат|вернуть|возврат|период регистрации|окончание регистрации',re.I)
 _CONFIRM = re.compile(r'билет\w*.{0,80}на (?:мероприятие|событие|концерт)\b',re.I)
+_SLOT = _DATE.pattern + r'[, ]+(?:в )?(?:[01]?\d|2[0-3]):[0-5]\d'
+_INTERVAL = re.compile(r'(?:с )?' + _SLOT + r' до ' + _SLOT, re.I)
 
 
 def timed_ticket(body,posted):
@@ -338,20 +343,29 @@ def timed_ticket(body,posted):
     matches=[]
     for i in range(2,len(lines)-1):
         if not _CONFIRM.search(lines[i-2]) or _DEADLINE.search(lines[i]):continue
-        span=re.split(r'\bдо\b',lines[i],flags=re.I)
-        if len(span)!=2 or not all(_DATE.search(s) and _clock(s) for s in span):continue
+        # После разбора таблицы две даты, два времени и «до» могут оказаться
+        # в пяти разных строках. Объединяем только интервал целиком.
+        stop_at=i+1
+        interval=lines[i]
+        span=re.split(r'\bдо\b',interval,flags=re.I)
+        if len(span)!=2 or not all(_DATE.search(s) and _clock(s) for s in span):
+            for stop_at in range(i+2,min(i+6,len(lines))):
+                interval=' '.join(lines[i:stop_at])
+                if _INTERVAL.fullmatch(interval):break
+            else:continue
+            span=re.split(r'\bдо\b',interval,flags=re.I)
         start,stop=(_day(s,posted) for s in span)
         clock,finish=(_clock(s) for s in span)
         if not start or not stop or (start,clock)>=(stop,finish):continue
         if not 0<=(date.fromisoformat(start)-date.fromisoformat(posted)).days<=730:continue
         if (date.fromisoformat(stop)-date.fromisoformat(start)).days>7:continue
         title=_name(lines[i-1])
-        if not title or _DEADLINE.search(title) or _OFFER.search(title) or _UNSAFE.search(title):continue
-        location=lines[i+1].split('(',1)[0].strip()
+        if not title or _DEADLINE.search(title) or _OFFER.search(title) or _UNSAFE.search(title) or admissions.PERSONAL.search(title):continue
+        location=lines[stop_at].split('(',1)[0].strip()
         city,separator,venue=location.partition(',')
         if not separator or not (city:=_town(city)):continue
         venue=_name(venue.strip())
-        if not venue or re.search(r'\b(?:ул\.|улица|дом|проезд|переулок|проспект|метро|квартир\w*)\s',venue,re.I):continue
+        if not venue or admissions.PERSONAL.search(venue) or re.search(r'\b(?:ул\.|улица|дом|проезд|переулок|проспект|метро|квартир\w*)\s',venue,re.I):continue
         # В названии площадки могут быть собственные кавычки.
         venue=venue.strip(' ,')
         if venue.count('«')>venue.count('»'):venue+='»'
@@ -497,6 +511,25 @@ def _next_slot(line, following, posted, *, explicit=False):
     return '', ''
 
 
+def _venue_schedule(text, title, posted):
+    """Шапка билета с площадкой, городом и адресом между названием и началом."""
+    if not title:return None
+    lines=text.splitlines()[:24]
+    for i,line in enumerate(lines[:10]):
+        if i+4>=len(lines):break
+        if line.strip(' «»"“”').casefold()!=title.casefold():continue
+        place,city,address=lines[i+1:i+4]
+        if not (city:=_town(city)):continue
+        if not re.match(r'^(?:адрес|место проведения|площадка|место|зал|клуб)\s*[:—–]',address,re.I):continue
+        if not _STREET.search(address) or _STREET.search(place) or admissions.PERSONAL.search(place):continue
+        if not (venue:=_name(place)) or _OFFER.search(place) or _DEADLINE.search(place):continue
+        day,clock=_next_slot(lines[i+4],lines[i+5] if i+5<len(lines) else '',posted)
+        if not day or not clock:return None
+        if any(_DAY.match(s) or _WHEN.search(s) for s in lines[i+5:]):return None
+        return day,clock,city,venue
+    return None
+
+
 def _datetime(chunk,subject,posted,title=''):
     candidates=[]
     lines=[subject,*chunk.splitlines()[:24]]
@@ -568,7 +601,9 @@ def _ticket_lines(body):
             continue
         if not _LABEL_ONLY.fullmatch(line):continue
         if not value or _LABEL_ONLY.fullmatch(value) or _HEADER.match(value) or _EXTRA_LABEL.match(value):continue
-        if re.match('дата|время|когда|начало',line,re.I) and not (_DATE.search(value) or _clock(value)):continue
+        if re.match('дата|время|когда|начало',line,re.I) and not (_DATE.search(value) or _clock(value)):
+            short=_DAY.fullmatch(value)
+            if not (short and short[8] and short[8].casefold()[:3] in _MONTHS):continue
         if re.search(r'^(?:номер|ряд|место|билет|цена|заказ|фио|код|сумма|имя|почта|ваш гид)\b',value,re.I):continue
         lines[n]=line.rstrip(' :—–')+': '+value
         lines[n+1]=''
@@ -683,6 +718,10 @@ def _row_events(row,mid,older,body,serials=None,*,file_issued=False):
         place_tag,place_city=culture.venue_hint(venue)
         city=city or place_city
         start,time=_datetime(metadata,subject,posted,title)
+        if not start and kind_provider and len(sections)==1 and (exact or _PERSONALIZED.search(metadata[:190])):
+            schedule=_venue_schedule(metadata,title,posted)
+            if schedule and (not city or city==schedule[2]) and (not venue or venue==schedule[3]):
+                start,time,city,venue=schedule
         if previous and not body and previous['status'] in ('planned','changed'):
             start=previous['date']
             time=previous['time']
@@ -781,39 +820,63 @@ def _ticket_documents(row, ref):
         yield text
 
 
-def _ticket_files(row, events, documents):
+def _ticket_files(row, events, documents, mail_ref):
     """Дополняем выданные билеты только совместимыми полями связанных документов."""
     details = defaultdict(list)
+    fields_to_fill = ('date','time','end','end_time','city','venue')
     for text in documents:
         names = {}
         for name,part in _sections(text):
             line=part.partition('\n')[0]
-            if (_HEADER.match(line) or _EXTRA_LABEL.match(line)) and admissions._label(name,_name):
+            if _HEADER.match(line) or _EXTRA_LABEL.match(line):
                 names[name]=_tag(line)
         if len(names) > 1:
             continue
         title = next(iter(names),'')
-        matches = [e for e in events if not title or not e['specific'] or e['title'].casefold()==title.casefold()]
+        timed = timed_ticket(text, row['date'])
+        if timed:
+            if title and title!=timed['title'] and title not in _titles(timed['title']):continue
+            title=timed['title']
+        # Даже неподходящее для вывода название (например, с #) различает
+        # билеты. Не подставляем его в пустую карточку без проверки.
+        matches = [e for e in events if not title or
+                   (not e['specific'] and admissions._label(title,_name)) or
+                   (e['specific'] and e['title'].casefold()==title.casefold())]
         if len(matches) != 1:
             continue
         event = matches[0]
+        if timed:
+            if all(not event.get(k) or event[k].casefold()==timed[k].casefold() for k in fields_to_fill):
+                details[event['id']].append(dict(timed,tag=_tag(title)))
+            continue
         day, clock = _datetime(text, '', row['date'], title or event['title'])
         if not day:
             day, clock = admissions.visit(text, row['date'])
-        if not day or day < row['date'] or day == row['date'] and not _WHEN.search(text):
+        panel = None if day else _venue_schedule(text, title or event['title'], row['date'])
+        if panel:
+            day, clock, city, venue = panel
+        if not day:
+            # Вторая часть билета может содержать только площадку. Номер заказа
+            # нужен в самом письме и в документе, название должно совпадать.
+            if not (title and event['specific'] and event['date'] and mail_ref
+                    and admissions.reference(text)==mail_ref):continue
+            if _DAY.search(text) or _CLOCK.search(text) or _WHEN.search(text):continue
+            day=event['date']
+        elif day < row['date'] or day == row['date'] and not _WHEN.search(text):
             continue
         if event['date'] and event['date'] != day or event['time'] and clock and event['time'] != clock:
             continue
-        where = _WHERE.search(text)
-        venue = _name(where[1]) if where and not admissions.PERSONAL.search(where[1]) else ''
-        city = _town(_city(text))
-        city,venue,_ = split_place(city,venue)
+        if not panel:
+            where = _WHERE.search(text)
+            venue = _name(where[1]) if where and not admissions.PERSONAL.search(where[1]) else ''
+            city = _town(_city(text))
+            city,venue,_ = split_place(city,venue)
         if any(value and event.get(field) and value.casefold()!=event[field].casefold()
                for field,value in (('venue',venue),('city',city))):
             continue
         details[event['id']].append(dict(date=day,time=clock,city=city,venue=venue,title=title,tag=names.get(title)))
     for event in events:
-        fields = {k:{d[k] for d in details[event['id']] if d[k]} for k in ('date','time','city','venue','title','tag')}
+        fields = {k:{d[k] for d in details[event['id']] if d.get(k)} for k in (*fields_to_fill,'title','tag')}
         if not fields['date'] or any(len(values)>1 for values in fields.values()):
             continue
         if not event['specific'] and fields['title']:
@@ -821,7 +884,7 @@ def _ticket_files(row, events, documents):
         if event['show_kind']=='Без категории' and fields['tag']:
             tag = fields['tag'].pop()
             event.update(show_kind=tag,kind={'Кино':'cinema','Экскурсии':'excursion'}.get(tag,'culture'))
-        for field in ('date','time','city','venue'):
+        for field in fields_to_fill:
             if not event.get(field) and fields[field]:
                 event[field] = fields[field].pop()
         if event['status']=='review':
@@ -912,6 +975,7 @@ def enhance(report,rows):
                 candidates.extend(reservations)
             continue
         documents=()
+        mail_ref=ref
         if row.get('_attachment_texts') and not admissions.blocked(facts) and not _PENDING.search(body[:300]):
             documents=tuple(_ticket_documents(row,ref))
             if not ref:
@@ -929,7 +993,7 @@ def enhance(report,rows):
         if not events:
             continue
         if documents:
-            _ticket_files(row,events,documents)
+            _ticket_files(row,events,documents,mail_ref)
         source=report['sources'].setdefault(mid,dict(subject=safe_title(subject),domain=domain,date=day,body=bool(row.get('text'))))
         if ref or order.startswith('copy:'):source['subject']=brand or 'Подтверждение билетов'
         for event in events:

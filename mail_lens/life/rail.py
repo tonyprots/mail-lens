@@ -27,6 +27,22 @@ _STOP = re.compile(r'возврат|пассажир|документ|оформ
 _RETURN = re.compile(r'(?:^|[.·:—–\s])(?:возврат(?: (?:ж/д |электронн\w* )?билет\w*)?|refund)'
                      r'\s*[.!]?\s*(?:\|\s*(?:rzd|ржд)\b|$)',re.I)
 _HEAD = re.compile(r'^(?:ржд|rzd)\s*[:.]\s*(.+?)(?:\s*\|\s*(?:rzd|ржд)\b.*)?$',re.I)
+_REQUEST = r'^(?:ваш )?возврат билет(?:а|ов)(?:\s*№\s*[\d -]{4,24})?\s*(?:[:—-]\s*)?'
+_DENIED = re.compile(_REQUEST + r'(?:отклон[её]н|невозможен|не (?:оформлен|выполнен))\b|'
+                     r'^в возврате билет(?:а|ов) отказано\b', re.I)
+_PENDING = re.compile(_REQUEST + r'(?:на рассмотрении|в обработке|обрабатывается|рассматривается)\b', re.I)
+
+
+def refund_exception(subject, body):
+    """В заголовке о возврате может быть отказ или ещё не принятое решение."""
+    if not (re.match(r'^возврат билет', subject, re.I) or refund_notice(subject)):
+        return ''
+    for line in (subject, *body.splitlines()[:5]):
+        if _DENIED.match(line):
+            return 'denied'
+        if _PENDING.match(line):
+            return 'review'
+    return ''
 
 
 def refund_notice(subject):

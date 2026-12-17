@@ -2,7 +2,7 @@
 from collections import Counter
 from pathlib import Path
 
-from . import health, newsletters, templates
+from . import health, newsletters, templates, unread
 from .attachments import checked_texts
 from .intake import InputError, read_local
 from .mailbox import category
@@ -34,7 +34,7 @@ def load_supplements(path):
         raise InputError('В файле нет однозначных билетов или броней с доступным текстом вложения.')
 
     def refine(rows):
-        candidates = [row for row in rows if row.get('is_read') is True and not row.get('sent')
+        candidates = [row for row in rows if unread.usable(row) and not row.get('sent')
                       and not row.get('medical') and category(row) in ('trips', 'film')]
         counts = Counter(map(_identity, candidates))
         for row in candidates:

@@ -717,6 +717,8 @@ def walkthrough(browser,server,width,output,sweep,*,desktop=False):
                     page.fill('#bodies',value)
                 page.click('#connect [type=submit]')
                 assert expected in page.inner_text('dialog')
+                if value is None:
+                    assert 'сохранение статуса' in page.inner_text('dialog') and 'PDF' in page.inner_text('dialog')
                 page.click('dialog [data-act=back]')
             page.select_option('#scope','focus')
             assert not page.is_visible('#allTexts') and not page.is_checked('#allTexts')

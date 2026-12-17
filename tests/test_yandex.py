@@ -9,6 +9,7 @@ import ssl
 import unittest
 from unittest.mock import Mock, patch
 
+from mail_lens import yandex
 from mail_lens.yandex import (CertificateError, RateLimitError, TemporaryError, YandexMail, YandexError,
                               _MAX_RESPONSE, _body, _read_response, mail_session)
 
@@ -367,6 +368,130 @@ class TestYandex(unittest.TestCase):
                 _body(value, "10", item=item)
             self.assertEqual(set(item), {"id","sender"})
 
+    def test_isolated_body_format_errors_are_distinct_from_protocol_failures(self):
+        for value in ({"id":10, "attachments":[]}, {"body":[]}, {"body":False}, {"items":[None]},
+                      {"id":10, "body":{"alternate":"PRIVATE"}}, {"items":[]},
+                      {"id":10, "text":"PRIVATE", "message":{"id":10, "subject":"PRIVATE"}},
+                      {"id":10, "text_body":"PRIVATE", "textBody":"PRIVATE"}):
+            with self.subTest(value=value), self.assertRaises(yandex._MessageFormat) as caught:
+                _body(value, "10")
+            self.assertEqual(caught.exception.stage, "body_shape")
+            self.assertEqual(yandex.failure_code(caught.exception), "schema_failed")
+            self.assertNotIn("PRIVATE", str(caught.exception))
+
+    def test_attachment_without_body_requires_a_verified_message_id(self):
+        attachment = {"content_type":"application/pdf", "file_name":"ticket.pdf"}
+        for value in ({"message_id":"10", "attachments":[attachment]},
+                      {"id":10, "attachments_count":1}, {"items":[{"mid":"10", "attachments":[attachment]}]}):
+            with self.subTest(value=value), self.assertRaises(yandex._TextUnavailable):
+                _body(value, "10")
+        with self.assertRaises(yandex._MessageFormat):
+            _body({"attachments":[attachment]}, "10")
+        with self.assertRaises(YandexError) as caught:
+            _body({"id":"99", "attachments":[attachment]}, "10")
+        self.assertEqual(caught.exception.stage, "identity")
+
+    def test_body_parse_failure_cannot_partly_mutate_the_candidate(self):
+        item = {"id":"10", "ozon_ref":{"before":True}, "_air_segments":[], "sender":"shop@example.invalid"}
+        def partial(draft, *args):
+            draft["_air_segments"].append("PRIVATE")
+            draft["_schema_org"] = ("PRIVATE",)
+            raise ValueError("PRIVATE")
+        with patch("mail_lens.life.air.capture", side_effect=partial), self.assertRaises(yandex._MessageFormat) as caught:
+            _body({"id":"10", "text":"PRIVATE"}, "10", item=item)
+        self.assertEqual(item, {"id":"10", "ozon_ref":{"before":True}, "_air_segments":[], "sender":"shop@example.invalid"})
+        self.assertEqual(caught.exception.stage, "body_parse")
+        self.assertNotIn("PRIVATE", str(caught.exception))
+
+    def test_identity_errors_are_fatal_even_with_another_malformed_alternative(self):
+        for value in ({"id":99, "body":[]}, {"id":10, "html":[], "text":{"id":11}},
+                      {"html":[], "body":{"items":[{},{}]}}, {"items":[{},{}]},
+                      {"id":10, "body":[{"id":11}]}, {"id":10, "metadata":{"mail_id":11}}):
+            with self.subTest(value=value), self.assertRaises(YandexError) as caught:
+                _body(value, "10")
+            self.assertNotIsInstance(caught.exception, yandex._MessageFormat)
+            self.assertEqual(caught.exception.stage, "identity")
+        for value in ({"body":[], "status":403}, {"body":{"error":"429"}},
+                      {"items":[{"body":[], "error":"permission denied"}]}):
+            with self.subTest(value=value), self.assertRaises(YandexError) as caught:
+                _body(value, "10")
+            self.assertIn(yandex.failure_code(caught.exception), ("access_denied","rate_limited"))
+
+    def test_identity_diagnostics_preserve_the_stage_without_message_data(self):
+        private = "PRIVATE_MARKER"
+        def verify(reason, call, *args, **kwargs):
+            with self.assertRaises(YandexError) as caught:
+                call(*args, **kwargs)
+            error = caught.exception
+            self.assertNotIsInstance(error, yandex._MessageFormat)
+            self.assertEqual(yandex.failure_code(error), "schema_failed")
+            coverage = {}
+            yandex.record_schema_stage(coverage, error)
+            self.assertEqual(coverage, {"schema_at_identity":True, "schema_reason_" + reason:True})
+            self.assertNotIn(private, str(error))
+        verify("id_conflict", _body, {"id":10, "body":{"mid":private}}, "10")
+        verify("id_invalid", _body, {"id":None, "body":private}, "10")
+        verify("status_invalid", _body, {"id":10, "seen":private, "text":private}, "10")
+        verify("status_conflict", _body, {"is_read":True, "metadata":{"unread":True}}, "10")
+        verify("items_multiple", _body, {"items":[{},{}]}, "10")
+        verify("items_shape", _body, {"items":private}, "10")
+        verify("nested_error", _body, {"body":{"error":"invalid arguments " + private}}, "10")
+        verify("body_list", _body, {"id":10, "content":[{"text":private},{"text":"B"}]}, "10")
+        verify("response_list", _body, [{"id":10},{"id":11}], "10")
+        verify("message_shape", yandex._single_item, private, "10")
+        verify("id_conflict", yandex._single_item, {"items":[{"mail_id":private}]}, "10")
+        verify("id_invalid", yandex._single_item, {"items":[{"message_id":None}]}, "10")
+        verify("items_shape", yandex._single_item, {"items":[]}, "10")
+        verify("items_multiple", yandex._single_item, {"items":[{},{}]}, "10")
+        verify("id_conflict", yandex._unpack, structured({"mid":10,"data":{"id":private}}), body=True)
+        verify("status_conflict", yandex._unpack, structured({"seen":True,"data":{"read":False}}), metadata=True)
+
+    def test_only_known_identity_reasons_can_reach_coverage(self):
+        error = YandexError("PRIVATE")
+        error.stage = "identity"
+        error.reason = "PRIVATE"
+        usage = {}
+        yandex.record_schema_stage(usage, error)
+        self.assertEqual(usage, {"schema_at_identity":True})
+        error.stage = "response"
+        error.reason = "id_conflict"
+        usage = {}
+        yandex.record_schema_stage(usage, error)
+        self.assertEqual(usage, {"schema_at_response":True})
+
+    def test_bracketed_mail_is_neither_a_protocol_failure_nor_a_trusted_json_document(self):
+        for text in ("[Билет] Ваше бронирование", "[Ticket](https://venue.example)"):
+            with self.subTest(text=text), self.assertRaises(yandex._MessageFormat) as caught:
+                yandex._unpack(content(text), body=True)
+            self.assertEqual(caught.exception.stage, "body_parse")
+        for value in (content('{"error":'), content('[{"id":99'), {"content":[]},
+                      {"content":[{"type":"unknown"}]}, {"content":content("A")["content"]*2},
+                      structured({"error":"invalid arguments"})):
+            with self.subTest(value=value), self.assertRaises(YandexError) as caught:
+                yandex._unpack(value, body=True)
+            self.assertNotIsInstance(caught.exception, yandex._MessageFormat)
+            self.assertEqual(caught.exception.stage, "unpack")
+
+    def test_failure_stages_do_not_contain_input_or_server_values(self):
+        client = YandexMail(TOKEN, transport=lambda *_: {"id":"PRIVATE"})
+        with self.assertRaises(YandexError) as caught:
+            client.inspect()
+        self.assertEqual(caught.exception.stage, "response")
+        schema = yandex._Schema(tool(READ, id=INT)["inputSchema"])
+        with self.assertRaises(YandexError) as caught:
+            schema.arguments(message="PRIVATE")
+        self.assertEqual(caught.exception.stage, "arguments")
+
+    def test_explicit_error_fields_outrank_local_format_errors(self):
+        for response, code in ((dict(content("[Билет] Текст"), status=403), "access_denied"),
+                               (dict(content("[Билет] Текст"), error="429"), "rate_limited"),
+                               (structured({"isError":False, "body":[], "error":"permission denied"}), "access_denied")):
+            with self.subTest(response=response), self.assertRaises(YandexError) as caught:
+                _body(yandex._unpack(response, body=True), "10")
+            self.assertEqual(yandex.failure_code(caught.exception), code)
+        with self.assertRaises(yandex._TextUnavailable):
+            yandex._unpack(structured({"result":{"error":"message not found"}}), body=True)
+
     def test_outer_message_id_cannot_be_replaced_by_a_result_wrapper(self):
         for value in ({"id":99, "data":{"id":10,"html":"", "text":"Нет"}},
                       {"message_id":"99", "result":"Нет"},
@@ -375,6 +500,48 @@ class TestYandex(unittest.TestCase):
                         [structured([dict(SAMPLE, isRead=True)]), structured(value)])
             with self.subTest(value=value), self.assertRaises(YandexError):
                 run(fake, max_bodies=1)
+
+    def test_wrappers_cannot_overwrite_message_identity_or_status(self):
+        for name in (GET, READ):
+            for value in ({"id":99, "data":{"id":10, "is_read":False}},
+                          {"mail_id":"99", "result":{"messageId":"10"}},
+                          {"is_read":True, "data":{"is_read":False}},
+                          {"metadata":{"is_read":True}, "result":{"metadata":{"unread":True}}},
+                          {"seen":True, "data":{"result":[{"is_read":False}]}},
+                          {"is_read":"false", "result":{"is_read":False}}):
+                fake = Fake([tool(name, id=INT)], [structured(value)])
+                client = YandexMail(TOKEN, transport=fake)
+                client.inspect()
+                with self.subTest(name=name, value=value), self.assertRaises(YandexError):
+                    client._call(name, {"id":10})
+
+    def test_consistent_metadata_and_text_wrappers_retain_their_flags(self):
+        fake = Fake([tool(GET, id=INT), tool(READ, id=INT)],
+                    [structured({"mail_id":"10", "is_read":False, "data":{"id":10, "is_unread":True}}),
+                     structured({"id":10, "is_read":True, "result":"Текст"})])
+        client = YandexMail(TOKEN, transport=fake)
+        client.inspect()
+        self.assertIs(client._call(GET, {"id":10})["is_read"], False)
+        message = client._call(READ, {"id":10})
+        self.assertEqual(_body(message, "10"), "Текст")
+        self.assertIs(message["is_read"], True)
+        with self.assertRaises(YandexError):
+            _body({"mail_id":"99", "body":"Текст"}, "10")
+
+    def test_unread_guarantee_must_be_unconditional_and_unambiguous(self):
+        guarantee = "Не отмечает письмо как прочитанное"
+        def permits(description):
+            fake = Fake([tool(GET, id=INT), dict(tool(READ, id=INT), description=description)])
+            client = YandexMail(TOKEN, transport=fake)
+            client.inspect()
+            return client.preserves_unread
+        self.assertTrue(permits(guarantee))
+        self.assertTrue(permits("Возвращает текст.\nНе отмечает письмо\nкак прочитанное. Выдаёт вложения."))
+        for suffix in ("?", " только в режиме просмотра.", ". Marks the message as read.",
+                       ". Меняет флаг seen.", ". Обновляет статус чтения.", ". Только если peek=true.",
+                       ". Sets is_read=true.", ". При ошибке помечает письмо прочитанным."):
+            with self.subTest(suffix=suffix):
+                self.assertFalse(permits(guarantee + suffix))
 
     def test_fallback_still_respects_medical_exclusions_and_depth_limit(self):
         fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, id=INT)],
@@ -691,7 +858,10 @@ class TestHTTP(unittest.TestCase):
             default = ssl.create_default_context()
         for attr in ("verify_flags", "minimum_version", "maximum_version", "options"):
             self.assertEqual(getattr(context, attr), getattr(default, attr), attr)
-        self.assertEqual(context.cert_store_stats(), default.cert_store_stats())
+        # У Python без собственных корневых сертификатов Mail Lens
+        # дополнительно загружает доступный системный набор.
+        if default.cert_store_stats()['x509_ca']:
+            self.assertEqual(context.cert_store_stats(), default.cert_store_stats())
         self.assertEqual(context.get_ciphers(), default.get_ciphers())
 
     @patch("mail_lens.yandex.http.client.HTTPSConnection")

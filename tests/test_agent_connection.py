@@ -38,6 +38,7 @@ class AgentConnectionTests(unittest.TestCase):
         self.run = stack.enter_context(patch.object(connection.subprocess, 'run'))
         self.claude = stack.enter_context(patch.object(connection, 'claude_connection'))
         self.mail = stack.enter_context(patch.object(connection, 'YandexMail'))
+        self.https = stack.enter_context(patch('http.client.HTTPSConnection', side_effect=AssertionError))
 
     def response(self, value, code=0, error=b''):
         raw = value if isinstance(value, bytes) else json.dumps(value).encode()

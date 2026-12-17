@@ -1,14 +1,15 @@
 """Автозапуск из Claude Code без доступа к окружению, почте или браузеру."""
 import io
+import ssl
 import subprocess
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from mail_lens import __main__ as cli
-from mail_lens import connection, server
+from mail_lens import connection, server, yandex
 from mail_lens.intake import InputError
 
 
@@ -47,7 +48,7 @@ class ClaudeConnectionTests(unittest.TestCase):
         self.assertEqual(args, (['test-cli', 'mcp', 'get', 'yandex_mail'],))
         self.assertEqual(kwargs['cwd'], Path('test-home'))
         self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
-        self.assertEqual(kwargs['stderr'], subprocess.DEVNULL)
+        self.assertEqual(kwargs['stderr'], subprocess.PIPE)
         self.assertEqual(kwargs['stdout'], subprocess.PIPE)
         self.assertFalse(kwargs.get('shell'))
         self.assertGreater(kwargs['timeout'], 0)
@@ -76,6 +77,47 @@ class ClaudeConnectionTests(unittest.TestCase):
         self.which.return_value = None
         self.reject()
         self.run.assert_not_called()
+
+    def test_only_confirmed_missing_server_allows_manual_login(self):
+        absent = b'No MCP server found with name: yandex_mail\n'
+        for out, err in [(absent, b''), (b'', absent)]:
+            self.run.return_value = subprocess.CompletedProcess([], 1, out, err)
+            with self.assertRaises(connection.MissingConnection):
+                connection.claude_connection()
+        self.run.return_value = subprocess.CompletedProcess([], 1, _HEADER.encode(), absent)
+        with self.assertRaises(connection.ConnectionProblem) as failure:
+            connection.claude_connection()
+        self.assertNotIn(_SECRET, str(failure.exception))
+        self.assertEqual(failure.exception.code, 'connection_check_failed')
+        self.response(header='Authorization: OAuth ***')
+        with self.assertRaises(connection.ConnectionProblem) as failure:
+            connection.claude_connection()
+        self.assertEqual(failure.exception.code, 'connection_invalid')
+        self.mail.assert_not_called()
+
+
+class MailTrustTests(unittest.TestCase):
+    def test_empty_python_ca_store_can_use_os_roots_without_relaxing_verification(self):
+        context = Mock(verify_flags=0)
+        context.cert_store_stats.return_value = {'x509_ca': 0}
+        yandex._mail_tls_context.cache_clear()
+        self.addCleanup(yandex._mail_tls_context.cache_clear)
+        with patch.object(ssl, 'SSLContext', return_value=context) as create, \
+                patch('os.environ', {}), patch.object(Path, 'is_file', return_value=True), \
+                patch('sys.platform', 'darwin'):
+            yandex._mail_tls_context()
+        create.assert_called_once_with(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_default_certs.assert_called_once_with(ssl.Purpose.SERVER_AUTH)
+        context.load_verify_locations.assert_called_once_with(cafile='/etc/ssl/cert.pem')
+
+    def test_existing_or_explicit_trust_settings_are_left_alone(self):
+        for count, env in [(1, {}), (0, {'SSL_CERT_DIR': 'custom'}), (0, {'SSL_CERT_FILE': 'custom'})]:
+            with self.subTest(count=count, env=env), patch('os.environ', env), \
+                    patch.object(Path, 'is_file', return_value=True), patch('sys.platform', 'darwin'):
+                context = Mock()
+                context.cert_store_stats.return_value = {'x509_ca': count}
+                yandex.load_mail_roots(context)
+                context.load_verify_locations.assert_not_called()
 
 
 class OpenTests(unittest.TestCase):

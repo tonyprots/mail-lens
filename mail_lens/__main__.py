@@ -31,12 +31,16 @@ def main():
     parser.add_argument('--texts',type=_text_count,metavar='N',
                         help='Разобрать тексты не более N писем. Для одних заголовков укажите 0. '
                              'По умолчанию --start и --agent разбирают все подходящие письма от сервисов '
-                             'и выпуски рассылок, которые вы уже прочитали. Это может занять много времени. '
+                             'и прочитанные выпуски рассылок. Непрочитанные сервисные письма доступны '
+                             'только при подтверждённом сохранении статуса. '
                              'С --claude по умолчанию нужны только заголовки.')
     parser.add_argument('--output', metavar='PATH', help='Сохранить обзор в новом файле .html (с --start или --agent)')
     parser.add_argument('--no-open', action='store_true', help='Не открывать готовый обзор (с --start или --agent)')
-    parser.add_argument('--no-progress', action='store_true', help='Не сообщать агенту ход долгого сбора')
+    timing = parser.add_mutually_exclusive_group()
+    timing.add_argument('--no-progress', action='store_true', help='Не сообщать агенту ход долгого сбора')
+    timing.add_argument('--chat-progress', action='store_true', help='Сообщать ход сбора раз в 12 минут для чата')
     parser.add_argument('--no-attachments', action='store_true', help='Пропустить вложения при полном сборе')
+    parser.add_argument('--skip-unread', action='store_true', help='Запрашивать тексты только уже прочитанных писем')
     parser.add_argument('--supplements', metavar='PATH', help='Дополнить полный сбор вложениями из локального EML или MBOX')
     parser.add_argument('--audit-templates', action='store_true', help='Сохранить рядом с HTML сводку по шаблонам писем (с --start или --agent)')
     parser.add_argument('--no-template-hints',action='store_true',
@@ -49,6 +53,8 @@ def main():
     if unknown:
         parser.error('Неизвестный параметр. Список доступных параметров приведён в --help.')
     standalone = args.agent or args.start
+    if args.skip_unread and not standalone:
+        parser.error('Для --skip-unread нужен --start или --agent.')
     if args.supplements is not None and (not standalone or args.no_attachments or args.texts is not None):
         parser.error('Для файла с вложениями нужен --start или --agent без --texts и --no-attachments.')
     if args.no_attachments and not standalone:
@@ -58,7 +64,8 @@ def main():
     if args.texts is not None and (args.texts<0 or not (args.claude or standalone)):
         parser.error('Выберите --start, --agent или --claude. После --texts укажите целое число от 0.')
     if not standalone:
-        if args.no_open or args.output is not None or args.audit_templates or args.no_template_hints or args.no_progress:
+        if (args.no_open or args.output is not None or args.audit_templates or args.no_template_hints
+                or args.no_progress or args.chat_progress):
             parser.error('Параметры сохранения и проверки при сборе доступны с --start или --agent.')
         if args.check_templates:
             from .contribute import check_cases
@@ -90,6 +97,10 @@ def main():
     except InputError as error:
         parser.error(str(error))
     options = {}
+    if args.chat_progress:
+        options['chat_progress'] = True
+    if args.skip_unread:
+        options['skip_unread'] = True
     if args.no_attachments:
         options['attachments'] = False
     if args.supplements is not None:

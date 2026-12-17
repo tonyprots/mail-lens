@@ -5,6 +5,53 @@ from mail_lens.unsubscribe import checked,extract,enrich,reviewed,classify_pairs
 
 
 class LinkTest(unittest.TestCase):
+    def test_rejected_items_do_not_supply_links_or_lead_to_another_read(self):
+        class Api:
+            fields=set()
+            def _schema(self,tool):return self
+            def arguments(self,**params):return params
+            def _call(self,tool,args):
+                called.append(args['message'])
+                if len(called)==1:
+                    return {'items':[{'html':'https://site.example/unsubscribe'},{}]}
+                return {'text':'Новости'}
+        ids=['12001','12002','12003']
+        refs=[key('mail',mid) for mid in ids]
+        rows=[dict(id=v,is_read=True,subject='Новости',sender='news@site.example') for v in ids]
+        rows[0]['_body_rejected']=True
+        called=[]
+        summary=dict(mode='general',mailLinks=dict(zip(refs,ids)),sources={ref:dict(domain='site.example') for ref in refs},
+                     lists=[dict(id=ref,sources=[ref]) for ref in refs],coverage={})
+        enrich(Api(),rows,summary,None)
+        self.assertEqual(called,ids[1:])
+        self.assertFalse(summary.get('optOut'))
+        self.assertEqual(summary['coverage']['schema_skipped'],1)
+        self.assertFalse(summary['coverage'].get('reading_stopped'))
+
+    def test_isolated_unreadable_issue_does_not_prevent_later_checks(self):
+        from mail_lens.yandex import _MessageFormat
+        class Api:
+            fields=set()
+            def _schema(self,tool):return self
+            def arguments(self,**params):return params
+            def _call(self,tool,args):
+                called.append(args['message'])
+                if len(called)<=bad:raise _MessageFormat('body_parse')
+                return {'text':'Новости'}
+        ids=['12001','12002','12003','12004']
+        refs=[key('mail',mid) for mid in ids]
+        rows=[dict(id=v,is_read=True,subject='Новости',sender='news@site.example') for v in ids]
+        for bad,expected in [(1,4),(3,3)]:
+            called=[]
+            summary=dict(mode='general',mailLinks=dict(zip(refs,ids)),sources={ref:dict(domain='site.example') for ref in refs},
+                         lists=[dict(id=ref,sources=[ref]) for ref in refs],coverage={})
+            enrich(Api(),rows,summary,None)
+            usage=summary['coverage']
+            self.assertEqual(len(called),expected)
+            self.assertEqual(usage['schema_skipped'],bad)
+            self.assertTrue(usage['schema_at_body_parse'] and usage['partial'])
+            self.assertEqual(bool(usage.get('reading_stopped')),bad==3)
+
     def test_fatal_error_stops_requests_without_counting_pending_lists_or_recounting_texts(self):
         from mail_lens.yandex import RateLimitError
         class Api:

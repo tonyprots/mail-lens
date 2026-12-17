@@ -219,7 +219,7 @@ def capture(row: dict, visible: str, *bodies: str) -> str:
     return visible
 
 
-def attach_groups(report, details):
+def attach_groups(report, details, *, order_codes=None):
     """В сводке остаются даты и ссылки на письма. Цена и оплата требуют отдельного доказательства."""
     if report.get('mode') != 'general' or not details:
         return
@@ -232,6 +232,8 @@ def attach_groups(report, details):
             report['sources'].setdefault(source, dict(date=day, subject=label, domain=domain, body=False))
             sources.append(source)
         group = dict(date=item['day'], sources=sources)
+        if kind == 'order' and order_codes is not None and id(item) in order_codes:
+            order_codes[id(group)] = order_codes.pop(id(item))
         if kind == 'order' and item.get('updates'):
             group['updates'] = []
             for day, source, domain, status in item['updates']:

@@ -7,22 +7,26 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
 
-from .connection import agent_connection
+from .connection import CONNECTION_MESSAGES, ConnectionProblem, MissingConnection, agent_connection, check_mail_tls
 from .intake import InputError
 from .mailbox import scan
 from .server import prompt_connection
 from .standalone import _private_folder, check_destination, save_report, write_new_file
 from . import templates
-from .yandex import YandexError, CertificateError, failure_code, mail_session
+from .yandex import YandexError, CertificateError, failure_code, mail_session, SCHEMA_REASONS, SCHEMA_STAGES
 
 
 _REASONS = {
+    'unread_stopped': 'Не удалось подтвердить, что письмо осталось непрочитанным. Остальные непрочитанные пропущены.',
+    **CONNECTION_MESSAGES,
     'rate_limited': 'Яндекс временно ограничил запросы. Дождитесь восстановления квоты.',
     'access_denied': 'Почта отклонила доступ. Проверьте ящик и права на чтение.',
     'certificate_failed': CertificateError.message,
     'connection_failed': 'Связь с Почтой прервалась. Проверьте подключение к интернету.',
-    'schema_failed': 'Формат ответа Почты изменился. Проверьте, есть ли обновление программы.',
+    'schema_failed': 'Не удалось надёжно разобрать ответ Почты. Для диагностики достаточно кода ошибки и этапа. '
+                     'Письма и токен передавать не нужно.',
     'mail_failed': 'Не удалось получить ответ от Яндекс Почты.',
+    'schema_skipped': 'Часть писем пришла в незнакомом формате. Программа пропустила их и продолжила сбор.',
     'read_errors': 'Некоторые тексты недоступны.',
     'read_status_unknown': 'Для части писем неизвестна отметка о прочтении. Их тексты пропущены.',
     'partial': 'Получена только часть заголовков.',
@@ -65,8 +69,9 @@ def _notice(code, resume, *, coverage=None, progress=False):
 
 
 class Progress:
-    """Раз в минуту сообщаем только этап и числа, даже если следующий ответ задержался."""
-    def __init__(self):
+    """Один таймер на весь сбор. Смена этапа не порождает лишних сообщений."""
+    def __init__(self, *, chat=False):
+        self.interval = 720 if chat else 60
         self.lock = Lock()
         self.stop = Event()
         self.worker = Thread(target=self.watch, daemon=True)
@@ -83,7 +88,7 @@ class Progress:
         self.worker.join()
 
     def watch(self):
-        while not self.stop.wait(60):
+        while not self.stop.wait(self.interval):
             try:
                 self.emit()
             except (OSError, ValueError):
@@ -100,12 +105,18 @@ class Progress:
             stage = 'lists'
             done = stats['newsletters_processed']
             total = stats['newsletters_planned']
+        elif 'files_planned' in stats:
+            stage = 'files'
+            done, total = stats['files_processed'], stats['files_planned']
         elif 'body_planned' in stats:
             stage = 'texts'
             done = stats.get('body_processed', stats.get('resumed', 0) + stats.get('body_requests', 0))
             total = stats['body_planned']
         elif stats.get('selecting') or 'priority_searches' in stats:
             stage = 'select'
+            done, total = stats.get('selection_processed'), stats.get('selection_total', 0)
+            if done is not None and done >= total:
+                done, total = None, 0
         else:
             stage = 'headers'
             done = stats.get('headers_unique', stats.get('examined', 0))
@@ -181,32 +192,54 @@ def _choose_output(output: Path | None, audit: bool) -> Path:
     raise FileExistsError
 
 
-def _connection(texts, allow_prompt, choose_account):
+def _show_verification(coverage):
+    if coverage.get('evidence_failed'):
+        print('MAIL_LENS_VERIFY evidence_failed=1', file=sys.stderr)
+        return
+    fields = []
+    for group in ('amounts', 'dates', 'orders'):
+        for result in ('matched', 'conflict', 'unknown'):
+            name = group + '_' + result
+            value = coverage.get(name)
+            if type(value) is int and value >= 0:
+                fields.append(f'{name}={value}')
+    if fields:
+        print('MAIL_LENS_VERIFY', *fields, file=sys.stderr)
+
+
+def _connection(texts, allow_prompt, choose_account, skip_unread=False, attachments=True):
     """Запрашиваем вход только до чтения писем, без повторного сбора при ошибке."""
     if not choose_account:
         try:
             return agent_connection()
-        except InputError:
+        except MissingConnection:
             if not allow_prompt:
                 raise
-    return prompt_connection(texts)
+    check_mail_tls()
+    options = {}
+    if skip_unread:
+        options['skip_unread'] = True
+    if not attachments:
+        options['attachments'] = False
+    return prompt_connection(texts, **options)
 
 
 def run(texts: int | None, output: Path | None, *, open_browser: bool, audit_templates: bool = False,
         allow_prompt: bool = False, choose_account: bool = False, template_hints: bool = True,
-        progress: bool = False, supplements=None, attachments: bool = True) -> None:
+        progress: bool = False, supplements=None, attachments: bool = True, skip_unread: bool = False,
+        chat_progress: bool = False) -> None:
     """В stdout попадает только путь. Предупреждения и коды проверок идут отдельно."""
     with ExitStack() as cleanup:
         try:
             _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup,
-                 template_hints, progress, supplements, attachments)
+                 template_hints, progress, supplements, attachments, skip_unread, chat_progress)
         except KeyboardInterrupt:
             print('Сбор остановлен.', file=sys.stderr)
             raise SystemExit(130) from None
 
 
 def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup,
-         template_hints, progress, supplements, attachments):
+         template_hints, progress, supplements, attachments, skip_unread, chat_progress):
     counts = []
     hints = set()
     checkpoint = None
@@ -230,6 +263,8 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
         options['template_hints'] = hints
     if not attachments:
         options['attachments'] = False
+    if skip_unread:
+        options['skip_unread'] = True
     if supplements is not None:
         from .supplements import load_supplements
         try:
@@ -238,14 +273,14 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
             print('Проверьте файл локальных уточнений. Сбор не начался.', file=sys.stderr)
             raise SystemExit(1) from None
     try:
-        with mail_session(_connection(texts, allow_prompt, choose_account)) as client:
+        with mail_session(_connection(texts, allow_prompt, choose_account, skip_unread, attachments)) as client:
             if texts is None:
                 from .checkpoint import Checkpoint
                 checkpoint = Checkpoint(client)
                 if checkpoint:
                     cleanup.callback(checkpoint.close)
                     options['checkpoint'] = checkpoint
-            with Progress() if progress else nullcontext() as monitor:
+            with Progress(chat=chat_progress) if progress else nullcontext() as monitor:
                 if monitor:
                     options['progress'] = monitor
                 report = scan(client, max_bodies=texts, link=True, unsubscribe=True, **options)
@@ -253,6 +288,9 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
     except KeyboardInterrupt:
         _notice('cancelled', _resume(checkpoint))
         raise SystemExit(130) from None
+    except ConnectionProblem as error:
+        _notice(error.code, _resume(checkpoint))
+        raise SystemExit(1) from None
     except (InputError, YandexError) as error:
         code = failure_code(error) if isinstance(error, YandexError) else 'connection_unavailable'
         _notice(code, _resume(checkpoint))
@@ -287,9 +325,19 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
     if checkpoint:
         checkpoint.close(complete=not stopped)
     print(path, flush=True)
+    if progress:
+        _show_verification(coverage)
     if coverage.get('partial'):
         code = next((name for name in _REASONS if coverage.get(name)), 'partial')
         _notice(code, resume, coverage=coverage, progress=progress)
+        if progress:
+            for stage in SCHEMA_STAGES:
+                if coverage.get('schema_at_' + stage) is True:
+                    print('MAIL_LENS_SCHEMA', stage, file=sys.stderr)
+            if coverage.get('schema_at_identity') is True:
+                for reason in SCHEMA_REASONS:
+                    if coverage.get('schema_reason_' + reason) is True:
+                        print('MAIL_LENS_SCHEMA_REASON', reason, file=sys.stderr)
     if coverage.get('template_check_failed'):
         print('Обзор сохранён. Не все форматы удалось проверить.', file=sys.stderr)
     if hints:

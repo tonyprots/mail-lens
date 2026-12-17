@@ -25,7 +25,7 @@ _FIELDS = frozenset("""
     unread weekdays yearActivity previousActivity years month year daily incoming outgoing folders
     id title name kind status date end end_time time city origin venue address provider
     show_kind boarding booked quote route_hint specific ticket ticket_count ticket_file
-    events shared_route segments source sources count category domain confirmations last_use
+    events shared_route segments source sources count category domain confirmations last_use evidence_conflict
     protected templates event event_date reason action refund_due refund_of amount currency
     access_until cancel_by cancelled_by_owner cycle history_only next_date next_estimated
     plan_name possible_duplicate previous_amount price_from receipt_groups renewal_amount
