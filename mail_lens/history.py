@@ -113,8 +113,10 @@ def pages(api, folder, end, on_header=None, *, start='1997-01-01', resume=None, 
                 row['subject']=row['sender']=''
             if not row['id'] or not row['date'] or not start<=row['date']<=end:
                 continue
-            if type(item.get('is_read')) is bool:
-                row['is_read']=_was_read(item)
+            # Неизвестный статус отличаем от «не прочитано». Если обёртка
+            # и вложенные метаданные расходятся, текст не запрашиваем.
+            if isinstance(item,dict) and type(item.get('is_read')) is bool:
+                row['is_read']=item['is_read'] and _was_read(item)
             row['sent']=folder['kind']=='sent'
             row['attachment']=_has_attachment(item)
             if on_header and not row['sent']:

@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import tempfile
 import threading
 import time
 import unittest
@@ -610,6 +611,21 @@ class TestJobs(Loopback):
 
 
 class TestFiles(Loopback):
+    def test_bad_dates_are_counted_without_losing_the_rest_of_the_batch(self):
+        head = b'From: notice@example.invalid\nSubject: News\n'
+        good = head + b'Date: Wed, 4 Mar 2026 10:00:00 +0300\n\nHello\n'
+        bad = head + b'Date: invalid\n\nSkipped\n'
+        missing = head + b'\nSkipped\n'
+        separator = b'From notice@example.invalid Wed Mar  4 10:00:00 2026\n'
+        items = [missing, good, bad]
+        for files in ([upload('eml', part) for part in items],
+                      [upload('mbox', b''.join(separator + part for part in items))]):
+            data = self.api('import', {'mode':'general', 'files':files})
+            stats = data['coverage']
+            self.assertEqual((stats['selected'], stats['invalid'], stats['partial']), (1, 2, True))
+        invalid = [upload('eml', part) for part in (missing, bad)]
+        self.assertIn('error', self.api('import', {'mode':'general', 'files':invalid}, 400))
+
     def test_multi_format_import_and_separate_medical_view(self):
         eml = (b"From: mail@example.invalid\r\nSubject: News\r\nMessage-ID: <a@example.invalid>\r\n"
                b"Date: Sat, 03 Jan 2026 10:00:00 +0300\r\n\r\n" + _PRIVATE.encode() + b"\r\n")
@@ -648,6 +664,18 @@ class TestFiles(Loopback):
 
 
 class TestStartup(unittest.TestCase):
+    def test_cancellation_during_initialization_prevents_the_next_request(self):
+        for options in (dict(_SPEC),dict(mode='general',token=_TOKEN,history=True,bodies=None)):
+            job=server.Job()
+            calls=[]
+            def transport(payload,headers):
+                calls.append(payload['method'])
+                job.stop.set()
+                return {'jsonrpc':'2.0','id':payload['id'],'result':{'protocolVersion':'2025-06-18'}}
+            job.run(options,lambda token:server.YandexMail(token,transport=transport))
+            self.assertEqual(job.status['state'],'stopped')
+            self.assertEqual(calls,['initialize'])
+
     def test_wait_stops_on_cancellation(self):
         job = server.Job()
         job.stop.set()
@@ -657,6 +685,8 @@ class TestStartup(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix', 'Проверка прав Unix')
     @patch.object(server.sys, 'platform', 'linux')
     def test_private_launch_file_on_linux_expires_after_open_or_timeout(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(Path, 'home', return_value=Path(home)))
         for opened in (True, False):
             app = Mock(origin='http://127.0.0.1:12345', secret='sample-name', last=0)
             app.lock, app.job, app.handoff = threading.Lock(), None, None
@@ -664,6 +694,7 @@ class TestStartup(unittest.TestCase):
                 self.assertEqual(urlsplit(uri).scheme, 'file')
                 self.assertNotIn(app.secret, uri)
                 path = Path(unquote(urlsplit(uri).path))
+                self.assertEqual(path.parent.parent, Path(home))
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
                 self.assertIn(app.origin+'/#'+app.secret, path.read_text())

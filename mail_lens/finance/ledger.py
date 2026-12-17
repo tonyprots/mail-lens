@@ -149,6 +149,29 @@ def _reconcile_totals(groups, operations):
     return [op for op in operations if op['id'] not in repeated]
 
 
+def _review_unlinked_receipts(groups, operations):
+    """Чек без номера заказа и письмо магазина могут описывать одну покупку."""
+    sales = defaultdict(list)
+    receipts = defaultdict(list)
+    for group, op in zip(groups, operations):
+        row = group[0]
+        if op['status'] != 'confirmed' or row.amount <= 0 or not row.order_seller:
+            continue
+        match = (row.order_seller, row.day, row.amount, row.currency)
+        if not op['order'] and all(r.cashbox for r in group):
+            receipts[match].append(op)
+        elif not any(r.cashbox or r.fiscal or r.receipt for r in group) and any(not r.gateway for r in group):
+            sales[match].append(op)
+    for match, checks in receipts.items():
+        orders = sales.get(match)
+        if not orders:
+            continue
+        # Не приписываем чек конкретному заказу. Два разных чека или заказа
+        # подтверждают как минимум две покупки, даже если цена совпала.
+        for op in min(checks, orders, key=len):
+            _review(op, 'Есть чек без номера заказа и похожая оплата у того же продавца в этот день.')
+
+
 def operations(rows: list[Evidence], today: date) -> list[dict]:
     # Приоритет оригинала с фискальными реквизитами, затем письма о завершённой операции.
     ordered = sorted(_resolve_signatures(rows), key=lambda r: (r.status != 'confirmed', not r.fiscal,
@@ -158,6 +181,7 @@ def operations(rows: list[Evidence], today: date) -> list[dict]:
     paid = defaultdict(list)
     sellers = {}
     by_day = {}
+    refund_notices = set()
     merchant_days = set()
     for group in groups:
         for item in group:
@@ -182,6 +206,12 @@ def operations(rows: list[Evidence], today: date) -> list[dict]:
             _review(operation, 'В тот же день был похожий платёж. По письмам нельзя определить, одна это оплата или две.')
             continue
         by_day[day_key] = row
+        if row.amount < 0 and row.order and not row.receipt and not row.fiscal:
+            notice = (row.vendor, row.order_seller, row.order, row.amount, row.currency, row.words)
+            if notice in refund_notices:
+                _review(operation, 'По этому заказу уже было такое же письмо о возврате без номера возврата.')
+                continue
+            refund_notices.add(notice)
         if row.amount > 0 and operation['order']:
             sellers[operation['id']]={r.order_seller for r in group if r.order_seller}
             # У магазина и посредника могут быть разные номера одного заказа.
@@ -189,13 +219,15 @@ def operations(rows: list[Evidence], today: date) -> list[dict]:
             for vendor,order in {(r.vendor,r.order) for r in group if r.order}:
                 paid[vendor, order, row.currency].append(operation)
 
+    _review_unlinked_receipts(groups, results)
     refunded = defaultdict(int)
     for group, operation in zip(groups, results):
         row = group[0]
         if row.amount >= 0 or not operation['order']:
             continue
         choices = {p['id']: p for r in group if r.order
-                   for p in paid[r.vendor, r.order, row.currency] if p['date'] <= operation['date']}
+                   for p in paid[r.vendor, r.order, row.currency]
+                   if p['status'] == 'confirmed' and p['date'] <= operation['date']}
         # Один оператор кассы рассылает чеки разных магазинов с пересекающимися номерами.
         if row.order_seller:
             choices={i:p for i,p in choices.items() if not sellers[i] or sellers[i]=={row.order_seller}}

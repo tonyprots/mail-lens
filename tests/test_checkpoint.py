@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from mail_lens import agent, mailbox, sealing, unsubscribe
+from mail_lens import agent, checkpoint, mailbox, sealing, unsubscribe
 from mail_lens.checkpoint import Checkpoint
 from mail_lens.finance.receipts import FiscalQR
 from mail_lens.intake import key
@@ -178,6 +178,47 @@ class RestartTests(unittest.TestCase):
         unsubscribe.enrich(c,[release],summary,None,checkpoint=self.open(c))
         self.assertFalse(c.read)
         self.assertEqual(summary['optOut']['digest'],'https://shop.example/unsubscribe')
+
+    def test_incompatible_entries_are_reloaded_individually(self):
+        client=Client()
+        cache=self.open(client)
+        for mid,fields in (
+            (31001,{'_schema_org':[['Purchase',['shop.example','key','OrderDelivered']]]}),
+            (31002,{'_schema_org':[['Unknown',[]]]}),
+            (31003,{'_fiscal_qr':[['10','20','30']]}),
+        ):
+            cache._save(header(mid,attachment=False),'body',[dict(text='Старый текст',**fields),None])
+        cache.record(header(31004,text=receipt(31004),attachment=False),None)
+        cache.close()
+        data=client.scan(self.open(client))
+        self.assertEqual(client.read,['31001','31002','31003'])
+        self.assertEqual(data['coverage']['resumed'],1)
+        self.assertEqual(len(data['cityRides']),4)
+
+    def test_incompatible_links_never_partially_restore_a_row(self):
+        cache=self.open(Client())
+        row=header(31001)
+        cache._save(row,'body',[{'text':'Старый текст'},['не хватает поля']])
+        cache._save(row,'links',['не хватает поля'])
+        known={}
+        self.assertFalse(cache.restore(row,known))
+        self.assertEqual(row,header(31001))
+        self.assertFalse(known)
+        self.assertIsNone(cache.links(row))
+
+    def test_full_checkpoint_keeps_saved_entries_and_allows_collection(self):
+        client=Client()
+        cache=self.open(client)
+        cache.record(header(31001,text=receipt(31001),attachment=False),None)
+        limit=cache.path.stat().st_size
+        with patch.object(checkpoint,'_MAX_FILE',limit):
+            cache.record_links(header(31001),'https://site.example/unsubscribe','')
+            cache.close()
+            data=client.scan(self.open(client))
+            self.assertEqual(cache.path.stat().st_size,limit)
+        self.assertEqual(client.read,['31002','31003','31004'])
+        self.assertEqual(data['coverage']['resumed'],1)
+        self.assertEqual(len(data['cityRides']),4)
 
     def test_corruption_and_expiration_never_restore_invalid_data(self):
         c=Client()

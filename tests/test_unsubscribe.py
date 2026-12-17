@@ -79,6 +79,32 @@ class LinkTest(unittest.TestCase):
             with self.subTest(html=html):
                 self.assertFalse(extract(html,'12345','site.example'))
 
+    def test_cached_links_before_and_after_the_last_request_do_not_cost_budget(self):
+        calls=[]
+        class Api:
+            fields=set()
+            def _schema(self,tool):return self
+            def arguments(self,**params):return params
+            def _call(self,tool,args):
+                calls.append(args['message'])
+                return '[Unsubscribe](https://site.example/unsubscribe)'
+        ids=['10001','10002','10003','10004']
+        refs=[key('mail',mid) for mid in ids]
+        rows=[dict(id=v,is_read=True,subject='Новости',sender='news@site.example') for v in ids]
+        for budget in (0,1):
+            known={(mid,'site.example'):('https://site.example/unsubscribe','') for mid in ids[::2]}
+            summary=dict(mode='general',mailLinks=dict(zip(refs,ids)),sources={ref:dict(domain='site.example') for ref in refs},
+                         lists=[dict(id=ref,sources=[ref]) for ref in refs],coverage={})
+            progress=[]
+            enrich(Api(),rows,summary,budget,progress.append,known=known)
+            self.assertEqual(calls,ids[1:1+budget])
+            self.assertEqual(summary['coverage'].get('body_requests',0),budget)
+            self.assertCountEqual(summary['optOut'],refs[::2]+refs[1:1+budget])
+            self.assertEqual(summary['coverage']['newsletters_processed'],4)
+            if budget:
+                self.assertEqual(progress[0]['newsletters_planned'],4)
+                self.assertEqual(progress[0]['newsletters_processed'],1)
+
     def test_review_only_for_explicit_paths_and_named_actions(self):
         for host,path in (('user.list-manage.com','unsubscribe'),('a.sendsay.ru','unsub'),
                           ('kmail-lists.com','subscriptions/opt-out'),('kit-mail3.com','%75nsubscribe')):

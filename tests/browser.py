@@ -116,10 +116,42 @@ def check_wrapped_desktop(page):
     page.set_viewport_size(original)
     print('Мой 2026, проверено сцен на трёх размерах окна',len(scenes)*3,flush=True)
 
+def check_long_lists(page):
+    """Поиск сохраняет фокус, выдача растёт порциями, суммы относятся к нужному билету."""
+    for view,field,rows,more in [('subscriptions','#plan-search','.bl-plan-entry','plan-more'),
+                                 ('lists','#stream-search','.hx-stream','more-streams')]:
+        page.click(f'nav [data-go={view}]')
+        search=page.locator(field)
+        search.fill('Образец 100')
+        page.wait_for_function('selector=>document.querySelectorAll(selector).length===1',arg=rows)
+        assert search.evaluate('el=>el===document.activeElement && el.selectionStart===el.value.length')
+        assert 'Образец 100' in page.inner_text(rows)
+        search.fill('Образец')
+        button=page.locator(f'[data-act={more}]').first
+        button.wait_for()
+        assert page.locator(rows).count()==20 and search.evaluate('el=>el===document.activeElement')
+        button.click()
+        assert page.locator(rows).count()==40
+    page.click('nav [data-go=film]')
+    assert page.locator('.sh-line').count()==20
+    page.click('[data-act=show-more][data-val=dated]')
+    assert page.locator('.sh-line').count()==40
+    page.click('.sh-line summary')
+    assert '540,50 ₽' in ' '.join(page.inner_text('.sh-line[open]').split())
+
+
 def check_reload(browser):
     """Обновление сохраняет выбор в этой вкладке. Копирование адреса и очистка не возвращают данные."""
     from mail_lens.engine import report
     general=report(demo(2026),today='2026-12-13')
+    general['marketOrders']=[dict(year=str(2000+i%20),title=f'Магазин {i}',count=1,receipts=1)
+                             for i in range(2001)]
+    for batch,group in enumerate(('subscriptions','lists','events')):
+        example=general[group][0]
+        general[group].extend(dict(example,id=f'{batch}{i:015x}',title=f'Образец {i}')
+                              for i in range(101))
+    latest=max(general['events'],key=lambda event:event['date'])
+    next(o for o in general['operations'] if o['event']==latest['id'])['amount']=54050
     with App(api=TestSource,initial=dict(general,showWrapped=True),restore=lambda:general) as server:
         context=browser.new_context(viewport={'width':1390,'height':900},locale='ru-RU')
         context.set_default_timeout(5000)
@@ -142,10 +174,12 @@ def check_reload(browser):
             def locked(tab):
                 loaded(tab,'main #connect, main h1:text-is("Сеанс закрыт")')
                 assert not tab.locator('nav:visible,.wr-stage,.db-page,#plan-search').count()
-            try:
-                page.goto(server.origin+'/#'+server.secret)
-            except Exception:
-                raise AssertionError('Не удалось открыть синтетическую сводку') from None
+            def open_session():
+                try:
+                    page.goto(server.origin+'/#'+server.secret)
+                except Exception:
+                    raise AssertionError('Не удалось открыть синтетическую сводку') from None
+            open_session()
             loaded(page,'.wr-cover')
             page.click('.wr-segment[data-val=mail]')
             page.wait_for_selector('.wr-mail')
@@ -243,10 +277,28 @@ def check_reload(browser):
             other.close()
             page.reload()
             loaded(page,'main[data-view=subscriptions] #plan-results')
+            check_long_lists(page)
             page.click('header [data-go=privacy]')
+            page.click('main [data-act=save]')
+            for field in ('#pass','#repeat'):page.fill(field,'local-test-phrase')
+            with page.expect_download() as grab:
+                page.click('dialog [data-act=ok]')
+            backup=grab.value.path().read_bytes()
             page.click('main [data-act=clear]')
             page.click('dialog [data-act=ok]')
             page.wait_for_selector('main #connect')
+            page.reload()
+            locked(page)
+            # Открытие .lens не даёт разрешения хранить расшифрованные данные при перезагрузке.
+            page.goto('about:blank')
+            open_session()
+            page.click('main [data-act=restore]')
+            page.set_input_files('#copy',{'name':'history.lens','mimeType':'application/octet-stream','buffer':backup})
+            page.fill('#pass','local-test-phrase')
+            page.click('dialog [data-act=ok]')
+            loaded(page,'.db-page')
+            page.click('nav [data-go=orders]')
+            assert 'Магазин 1999' in page.inner_text('main')
             page.reload()
             locked(page)
             assert not errors,errors[:3]
@@ -457,7 +509,7 @@ def walkthrough(browser,server,width,output,sweep,*,desktop=False):
         assert page.evaluate('window.scrollY')==0
         go('wrapped')
         page.click('.wr-segment[data-val=culture]')
-        genre=page.locator('.wr-stat[data-act=wr-genre]').first
+        genre=page.locator('[data-act=wr-genre]').first
         name=genre.get_attribute('data-val')
         genre.click()
         assert page.inner_text('.sh-categories [aria-pressed=true] span')==name
@@ -466,7 +518,15 @@ def walkthrough(browser,server,width,output,sweep,*,desktop=False):
         for i in range(page.locator('.wr-expense').count()):
             category=page.locator('.wr-expense').nth(i)
             amount=category.locator('.wr-line b').inner_text()
+            grouped=category.get_attribute('aria-haspopup')=='dialog'
             category.click()
+            if grouped:
+                details=page.locator('dialog[open] [data-act=wr-expense-detail]')
+                details.first.wait_for()
+                assert details.count()>1
+                amount=details.first.locator('b').inner_text()
+                details.first.click()
+                assert not page.is_visible('dialog[open]')
             assert page.inner_text('.bl-category-total .bl-total')==amount
             assert page.locator('.bl-ledger li').count()>0
             check('spending-'+str(i))

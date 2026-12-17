@@ -54,4 +54,22 @@ test('При большой выборке дни недели и количес
   const html=shows(many)
   assert.doesNotMatch(html,/Одно кресло|NaN|undefined/)
   assert.match(html,/60 из 60/)
+  assert.match(html,/data-act="show-more"/)
+  assert.doesNotMatch(html,/data-id="show-59"/)
+  const expanded=shows(many,{},{limits:{dated:60}})
+  assert.match(expanded,/data-id="show-59"/)
+  assert.doesNotMatch(expanded,/data-act="show-more"/)
+})
+
+test('У билета видны только его учтённые платежи и возвраты с точностью до копейки',()=>{
+  const pay={id:'pay',status:'confirmed',date:'2026-07-04',event:'a',amount:54050,currency:'RUB'}
+  const data={...report,operations:[pay,{...pay,id:'refund',refund_of:'pay',amount:-5010},
+    {...pay,id:'review',status:'review',amount:80000},{...pay,id:'other',event:'b',amount:92000}]}
+  const view=shows(data)
+  assert.equal(view.match(/540,50\s₽/g)?.length,1)
+  assert.equal(view.match(/50,10\s₽/g)?.length,1)
+  assert.doesNotMatch(view,/800\s₽/)
+  const excluded=shows(data,{pay:{mark:'hide'}})
+  assert.doesNotMatch(excluded,/540,50|50,10/)
+  assert.match(excluded,/920\s₽/)
 })

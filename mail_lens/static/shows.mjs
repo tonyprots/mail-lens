@@ -1,5 +1,5 @@
 // Из тем билетов извлекаем историю заказов. Только владелец подтверждает визит.
-import {leisure,groupsBy,counted} from './model.mjs'
+import {leisure,groupsBy,counted,money} from './model.mjs'
 
 import {esc as escape} from './model.mjs'
 const dayText=new Intl.DateTimeFormat('ru-RU',{year:'numeric',month:'long',day:'numeric',timeZone:'UTC'})
@@ -72,7 +72,7 @@ function links(e,d,r){
   const source=letter?button('letter',letter,'Открыть письмо'):''
   return source||restore?`<div class="sh-actions">${source}${restore}</div>`:''
 }
-function lead(e,d,r){
+function lead(e,d,r,payments){
   const title=e.date>r.asof?'Ближайшее событие':e.date===r.asof?'Сегодня':'Прошедшее событие'
   const date=new Date(e.date)
   const details=joined([dateWeekday.format(date),timeOf(e),place(e)||e.provider])
@@ -82,7 +82,7 @@ function lead(e,d,r){
     <div class="sh-ticket-main">${calendar}<div class="sh-info">
       <p>${escape(joined([title,showName(e)&&tag(e)!==unknown?tag(e):'']))}</p>
       <h2>${escape(titleOf(e))}</h2><span>${escape(details)}</span>
-      <details class="sh-extra" data-id="lead-${escape(e.id)}"><summary>Подробнее о билете</summary>${ticketFacts(e,d,r)}</details>
+      <details class="sh-extra" data-id="lead-${escape(e.id)}"><summary>Подробнее о билете</summary>${ticketFacts(e,r,payments)}</details>
     </div></div>
     <div class="sh-stub">${links(e,d,r)}</div>
   </section>`
@@ -178,7 +178,7 @@ function places(rows,selected){
     <div class="sh-cities">${top}</div><small>Город известен для ${n(count)} из ${n(rows.length)}. Выберите город, чтобы увидеть билеты.</small></section>`
 }
 
-function ticketFacts(e,d,r){
+function ticketFacts(e,r,payments){
   const fields=[]
   const add=(name,value)=>{if(value)fields.push(`<div><dt>${name}</dt><dd>${escape(value)}</dd></div>`)}
   const first=e.booked||e.sources?.map(id=>r.sources?.[id]?.date).filter(Boolean).sort()[0]
@@ -188,18 +188,17 @@ function ticketFacts(e,d,r){
   add('Сервис',e.provider)
   const gap=(Date.parse(e.date)-Date.parse(first))/86400000
   add('Билет пришёл',joined([day(first),gap===0?'в день события':gap>0?'за '+daysLabel(gap)+' до события':'']))
-  for(const payment of counted({operations:r.operations||[]},d).filter(o=>o.event===e.id)){
-    const unit=({RUB:'₽',EUR:'€',USD:'$',KZT:'₸'})[payment.currency]||payment.currency
-    add(payment.amount<0?'Возврат':'По чеку',joined([n(Math.abs(payment.amount)/100)+' '+unit,day(payment.date)]))
+  for(const {amount,currency,date} of payments.get(e.id)||[]){
+    add(amount<0?'Возврат':'По чеку',joined([money(Math.abs(amount),currency),day(date)]))
   }
   return `<dl class="sh-facts">${fields.join('')}</dl>`
 }
-function line(e,d,r){
+function line(e,d,r,payments){
   const venue=place(e)
   const mark={visited:'Посещение отмечено',star:'В избранном',gift:'Для другого',missed:'Пропущено'}[d[e.id]?.mark]
   const sub=joined([showName(e)&&tag(e)!==unknown?tag(e):'',venue||e.provider,mark])
   return `<details data-id="show-${escape(e.id)}" class="sh-line"><summary><span><strong>${escape(titleOf(e))}</strong>${sub?`<small>${escape(sub)}</small>`:''}</span><span>${escape(format(e))}</span></summary>
-    <div class="sh-detail">${ticketFacts(e,d,r)}${links(e,d,r)}</div></details>`
+    <div class="sh-detail">${ticketFacts(e,r,payments)}${links(e,d,r)}</div></details>`
 }
 function overview(rows,genres,visited,kind,asof){
   const future=rows.filter(e=>e.date>asof).length
@@ -226,6 +225,13 @@ function overview(rows,genres,visited,kind,asof){
   </div>`
 }
 export function shows(report,edits={},selection={}){
+  const payments=new Map(groupsBy(counted({operations:report.operations||[]},edits),o=>o.event))
+  function journal(rows,key){
+    const limit=selection.limits?.[key]||20
+    const lines=rows.slice(0,limit).map(e=>line(e,edits,report,payments)).join('')
+    const more=limit<rows.length?button('show-more',key,'Показать ещё '+n(Math.min(20,rows.length-limit))):''
+    return `<div class="sh-log">${lines}${more}</div>`
+  }
   const booked=tickets(report,edits)
   const all=booked.filter(datedTicket)
   const year=all.some(e=>e.date.startsWith(selection.year+'-'))?String(selection.year):''
@@ -233,9 +239,9 @@ export function shows(report,edits={},selection={}){
   const buckets=group(rows,tag)
   const kind=buckets.some(([k])=>k===selection.kind)&&(selection.kind!==unknown||buckets.length>1)?selection.kind:''
   const pending=booked.filter(e=>!datedTicket(e)&&(!kind||tag(e)===kind))
-  const other=pending.length?`<details class="sh-more" data-id="sh-undated"${all.length?'':' open'}><summary>Билеты без даты события · ${n(pending.length)}</summary><p>Здесь указаны даты писем. Эти билеты в статистику событий не входят.</p>${pending.map(e=>line(e,edits,report)).join('')}</details>`:''
+  const other=pending.length?`<details class="sh-more" data-id="sh-undated"${all.length?'':' open'}><summary>Билеты без даты события · ${n(pending.length)}</summary><p>Здесь указаны даты писем. Эти билеты в статистику событий не входят.</p>${journal(pending,'pending')}</details>`:''
   const hidden=excludedTickets(report,edits)
-  const excluded=hidden.length?`<details data-id="sh-hidden" class="sh-more"><summary>Для других и пропущенные · ${hidden.length}</summary>${hidden.map(e=>line(e,edits,report)).join('')}</details>`:''
+  const excluded=hidden.length?`<details data-id="sh-hidden" class="sh-more"><summary>Для других и пропущенные · ${hidden.length}</summary>${journal(hidden,'hidden')}</details>`:''
   if(!all.length)return `<div class="sh">${other||excluded?'':'<p>В письмах не нашлось билетов на события.</p>'}${other}${excluded}</div>`
   const genreRows=rows.filter(e=>!kind||tag(e)===kind)
   const city=genreRows.some(e=>e.city&&e.city===selection.city)?selection.city:''
@@ -247,16 +253,14 @@ export function shows(report,edits={},selection={}){
   const main=focus(selected,report)
   const genres=group(selected,tag).filter(([label])=>label!==unknown)
   const summary=overview(selected,genres,visited,kind,report.asof)
-  const ledger=selected.map(e=>line(e,edits,report))
   const charts=[tastes(rows,buckets,kind),weekdays(inCity,weekday),planning(selected,report),places(genreRows,city)].filter(Boolean)
   const grid=!charts.length?'':charts.length>2&&buckets.length>=7?
     `<div class="sh-pair">${charts[0]}<div class="sh-side">${charts.slice(1).join('')}</div></div>`:
     `<div class="sh-pair">${charts.join('')}</div>`
   return `<div class="sh"><div class="sh-overview">${summary}${byYear(all,year)}</div>
-    ${lead(main,edits,report)}
+    ${lead(main,edits,report,payments)}
     ${grid}
-    ${ledger.length?`<section class="sh-block"><h2>${escape(joined([kind||'Все билеты',city,weekday>=0?weekdayNames[weekday]:'']))}</h2><div class="sh-log">${ledger.slice(0,10).join('')}
-    ${ledger.length>10?`<details class="sh-more" data-id="sh-rest"><summary>Показать остальные · ${ledger.length-10}</summary>${ledger.slice(10).join('')}</details>`:''}</div></section>`:''}
+    <section class="sh-block"><h2>${escape(joined([kind||'Все билеты',city,weekday>=0?weekdayNames[weekday]:'']))}</h2>${journal(selected,'dated')}</section>
     ${other}${excluded}</div>`
 }
 

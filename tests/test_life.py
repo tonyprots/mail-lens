@@ -109,6 +109,11 @@ class StoryTests(unittest.TestCase):
         second = dict(first, id="new", text=first["text"].replace("16:00", "20:00"))
         self.assertEqual(len(analyze([first, second])["events"]), 2)
 
+    def test_february_29_without_year_can_belong_to_the_next_year(self):
+        film = dict(example()[-1], date='2023-12-20', text='Фильм: Полдень\nСеанс: 29 февраля, чт 16:00')
+        self.assertEqual(only(film)['date'], '2024-02-29')
+        self.assertFalse(only(dict(film, date='2024-12-20'))['date'])
+
     def test_order_and_letter_dates_are_not_events(self):
         ticket = mail("u", "Билеты в кино. Заказ № 55", "Фильм: Мак\nГород: Уфа\nДата покупки: 2026-05-04")
         event = only(ticket)

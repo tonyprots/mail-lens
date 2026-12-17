@@ -253,7 +253,7 @@ def remember(known,row,raw):
 
 def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=None):
     """Ищем ссылку только в уже прочитанном выпуске, не выходим за бюджет."""
-    if (budget is not None and budget<=0) or not summary.get('mailLinks') or summary.get('mode')!='general':
+    if not summary.get('mailLinks') or summary.get('mode')!='general':
         return
     from .yandex import _READ, _TextUnavailable, RateLimitError, YandexError
     from .intake import key
@@ -263,9 +263,11 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
     seen={key('mail',r['id']):r for r in rows if r.get('id') in allowed and _candidate(r)}
     usage=summary['coverage']
     schema=None
-    for target in summary.get('lists',[]):
-        if target['id'] in summary.get('optOut',{}) or target['id'] in summary.get('optOutReview',{}):
-            continue
+    ready=summary.get('optOut',{}).keys() | summary.get('optOutReview',{}).keys()
+    targets=[target for target in summary.get('lists',[]) if target['id'] not in ready]
+    usage.update(newsletters_planned=len(targets),newsletters_processed=0)
+    for index,target in enumerate(targets):
+        usage['newsletters_processed']=index+1
         options=[k for k in target['sources'] if k in seen and k in links
                  and not _RECEIPT.search(summary['sources'][k]['domain'])]
         # Не тратим запрос, если в ходе того же разбора уже нашли явную отписку.
@@ -279,21 +281,19 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
         mid=links[ref]
         domain=summary['sources'][ref]['domain']
         try:
-            usage['newsletters_checked']=usage.get('newsletters_checked',0)+1
-            if budget is not None:budget-=1
             if known is not None and (mid,domain) in known:
                 url,external=known[mid,domain]
             elif checkpoint and (saved:=checkpoint.links(seen[ref])) is not None:
                 url,external=saved
                 usage['resumed_lists']=usage.get('resumed_lists',0)+1
-            elif usage.get('interrupted') or usage.get('reading_stopped'):
-                usage['newsletters_checked']-=1
+            elif usage.get('interrupted') or usage.get('reading_stopped') or (budget is not None and budget<=0):
                 continue
             else:
                 if schema is None:
                     schema=api._schema(_READ)
                 guard={k:v for k,v in (('mark',False),('peek',True)) if k in schema.fields}
-                if notify:notify(usage.copy())
+                if notify:notify(dict(usage,newsletters_processed=index))
+                if budget is not None:budget-=1
                 usage['body_requests']=usage.get('body_requests',0)+1
                 raw=api._call(_READ,schema.arguments(message=mid,**guard))
                 url,external=_extract(raw,mid,domain)
@@ -308,6 +308,4 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
             usage['reading_stopped']=True
             usage['partial']=True
             if isinstance(error,RateLimitError):usage['rate_limited']=True
-            if not checkpoint:break
-        if budget is not None and budget<=0:
-            break
+        usage['newsletters_checked']=usage.get('newsletters_checked',0)+1

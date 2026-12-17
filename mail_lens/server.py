@@ -59,9 +59,11 @@ def _read_files(specs):
     entries = []
     for item in specs:
         data = base64.b64decode(item['data'], validate=True)
-        entries.extend(read_local(data,item['kind']))
+        entries.extend(read_local(data,item['kind'],batch=len(specs)>1))
         if len(entries)>5000:
             raise InputError('Разделите выборку на части до 5000 писем.')
+    if not any(entries) and all(item['kind'] in ('eml','mbox') for item in specs):
+        raise InputError('Не удалось определить даты писем. Проверьте заголовки Date в файлах.')
     return entries
 
 
@@ -82,9 +84,13 @@ class Job:
         self.status = {'state':'running', 'coverage':{}}
         self.last = time.monotonic()
 
-    def update(self, coverage):
+    def check(self):
         if self.stop.is_set() or time.monotonic()-self.last > self.timeout:
+            self.stop.set()
             raise Stopped()
+
+    def update(self, coverage):
+        self.check()
         self.status = {'state':'running','coverage':coverage}
 
     def pause(self, seconds):
@@ -103,7 +109,7 @@ class Job:
             if not history and (type(req.get('limit')) is not int or req['limit']<1 or bodies>req['limit']):
                 raise InputError('Число текстов не должно превышать лимит писем.')
             connector = claude_connection() if from_claude else _prepare(req,api)
-            with mail_session(connector):
+            with mail_session(connector, check=self.check):
                 if history:
                     result = scan(connector, max_bodies=bodies, progress=self.update,
                                   link=True, pause=self.pause)
@@ -297,6 +303,7 @@ class App(ThreadingHTTPServer):
             from .insights import decorate
             rows=_read_files(body['files'])
             result=report(rows,medical=_mode(body))
+            rows=[row for row in rows if row != {}]
             return decorate(result,rows) if rows and all(isinstance(row,dict) and all(isinstance(row.get(k,''),str) for k in ('sender','subject','id','text','date')) for row in rows) else result
         if path=='/api/check':
             with mail_session(_prepare(body, self.api)) as client:
@@ -431,7 +438,11 @@ def _browser_address(app):
         yield url
         return
     # Только адрес локального сервера со случайным ключом запуска. Данных ящика здесь нет.
-    work = tempfile.TemporaryDirectory(prefix='mail-lens-')
+    # У браузера из Snap свой /tmp. Обычная папка в домашнем каталоге видна обоим процессам.
+    try:
+        work = tempfile.TemporaryDirectory(prefix='mail-lens-', dir=Path.home())
+    except (OSError, RuntimeError):
+        work = tempfile.TemporaryDirectory(prefix='mail-lens-')
     with work as folder:
         page = Path(folder) / 'start.html'
         fd = os.open(page, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)

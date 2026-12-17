@@ -162,6 +162,11 @@ class PagingTests(unittest.TestCase):
         self.assertTrue(all(r['sent'] and not any(r[k] for k in ('sender','subject','text')) for r in rows))
         self.assertNotIn('@',str(rows))
 
+    def test_nested_status_cannot_override_an_unread_header(self):
+        api=Mailbox([{'items':[{'is_read':False,'metadata':message(END,is_read=True)}]}])
+        rows,_,_=next(pages(api,INBOX,END))
+        self.assertFalse(rows[0]['is_read'])
+
     def test_truncated_result_without_a_cursor_marks_incomplete_coverage(self):
         api = Mailbox([{'items':[message(END)]}])
         rows, state, partial = next(pages(api, INBOX, END, limit=1))

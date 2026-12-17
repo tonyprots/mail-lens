@@ -35,6 +35,7 @@ def main():
                              'С --claude по умолчанию нужны только заголовки.')
     parser.add_argument('--output', metavar='PATH', help='Сохранить обзор в новом файле .html (с --start или --agent)')
     parser.add_argument('--no-open', action='store_true', help='Не открывать готовый обзор (с --start или --agent)')
+    parser.add_argument('--no-progress', action='store_true', help='Не сообщать агенту ход долгого сбора')
     parser.add_argument('--audit-templates', action='store_true', help='Сохранить рядом с HTML сводку по шаблонам писем (с --start или --agent)')
     parser.add_argument('--no-template-hints',action='store_true',
                         help='Не выводить агенту коды шаблонов для проверки (с --start или --agent)')
@@ -51,7 +52,7 @@ def main():
     if args.texts is not None and (args.texts<0 or not (args.claude or standalone)):
         parser.error('Выберите --start, --agent или --claude. После --texts укажите целое число от 0.')
     if not standalone:
-        if args.no_open or args.output is not None or args.audit_templates or args.no_template_hints:
+        if args.no_open or args.output is not None or args.audit_templates or args.no_template_hints or args.no_progress:
             parser.error('Параметры сохранения и проверки при сборе доступны с --start или --agent.')
         if args.check_templates:
             from .contribute import check_cases
@@ -83,6 +84,7 @@ def main():
     except InputError as error:
         parser.error(str(error))
     agent.run(args.texts, output, open_browser=not args.no_open,
+              progress=standalone and not args.no_progress,
               template_hints=standalone and not args.no_template_hints and args.texts!=0,
               audit_templates=args.audit_templates, allow_prompt=direct or args.start,
               choose_account=direct or args.choose_account)

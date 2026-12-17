@@ -333,7 +333,7 @@ def _stay_refund_request(words,op):
 
 def _ledger(report,data):
     seen={i for o in report['operations'] for i in o['sources']}
-    known={o['id'] for o in report['operations']}
+    known={o['id']:o for o in report['operations']}
     today=date.fromisoformat(report['asof'])
     evidence=[v[0] for v in data.values() if v[0].status and v[0].amount and
               (v[0].source in seen or v[0].balance_payment or _ENGLISH_PAYMENT.search(v[0].words[:430])
@@ -343,17 +343,25 @@ def _ledger(report,data):
     ledger=report['operations']
     extracted=operations(sorted(evidence,key=lambda x:(x.day,x.source)),today)
     for op in sorted(extracted,key=lambda o:o['amount']<0):
-        if op['id'] in known or seen.intersection(op['sources']) or op['status']!='confirmed':continue
-        if op['amount']<0 and (not op['refund_of'] or op['refund_of'] not in known):continue
+        if current:=known.get(op['id']):
+            # Вторая выборка может выявить повтор уже учтённого чека.
+            if (current['status']=='confirmed' and op['status']=='review'
+                    and set(current['sources']).issubset(op['sources'])):
+                current.update(status='review',reason=op['reason'],action=op['action'])
+            continue
+        if seen.intersection(op['sources']) or op['status']!='confirmed':continue
+        if op['amount']<0 and known.get(op['refund_of'],{}).get('status')!='confirmed':continue
         op.pop('order',None)
         for src in op['sources']:_add_source(report,src,data)
         op.update(event='',event_date='')
-        known.add(op['id'])
+        known[op['id']]=op
         seen.update(op['sources'])
         ledger.append(op)
     by_event={e['id']:e['kind'] for e in report['events'] if e['status'] in ('planned','changed')}
     cancelled={e['id'] for e in report['events'] if e['kind']=='hotel' and e['status']=='cancelled'}
     for op in ledger:
+        if op.get('refund_of') and known.get(op['refund_of'],{}).get('status')!='confirmed':
+            op['refund_of']=''
         found=[data[src] for src in op['sources'] if src in data]
         if not found:continue
         names=[v[2] for v in sorted(found,key=lambda v:(v[3]!='Подписки',not memberships.named_tier(v[0].vendor,v[2]),

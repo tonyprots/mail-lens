@@ -197,6 +197,16 @@ def _private_folder():
     return parent / 'reports'
 
 
+def check_destination(folder: Path) -> None:
+    """Проверяем способ публикации до долгого сбора, не занимая имя отчёта."""
+    if os.name == 'nt':
+        return
+    with tempfile.TemporaryDirectory(dir=folder, prefix='.mail-lens-') as work:
+        part = Path(work) / 'part'
+        part.touch(mode=0o600, exist_ok=False)
+        os.link(part, Path(work) / 'probe')
+
+
 def write_new_file(destination: Path, payload: bytes) -> None:
     """Готовый файл появляется сразу целиком. Чужое имя не заменяем даже при гонке."""
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix='.mail-lens-') as work:

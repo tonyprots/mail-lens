@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {billing,reminderOn,upcoming} from '../mail_lens/static/billing.mjs'
+import {billing,reminderOn,upcoming,plans} from '../mail_lens/static/billing.mjs'
 
 const asof='2026-12-14'
 const plan={id:'a',title:'Claude',plan_name:'Max',status:'possible',history_only:false,
@@ -29,6 +29,19 @@ test('Подписка без цены и логотипа сохраняет н
   assert.match(view,/&lt;тест&gt; · Max/)
   assert.match(view,/Цена неизвестна/)
   assert.doesNotMatch(view,/<тест>|0\s₽|1 списание с/)
+})
+
+test('Лимит видимых подписок не уменьшает сумму прогноза по всем совпадениям',()=>{
+  const data=report(Array.from({length:21},(_,i)=>({...plan,id:String(i),title:'Курс '+i,
+    status:'active',amount:1000,next_date:'2026-12-18'})))
+  const first=plans(data,{},{query:'Курс'},true)
+  assert.match(first,/210\s\$/)
+  assert.match(first,/data-act="plan-more"/)
+  assert.doesNotMatch(first,/Курс 20/)
+  const expanded=plans(data,{},{query:'Курс',limits:{soon:40}},true)
+  assert.match(expanded,/Курс 20/)
+  assert.doesNotMatch(expanded,/data-act="plan-more"/)
+  assert.match(plans(data,{},{query:'Курс 20'},true),/Курс 20/)
 })
 
 test('Сервис, тариф, сумма и название компании находятся по частям без склейки разных продуктов',()=>{

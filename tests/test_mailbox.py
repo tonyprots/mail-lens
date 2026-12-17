@@ -242,6 +242,27 @@ class BodyTests(unittest.TestCase):
 
 
 class EndToEndTests(unittest.TestCase):
+    def test_missing_folder_counts_do_not_create_a_false_progress_total(self):
+        api=Fixture(folders=[dict(name='inbox',id=1,messages_count=1),dict(name='shop',id=2)],
+                    pages={'1':dict(items=[mail(90201)]),'2':dict(items=[mail(90202)])})
+        progress=[]
+        result=mailbox.scan(api,today=DAY,progress=progress.append,pause=lambda _:None)
+        self.assertTrue(all(p['total_unknown'] and not p['total'] for p in progress))
+        self.assertEqual(result['profile']['received'],2)
+        self.assertFalse(result['coverage']['partial'])
+
+    def test_unknown_read_status_is_visible_without_reading_or_losing_headers(self):
+        items=[mail(90201),mail(90202,is_read=False),mail(90203,is_read='да')]
+        del items[0]['is_read']
+        items[0]['isRead']=True
+        for limit in (None,1,0):
+            api=Fixture(folders=[dict(name='inbox',id=1,messages_count=3)],pages={'1':dict(items=items)})
+            data=mailbox.scan(api,today=DAY,max_bodies=limit,pause=lambda _:None)
+            self.assertFalse(any(name==_READ for name,_ in api.calls))
+            self.assertTrue(data['profile']['complete'])
+            self.assertEqual(data['coverage'].get('read_status_unknown',0),2 if limit!=0 else 0)
+            self.assertEqual(data['coverage']['partial'],limit!=0)
+
     def test_operator_receipts_with_same_heading_need_independent_evidence(self):
         head='Чек + (1) подарок. ООО «Кех Екоммерц», 150 ₽'
         rows=[mail(90201+i,head,'checks@checks.pofd.ru',day=f'2026-03-0{i+1}',is_read=i<2)

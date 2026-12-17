@@ -452,9 +452,9 @@ class TestYandex(unittest.TestCase):
             run(fake, max_bodies=1, progress=cancel)
         self.assertEqual([call[0] for call in fake.calls], [SEARCH])
 
-    def test_permission_schema_and_transport_failures_are_fatal_even_inside_tool_result(self):
+    def test_permission_and_schema_failures_are_fatal_even_inside_tool_result(self):
         for error in ("403", "401", "Нет доступа", "Rate limit", "Invalid arguments",
-                      "Network timeout", "schema validation failed", "token expired"):
+                      "schema validation failed", "token expired"):
             fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, message_id=TEXT)],
                         [structured([{**SAMPLE, "is_read": True}]),
                          {**content(error + " fixture"), "isError": True}])
@@ -462,10 +462,9 @@ class TestYandex(unittest.TestCase):
                 run(fake, max_bodies=1)
             self.assertNotIn("fixture", str(failure.exception))
 
-    def test_temporary_and_permanent_failures_stop_without_repeating_the_request(self):
+    def test_permanent_failures_stop_without_repeating_the_request(self):
         for message, expected in (('429', RateLimitError), ('Rate limit exceeded', RateLimitError),
-                                  ('Квота исчерпана', RateLimitError), ('Network timeout', TemporaryError),
-                                  ('503 Service unavailable', TemporaryError), ('Сервис недоступен', TemporaryError),
+                                  ('Квота исчерпана', RateLimitError),
                                   ('403', YandexError), ('401 Unauthorized', YandexError),
                                   ('subscription required', YandexError), ('Invalid arguments', YandexError),
                                   ('certificate verification failed', CertificateError)):
@@ -474,7 +473,7 @@ class TestYandex(unittest.TestCase):
                 fake = Fake([tool(SEARCH, text=TEXT, **RANGE), tool(READ, id=INT)],
                             [structured([dict(SAMPLE, isRead=True)]), dict(content(error), isError=True)])
                 with self.assertRaises(YandexError) as failure:
-                    run(fake, max_bodies=1)
+                    run(fake, max_bodies=3)
                 self.assertIs(type(failure.exception), expected)
                 self.assertNotIn(TOKEN, str(failure.exception))
                 self.assertEqual([op for op,_ in fake.calls], [SEARCH, READ])
@@ -483,6 +482,59 @@ class TestYandex(unittest.TestCase):
                     run(fake)
                 self.assertIs(type(failure.exception), expected)
                 self.assertEqual(len(fake.calls), 1)
+
+    def test_transient_failures_repeat_only_the_failed_request_within_limits(self):
+        broken=dict(content('503 Service unavailable'),isError=True)
+        for name, fields, options in ((SEARCH, {'text':TEXT}, {}),
+                                      (LIST, {'folder_id':TEXT}, {'folder_id':'9','queries':[]})):
+            with self.subTest(name=name):
+                fake=Fake([tool(name, **fields, **RANGE),tool(GET,id=INT),tool(READ,id=INT,peek=BOOL)],
+                          [broken,structured({'messageIds':[10]}),broken,structured(dict(SAMPLE,isRead=True)),
+                           broken,broken,content('Билет')])
+                waits=[]
+                data=run(fake,max_bodies=3,pause=waits.append,**options)
+                self.assertEqual([op for op,_ in fake.calls],[name,name,GET,GET,READ,READ,READ])
+                for op in (name,GET,READ):
+                    calls=[args for n,args in fake.calls if n==op]
+                    self.assertTrue(all(args==calls[0] for args in calls))
+                self.assertEqual([s for s in waits if s>1],[2,2,2,5])
+                self.assertEqual(data['coverage']['body_requests'],3)
+                self.assertEqual(data['coverage']['metadata_requests'],2)
+                self.assertFalse(data['coverage']['partial'])
+                self.assertEqual(data['messages'][0]['text'],'Билет')
+
+    def test_reset_after_page_retries_same_cursor_and_preserves_partial_report(self):
+        for failures in (1,3):
+            fake=Fake([tool(SEARCH,text=TEXT,cursor=TEXT,**RANGE)],
+                      [structured({'items':[SAMPLE],'next_cursor':'next'}),structured({'items':[]})])
+            attempts=[]
+            def reset(payload,headers):
+                if payload['params'].get('arguments',{}).get('cursor'):
+                    attempts.append(payload['params']['arguments'])
+                    if len(attempts)<=failures:
+                        raise ConnectionResetError()
+                return fake(payload,headers)
+            data=run(reset)
+            self.assertEqual(attempts,[{'cursor':'next'}]*min(3,failures+1))
+            self.assertEqual([r['id'] for r in data['messages']],['10'])
+            self.assertEqual(data['coverage']['partial'],failures==3)
+
+    def test_no_retry_past_body_budget_and_no_requests_after_interruption(self):
+        failure=dict(content('Network timeout'),isError=True)
+        for limit in (1,2):
+            fake=Fake([tool(SEARCH,text=TEXT,**RANGE),tool(READ,id=INT)],
+                      [structured([dict(SAMPLE,isRead=True)])]+[failure]*limit)
+            data=run(fake,max_bodies=limit,queries=['билет','заказ'])
+            self.assertEqual([op for op,_ in fake.calls],[SEARCH]+[READ]*limit)
+            self.assertEqual(data['coverage']['body_requests'],limit)
+            self.assertTrue(data['coverage']['partial'] and data['coverage']['reading_stopped'])
+            self.assertEqual(data['messages'][0]['subject'],SAMPLE['subject'])
+
+    def test_timeout_without_any_results_is_reported_after_two_retries(self):
+        fake=Fake([tool(SEARCH,text=TEXT,**RANGE)],[structured({'error':'Сервис недоступен'})]*3)
+        with self.assertRaises(TemporaryError):
+            run(fake)
+        self.assertEqual(len(fake.calls),3)
 
     def test_rpc_and_network_errors_are_safe_to_classify(self):
         for code, expected in ((429, RateLimitError), (502, TemporaryError), (-32602, YandexError)):
@@ -587,7 +639,7 @@ class TestHTTP(unittest.TestCase):
 
     @patch("mail_lens.yandex.http.client.HTTPSConnection")
     def test_keepalive_reconnects_once_for_an_interrupted_read(self, connection):
-        for error in (http.client.RemoteDisconnected, BrokenPipeError):
+        for error in (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
             with self.subTest(error=error):
                 connection.reset_mock()
                 old, new = Mock(), Mock()
@@ -604,6 +656,19 @@ class TestHTTP(unittest.TestCase):
                 self.assertEqual(old.request.call_count, 3)
                 old.close.assert_called_once()
                 new.close.assert_called_once()
+
+    @patch("mail_lens.yandex.http.client.HTTPSConnection")
+    def test_closed_keepalive_cannot_repeat_a_body_read_outside_the_budget(self, connection):
+        def answer(i,result):
+            return Response(json.dumps(rpc({'id':i},result)).encode())
+        connection.return_value.getresponse.side_effect=[
+            answer(1,{'protocolVersion':'2025-11-25'}),Response(b'',status=202),
+            answer(2,{'tools':[tool(SEARCH,text=TEXT,**RANGE),tool(READ,id=INT)]}),
+            answer(3,structured([dict(SAMPLE,isRead=True)])),http.client.RemoteDisconnected()]
+        result=run(None,max_bodies=1)
+        self.assertTrue(result['coverage']['partial'])
+        self.assertEqual(result['coverage']['body_requests'],1)
+        self.assertEqual(connection.return_value.request.call_count,5)
 
     @patch("mail_lens.yandex.http.client.HTTPSConnection")
     def test_no_retry_on_new_connection(self, connection):

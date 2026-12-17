@@ -117,9 +117,9 @@ def _local_id(row):
     return key('content', *parts)
 
 
-def eml(data: bytes):
+def eml(data: bytes, *, batch=False):
     try:
-        return _parse_eml(data)
+        return _parse_eml(data, batch=batch)
     except InputError:
         raise
     except Exception:
@@ -160,17 +160,24 @@ def _ozon_links(row, *alternatives):
     _ozon_id(row)
 
 
-def _parse_eml(data: bytes):
+def _parse_eml(data: bytes, *, batch=False):
     if len(data) > 4_000_000:
         raise InputError('Письмо больше 4 МБ. Выберите текстовую копию.')
     message = BytesParser(policy=policy.default).parsebytes(data)
+    try:
+        day = parsedate_to_datetime(str(message['date'])).date().isoformat()
+    except (ValueError, TypeError, OverflowError):
+        if not batch:
+            raise InputError('Не удалось прочитать письмо. Проверьте дату и формат EML.') from None
+        # Оставляем место в лимите и счётчике пропусков, без текста и служебных полей.
+        return {}
     part = message.get_body(preferencelist=('plain', 'html'))
     text = _content(part)
     subject = str(message.get('subject', ''))
     if any(p.get_content_disposition() == 'attachment' for p in message.walk()):
         subject += ' [вложение]'
     row = dict(id=str(message.get('message-id', '')), subject=subject, sender=str(message.get('from', '')),
-               date=parsedate_to_datetime(str(message['date'])).date().isoformat(), text=text)
+               date=day, text=text)
     from .ozon import merchant
     from .finance.receipts import capture_fiscal
     html = message.get_body(preferencelist=('html',))
@@ -184,7 +191,7 @@ def _parse_eml(data: bytes):
     return row
 
 
-def read_local(data: bytes, kind: str) -> list[dict]:
+def read_local(data: bytes, kind: str, *, batch=False) -> list[dict]:
     if len(data) > 16_000_000:
         raise InputError('Одна загрузка ограничена 16 МБ.')
     if kind == 'json':
@@ -192,12 +199,13 @@ def read_local(data: bytes, kind: str) -> list[dict]:
         if isinstance(entries, dict):
             entries = entries.get('messages', [entries])
     elif kind == 'eml':
-        entries = [eml(data)]
+        entries = [eml(data, batch=batch)]
     elif kind == 'mbox':
         breaks = [m.start() for m in islice(re.finditer(br'(?m)^From \S+ [^\n]+\n', data), 5001)]
         if not breaks or len(breaks) > 5000:
             raise InputError('Проверьте формат MBOX и лимит 5000 писем.')
-        entries = [eml(data[left:right]) for left, right in zip(breaks, breaks[1:] + [len(data)])]
+        entries = [eml(data[left:right], batch=batch or len(breaks)>1)
+                   for left, right in zip(breaks, breaks[1:] + [len(data)])]
     else:
         raise InputError('Поддерживаются JSON, EML и MBOX.')
     if not isinstance(entries, list) or not 1 <= len(entries) <= 5000:
@@ -228,7 +236,7 @@ def read_local(data: bytes, kind: str) -> list[dict]:
             _ozon_links(row, html if isinstance(html, str) else '')
             _schema_id(row)
     for row in entries:
-        if (isinstance(row, dict) and all(isinstance(row.get(k, ''), str)
+        if (row and isinstance(row, dict) and all(isinstance(row.get(k, ''), str)
                 for k in ('id', 'sender', 'date', 'subject', 'text')) and not row.get('id', '').strip()):
             row['id'] = _local_id(row)
     return entries

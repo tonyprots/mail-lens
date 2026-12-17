@@ -22,6 +22,11 @@ const amount = value => Number.isSafeInteger(value) && Math.abs(value) <= 100_00
 export const currencySymbols = new Map([
   ['RUB','₽'],['USD','$'],['EUR','€'],['KZT','₸'],['BYN','BYN'],['AED','AED'],['GBP','£'],
 ])
+const whole = new Intl.NumberFormat('ru-RU')
+const fractional = new Intl.NumberFormat('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})
+export const money = (value,code) => Number.isSafeInteger(value)&&currencySymbols.has(code)
+  ? (value%100?fractional:whole).format(value/100)+'\u00a0'+currencySymbols.get(code)
+  : 'Сумма неизвестна'
 const optionalCurrency = code => code==='' || currencySymbols.has(code)
 const checkoutStores = new Set(['PiterGSM','Мир Кубиков','SimpleWine','Золотое Яблоко','SELA','befree','ZARINA','Periodica'])
 const carriers = new Set(['СДЭК','Boxberry','Почта России','Яндекс Доставка'])
@@ -54,12 +59,18 @@ export function validate(r, decisions = {}) {
   validateReport(r, decisions, false)
 }
 
+// Ограничение для обычного импорта не подходит для копий полной истории.
+// В .lens число строк по магазинам ограничено так же, как в остальных массивах.
+export function validateCopy(r, decisions = {}) {
+  validateReport(r, decisions, false, 50_000)
+}
+
 // Источник определяет вызывающий код. Сам файл не может снять ограничения импорта.
 export function validateCollected(r, decisions = {}) {
   validateReport(r, decisions, r?.mode==='general')
 }
 
-function validateReport(r, decisions, collected) {
+function validateReport(r, decisions, collected, marketLimit=2000) {
   const check = condition => { if (!condition) throw new Error('Проверьте версию и структуру сводки.') }
   const count = v => Number.isSafeInteger(v) && v >= 0
   const rows = (v, limit=50_000) => Array.isArray(v) && (collected || v.length<=limit)
@@ -78,7 +89,7 @@ function validateReport(r, decisions, collected) {
   }
   if(r.marketOrders!=null){
     // У каждого заказа может оказаться свой магазин, в том числе вне справочника.
-    check(r.mode==='general'&&rows(r.marketOrders,2000))
+    check(r.mode==='general'&&rows(r.marketOrders,marketLimit))
     for(const o of r.marketOrders)check(object(o)&&typeof o.title==='string'&&o.title.length>0&&o.title.length<=100&&
       typeof o.year==='string'&&date(o.year+'-01-01')&&o.year+'-01-01'<=r.asof&&count(o.count)&&count(o.receipts)&&
       (o.months==null||Array.isArray(o.months)&&o.months.length===12&&o.months.every(v=>count(v))&&

@@ -69,11 +69,9 @@ def _when(row: Evidence, cue: str) -> str:
         else:
             d, m, *y = re.split(r'[./ -]', raw)
             month = int(m) if m.isdecimal() else 1 + _MONTHS.index(m)
-        year = int(y[0]) if y else row.day.year
-        result = date(2000 + year if year < 100 else year, month, int(d))
-        if not y and result < row.day and month < row.day.month:
-            result = result.replace(year=year + 1)
-        return result.isoformat()
+        # Сначала определяем год, иначе 29 февраля отбрасывается ещё до перехода через Новый год.
+        year = int(y[0]) if y else row.day.year + int(month < row.day.month)
+        return date(2000 + year if year < 100 else year, month, int(d)).isoformat()
     except (ValueError, StopIteration):
         return ''
 

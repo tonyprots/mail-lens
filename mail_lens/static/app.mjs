@@ -7,10 +7,10 @@ import {overview,fitChart} from './dashboard.mjs'
 import {listsPage,library,directory,unsubscribeTargets,sectionsFor,transportTitle} from './hub.mjs'
 import {journeys} from './journeys.mjs'
 import {taxiPage,ordersPage} from './everyday.mjs'
-import {billing,billingPeriod,paymentChecks,reminderOn,spendingRows} from './billing.mjs'
+import {billing,billingPeriod,paymentChecks,reminderOn,spendingRows,plans} from './billing.mjs'
 import {shows} from './shows.mjs'
 import {sectionView} from './sections.mjs'
-import {seal,unseal} from './vault.mjs'
+import {seal,unseal,maxCopyBytes,VaultError} from './vault.mjs'
 import {categoryOf,nights,renewals,labels,groups,marks,validate,validateCollected,compare,personal,leisure,sum,groupsBy,counted,effective,periods,annual,csv,calendar} from './model.mjs'
 
 const $ = selector => document.querySelector(selector)
@@ -53,7 +53,7 @@ const money = (cents,code) => cents===null || !code ? 'Цена неизвест
   (cents%100 ? (cents/100).toLocaleString('ru-RU',{minimumFractionDigits:2}) : formatter.format(cents/100))
     + '\u00a0'+({RUB:'₽',EUR:'€',USD:'$'}[code]||(/^[A-Z]{3}$/.test(code)?code:'—'))
 const totals = rows => groupsBy(rows,x=>x.currency).map(([code,items])=>money(sum(items),code)).join(' и ') || 'Нет подтверждённых сумм'
-import {esc} from './model.mjs'
+import {esc,validateCopy} from './model.mjs'
 const noteHTML = value => `<p class="note">${value}</p>`
 const note = value => noteHTML(esc(value))
 const btn = (act,title,value='',style='')=>`<button type="button" class="${style}" data-act="${act}" data-val="${esc(value)}">${esc(title)}</button>`
@@ -64,7 +64,7 @@ const select = (name,options,value,label) => `<select id="${name}" aria-label="$
   `<option value="${esc(k)}" ${k===value?'selected':''}>${esc(v)}</option>`).join('')}</select>`
 const switcher = (act,options,value,style='switch')=>`<div class="${style}">${options.map(([k,v])=>
   `<button type="button" data-act="${act}" data-val="${esc(k)}" aria-pressed="${k===value}">${esc(v)}</button>`).join('')}</div>`
-const external = (url,text)=>`<a href="${url}" target="_blank" rel="noopener noreferrer">${text}</a>`
+const external = (url,text)=>`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`
 const linkAccess=external('https://yandex.ru/dev/yandex-360/mcp/ru/mail#connect','Инструкция Яндекса')
 const linkRevoke=external('https://id.yandex.ru/personal/data-access','Отозвать доступ в Яндекс ID')
 const mood = () => report?.demo?'Вымышленный пример':report?.mode==='health'?'Личный раздел':report?'Личная сводка':'Без данных'
@@ -222,7 +222,7 @@ function install(r,decisions={},live=false,verify=validate,ticket=''){
   navigate(r.mode==='health'?'health':firstView)
 }
 function replace(r,decisions={},restored=false,live=false,ticket=''){
-  const verify=live?validateCollected:validate
+  const verify=live?validateCollected:restored?validateCopy:validate
   try{verify(r,decisions)}catch{throw new UserError('Не удалось открыть обзор. Данные не прошли проверку.'+(report?' Прежний обзор остался в окне.':''))}
   if(!report || (report.demo && !modified)) return install(r,decisions,live,verify,ticket)
   const allow=!restored && !r.demo && !report.demo && report.mode===r.mode
@@ -262,11 +262,11 @@ function vault(save){
     if(save && pass!==$('#repeat').value) throw new UserError('Пароли различаются.')
     if([...pass.trim()].length<12) throw new UserError('Нужно хотя бы 12 символов без учёта пробелов по краям.')
     const file=$('#copy')?.files[0]
-    if(!save && (!file||file.size>16777272)) throw new UserError('Выберите файл .lens размером до 16 МБ.')
+    if(!save && (!file||file.size>maxCopyBytes)) throw new UserError('Выберите файл .lens размером до 16 МБ.')
     const active=modalAction
     try{
       if(save){
-        const bytes=await seal({report,decisions:edits},pass)
+        const bytes=await seal({report,decisions:edits},pass,validateCopy)
         if(active===modalAction){
           download(bytes,'mail-lens.lens','application/octet-stream')
           modified=false
@@ -279,7 +279,11 @@ function vault(save){
         if(embedded&&data.report.mode!=='general')return failure(new UserError('Медицинские документы можно открыть только в отдельном режиме для здоровья.'))
         if(active===modalAction) replace(data.report,data.decisions,true)
       }
-    }catch{throw new UserError(save?'Не удалось зашифровать копию. Проверьте размер сводки и пароль.':'Проверьте пароль, формат и целостность копии.')}
+    }catch(error){
+      if(error instanceof UserError)throw error
+      if(error instanceof VaultError)throw new UserError(error.message)
+      throw new UserError(save?'Не удалось сохранить копию. Обзор и пометки остались в окне.':'Не удалось прочитать файл копии.')
+    }
   })
 }
 function sources(row){
@@ -503,6 +507,10 @@ function detailCounts(c){
   return [['Писем для подробного разбора',c.detail_linked+c.detail_unlinked],
     ['Связаны с карточками',c.detail_linked],['Остались без карточки',c.detail_unlinked]]
 }
+function unknownReadStatus(c){
+  return c.read_status_unknown?note('Писем с неизвестным статусом прочтения — '+formatter.format(c.read_status_unknown)+
+    '. Чтобы случайно не отметить их прочитанными, программа не запрашивала их тексты.'):''
+}
 function privacy(){
   const c=report?.coverage
   const p=report?.profile
@@ -520,6 +528,7 @@ function privacy(){
     actions((report?btn('save','Сохранить копию','','primary'):'')+btn('restore','Открыть копию')+(historyStack.length?btn('undo','Отменить правку'):''))
     +(report?`<section class="panel"><h2>Что попало в обзор</h2>
       <p>${report.period?report.period.map(date).join(' — '):'Сводка на '+date(report.asof)}. ${p?.totals?(p.complete?'Число заголовков совпало с числом писем в папках. ':'Часть заголовков могла не попасть в обзор. ')+'Спам, корзина и черновики исключены. ':''}${c.since_year?'События и платежи искали с '+Number(c.since_year)+' года. ':''}${c.partial?'Подробно разобрана только часть писем. ':''}${c.limited?'Достигнут предел выборки. ':''}${c.body_limited?'Чтение текстов ограничено. ':''}${c.reading_stopped?'Чтение текстов прервалось. ':''}${c.pagination_unknown?'Почта не сообщила, остались ли ещё письма.':''}</p>
+      ${unknownReadStatus(c)}
       ${p?.last_sent?'<p>Последнее исходящее письмо отправлено '+date(p.last_sent)+'. В эту статистику входят и автоматические письма.</p>':''}
       ${stats}${note('Даже без пропусков выводы относятся только к выбранным источникам. Для обновления заново выберите полный период. После сравнения можно перенести пометки.')}</section>`:'')+
     (`<section class="panel"><h2>Как защитить данные</h2>
@@ -1028,6 +1037,7 @@ async function handle(button){
       modal.innerHTML=`<h2 id="modal-heading">Что попало в обзор</h2>
         <p>Данные Яндекс Почты на ${date(report.asof)}. ${p?.totals?'Спам, корзину и черновики пропустили.':''}</p>
         ${summary}
+        ${unknownReadStatus(c)}
         ${c.detail_unlinked?'<p>Среди писем без карточки могут быть реклама и напоминания. По их числу нельзя судить о количестве пропущенных покупок.</p>':''}
         ${c.missing_sources?'<p>Для части записей не удалось восстановить ссылки на письма. Открыть их из обзора не получится.</p>':''}
         <p>Курсы доллара и евро по данным Банка России доступны по ${date(rateEnd)} включительно. Покупки без курса показаны отдельно в разделе «Деньги».</p>
@@ -1131,8 +1141,14 @@ async function handle(button){
     case 'show-year':show={year:val};return render(true)
     case 'show-kind':show={year:show.year,kind:val};return render(true)
     case 'show-city':show={year:show.year,kind:show.kind,city:val};return render(true)
-    case 'show-day':show.day=val===''?null:Number(val);return render(true)
-    case 'plan-scope':selection.plans={...selection.plans,scope:val};return render(true)
+    case 'show-day':show={...show,day:val===''?null:Number(val),limits:{}};return render(true)
+    case 'show-more':
+    case 'plan-more':{
+      const state=act==='show-more'?show:(selection.plans??={})
+      state.limits={...state.limits,[val]:(state.limits?.[val]||20)+20}
+      return render(true)
+    }
+    case 'plan-scope':selection.plans={...selection.plans,scope:val,limits:{}};return render(true)
     case 'clear-category':delete selection.expense;return navigate('money')
     case 'bill-month':if(val)year=val.slice(0,4);billMonth=val;return render(true)
     case 'bill-year':billMonth='';year=val;return render(true)
@@ -1267,27 +1283,29 @@ document.addEventListener('change',e=>{
   }
   if(id==='filter'){filters[current]=value;pageSize=40;updateList()}
 })
+let searchTimer
+function searchResults(input){
+  const subscriptions=input.id==='plan-search'
+  if(subscriptions)selection.plans={...selection.plans,query:input.value,limits:{}}
+  else streams={...streams,query:input.value,limit:20}
+  const refresh=()=>{
+    if(!input.isConnected)return
+    const target=$(subscriptions?'#plan-results':'#streams')
+    target.innerHTML=subscriptions?plans(report,edits,selection.plans,true):
+      listsPage(report,edits,streams,optOut,links,true)
+    showSources(target)
+  }
+  clearTimeout(searchTimer)
+  const rows=subscriptions?report.subscriptions:report.lists
+  if(input.value&&rows.length>100)searchTimer=setTimeout(refresh,120)
+  else refresh()
+}
 document.addEventListener('input',e=>{
   if(e.target.id==='queries'&&$('#topic')){
     e.target.customQueries=e.target.value
     $('#topic').value='custom'
   }
-  if(e.target.id==='plan-search'){
-    selection.plans={...selection.plans,query:e.target.value}
-    const node=document.createElement('div')
-    node.innerHTML=billing(report,edits,{view:'subscriptions',...selection.plans})
-    $('#plan-results').innerHTML=node.querySelector('#plan-results').innerHTML
-    showSources($('#plan-results'))
-  }
-  if(e.target.id==='stream-search'){
-    streams.query=e.target.value
-    const node=document.createElement('div')
-    node.innerHTML=listsPage(report,edits,streams,optOut,links)
-    $('#streams').innerHTML=node.querySelector('#streams').innerHTML
-    showSources($('#streams'))
-    const more=$('[data-act=more-streams]')
-    if(more)more.hidden=Boolean(streams.query)
-  }
+  if(e.target.id==='plan-search'||e.target.id==='stream-search')searchResults(e.target)
   if(e.target.id==='search'){search=e.target.value;pageSize=40;updateList()}
   if(e.target.id==='token'){
     $('#folder').replaceChildren(new Option('Искать по темам',''))
@@ -1396,7 +1414,8 @@ async function startWindow(){
   if(!key)main.innerHTML='<p role="status">Открываю сводку с этого компьютера…</p>'
   const data=key?await retryRequest('open',{ticket:randomCode()}):await reopen()
   if(data.report){
-    install(data.report,data.state?.edits||{},true,data.view?validateCollected:validate)
+    const verify=data.view?validateCollected:data.restore?validateCopy:validate
+    install(data.report,data.state?.edits||{},true,verify)
     viewTicket=data.view||''
     restorable=data.restore===true
     lastPing=Date.now()

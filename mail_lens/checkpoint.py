@@ -16,9 +16,11 @@ from .standalone import _private_folder
 from .yandex import YandexMail
 
 
+# При несовместимом изменении структуры записей меняется и версия в заголовке.
 _HEADER = b'ML-PROGRESS-1\n'
 _ENTRY = struct.Struct('>32sI')
 _MAX_RECORD = 1 << 20
+_MAX_FILE = 256 << 20
 _DAY = 86400
 
 
@@ -59,6 +61,8 @@ def _fields(row):
 
 
 def _restore(data):
+    if not isinstance(data,dict) or not isinstance(data.get('text'),str):
+        raise ValueError
     fields = {k:data[k] for k in ('text','ozon_ref','ozon_order') if k in data}
     if '_air_segments' in data:
         fields['_air_segments'] = [tuple(leg) for leg in data['_air_segments']]
@@ -68,6 +72,10 @@ def _restore(data):
     if '_fiscal_qr' in data:
         fields['_fiscal_qr'] = frozenset(FiscalQR(*args) for args in data['_fiscal_qr'])
     return fields
+
+
+def _link_pair(value):
+    return isinstance(value,list) and len(value)==2 and all(isinstance(s,str) for s in value)
 
 
 class Checkpoint:
@@ -123,6 +131,8 @@ class Checkpoint:
             if len(raw)!=_ENTRY.size:break
             marker, size = _ENTRY.unpack(raw)
             if not 28<=size<=_MAX_RECORD or stream.tell()+size>info.st_size:break
+            # Не индексируем и не обрезаем хвост большого файла прежней версии.
+            if stream.tell()+size>_MAX_FILE:return
             self.index[marker] = (stream.tell(),size)
             stream.seek(size,os.SEEK_CUR)
         if raw:
@@ -147,12 +157,14 @@ class Checkpoint:
     def _save(self, row, kind, value):
         marker = self._marker(row,kind)
         try:
+            end = self.stream.seek(0,os.SEEK_END)
+            available = min(_MAX_RECORD,_MAX_FILE-end-_ENTRY.size)
+            if available<=28:return
             key = hmac.digest(self.secret,b'record'+marker,'sha256')
             payload = json.dumps(value,ensure_ascii=False,separators=(',',':')).encode()
-            if len(payload)+28>_MAX_RECORD:return
+            if len(payload)+28>available:return
             protected = sealing.seal(key,payload)
             data = _ENTRY.pack(marker,len(protected))+protected
-            end = self.stream.seek(0,os.SEEK_END)
             if self.stream.write(data)!=len(data):raise OSError
             self.index[marker] = (end+_ENTRY.size,len(protected))
         except (ValueError,TypeError,OSError):
@@ -167,9 +179,15 @@ class Checkpoint:
 
     def restore(self,row,known):
         entry = self._lookup(row,'body')
-        if entry is None:return False
+        if not isinstance(entry,list) or len(entry)!=2:return False
         data,links = entry
-        row.update(_restore(data))
+        if links is not None and not _link_pair(links):return False
+        try:
+            fields = _restore(data)
+        except (TypeError,ValueError,KeyError):
+            # Состав полей мог измениться. Заново запросим только это письмо.
+            return False
+        row.update(fields)
         if links and known is not None:
             domain = newsletters.address(row['sender']).partition('@')[2]
             known[row['id'],domain] = tuple(links)
@@ -179,7 +197,8 @@ class Checkpoint:
         self._save(row,'links',[url,external])
 
     def links(self,row):
-        return self._lookup(row,'links')
+        value = self._lookup(row,'links')
+        return value if _link_pair(value) else None
 
     def close(self, *, complete=False):
         if self.stream is None:return

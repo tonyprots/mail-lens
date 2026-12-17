@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {validate,validateCollected} from '../mail_lens/static/model.mjs'
+import {validate,validateCollected,validateCopy} from '../mail_lens/static/model.mjs'
+import {seal,unseal,VaultError} from '../mail_lens/static/vault.mjs'
 
 const date='2026-05-04'
 const empty={schema:1,mode:'general',asof:date,coverage:{unlimited:true},sources:{},
@@ -34,4 +35,24 @@ test('Данные файла не могут отключить защиту и
   const health={...empty,mode:'health',sources:{[key]:{date,domain:'',subject:'',body:false}},
     documents:Array.from({length:50_001},(_,i)=>({...doc,id:i.toString(16).padStart(16,'0'),sources:[key]}))}
   assert.throws(()=>validateCollected(health))
+})
+
+test('Копия с историей более 2 000 магазинов открывается с пометками, обычный импорт остаётся ограничен',async()=>{
+  const key='0123456789abcdef'
+  const report={...empty,sources:{[key]:{date,subject:'',domain:'service.example',body:false}},
+    events:[{id:'event-'+key,sources:[key],title:'Билет',kind:'cinema',date,status:'planned',
+      end:'',time:'',city:'',origin:''}],
+    marketOrders:Array.from({length:2001},(_,i)=>({year:'2026',title:'Магазин '+i,count:1,receipts:1}))}
+  const decisions={['event-'+key]:{mark:'star'}}
+  const pass='Зимний пейзаж с ёлкой'.normalize('NFD')
+  validateCollected(report,decisions)
+  assert.throws(()=>validate(report,decisions))
+  const file=await seal({report,decisions},pass,validateCopy)
+  const copy=await unseal(file,pass)
+  validateCopy(copy.report,copy.decisions)
+  assert.deepEqual(copy,{report,decisions})
+  report.marketOrders.at(-1).count=-1
+  await assert.rejects(seal({report,decisions},pass,validateCopy))
+  report.marketOrders=Array(50_001).fill(report.marketOrders[0])
+  await assert.rejects(seal({report,decisions},pass,validateCopy),VaultError)
 })

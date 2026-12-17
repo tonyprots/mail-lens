@@ -22,10 +22,11 @@ _CURRENCIES = {
     'GBP': r'gbp(?=\b|\d)|£|фунт(?:а|ов)? стерлингов\b|pounds? sterling\b',
 }
 _CCY = '|'.join(_CURRENCIES.values())
-_NUMBER = r'(?:\d{1,3}(?:,\d{3}){1,2}(?:\.\d{2})?|(?:\d{1,3}(?:[ ]\d{3}){1,2}|\d{1,9})(?:[,.]\d{1,2})?)'
+_NUMBER = (r'(?:\d{1,3}(?:\.\d{3}){1,2},\d{2}|\d{1,3}(?:,\d{3}){1,2}(?:\.\d{2})?'
+           r'|(?:\d{1,3}(?:[ ]\d{3}){1,2}|\d{1,9})(?:[,.]\d{1,2})?)')
 _MONEY = re.compile(
     rf'(?<![\w.,])(?P<number>{_NUMBER}) *(?P<ccy>{_CCY})(?!\d)(?:\.? (?P<coins>\d{{1,2}}) коп\b)?'
-    rf'|(?<!\w)(?P<prefix>{_CCY}) *(?P<value>{_NUMBER})(?!\d|[.,]\d)'
+    rf'|(?<!\w)(?P<prefix>{_CCY}) *(?P<minus>[-−] *)?(?P<value>{_NUMBER})(?!\d|[.,]\d)'
 )
 # Тема и тело склеиваются. В «Receipt Номер заказа» слово «заказа» не идентификатор.
 _NOT_DATE_OR_PRICE = r'(?!\d{4}-\d\d-\d\d\b|\d{1,12}[./,]\d)'
@@ -48,7 +49,10 @@ _STRIPE_NUMBER = re.compile(r'\[#(\d{4}-\d{4}(?:-\d{4})?)\]')
 _ROUTER_RECEIPT = re.compile(r'\breceipt from open[ -]?router(?:\.ai)?(?:,? inc\.?)? #([a-z0-9-]{4,36})\b')
 _INVOICE = re.compile(r'\binvoice *(?:(?:number\b|no\b\.?|id\b|#|№|:)[ :#№]*|(?=[a-z\d_-]{1,30}[-_]))'
                       r'((?=[a-z\d_-]{0,40}\d)[a-z\d][a-z\d_-]{2,40})(?![\w-])')
-_REFUND_ID = re.compile(r'\brefund (?:number|reference|id|#)[: #]*([\w-]{3,48})\b')
+_REFUND_ID = re.compile(
+    r'\b(?:refund (?:number\b|reference\b|id\b|#)|'
+    r'(?:(?:номер|идентификатор|id) возврата\b|возврат(?:а)? *(?:№|#|id\b))(?=[: №#]*[\w-]{0,47}\d))'
+    r'[: №#]*' + _NOT_DATE_OR_PRICE + r'([\w-]{3,48})(?![\w-])')
 _CREDIT_ID = re.compile(r'\b(?:(?:номер|идентификатор|id) платежа[: №#]*|платеж [№#] *)([a-z\d-]{4,48})\b')
 _FISCAL = tuple(re.compile(rf'\b{field}[: №#|-]*(\d{{1,20}})\b') for field in ('фн', 'фд', 'фпд?'))
 _AIRALO = re.compile(r'(?:^|\.)airalo\.com$')
@@ -135,10 +139,14 @@ class Price:
 _AMOUNT_SPACES = str.maketrans({'\u00a0':' ', '\u202f':' ', '\u2009':' '})
 
 
-def _prices(text: str):
+def _prices(text: str, *, signed=False):
     text = text.translate(_AMOUNT_SPACES)
     for match in _MONEY.finditer(text):
-        before = text[max(0, match.start() - 66):match.start()].rstrip(' :—=-|')
+        context = text[max(0, match.start() - 66):match.start()]
+        negative = match['minus'] or context.rstrip().endswith(('-', '−'))
+        if negative and not signed:
+            continue
+        before = context.rstrip(' :—=-−|')
         # Заголовок «Сумма, ₽» перед порядковым номером первой позиции.
         if match['prefix'] and re.search(r'(?:сумма|цена|стоимость),$',before) and text[match.end():].startswith('. '):
             continue
@@ -155,6 +163,8 @@ def _prices(text: str):
         grouped = re.fullmatch(r'\d{1,3}(?:,\d{3}){1,2}', raw)
         if grouped and currency not in {'GBP', 'AED', 'USD'}:
             continue
+        if '.' in raw and raw.rfind(',') > raw.rfind('.'):
+            raw = raw.replace('.', '')
         raw = raw.replace(',', '' if '.' in raw or grouped else '.')
         whole, _, digits = raw.partition('.')
         amount = int(whole) * 100 + int(digits.ljust(2, '0'))
@@ -176,7 +186,7 @@ def _prices(text: str):
             r'составит|будет составлять|по новой цене|с \d{1,2} [а-я]{3,10} (?:\d{4} (?:года )?)?(?:стоимость|цена))'
             r'[^.!?]{0,42}$|\bс \d+(?:[,.]\d{1,2})?(?: ₽)? до$|'
             r'\b(?:next (?:charge|payment|invoice)|will (?:be charged|charge|renew)|renews? (?:at|for))[^.!?]{0,28}$', before))
-        yield Price(amount, currency, score, future)
+        yield Price(-amount if negative else amount, currency, score, future)
 
 
 @dataclass
@@ -201,6 +211,7 @@ class Evidence:
     reservation: bool = False
     order_seller: str = ''
     gateway: bool = False
+    cashbox: bool = False
     grouped_orders: frozenset[str] = frozenset()
 
 
@@ -321,9 +332,11 @@ def extract(row: dict) -> Evidence:
     ref = _RECEIPT.search(words)
     order_seller=''
     carrier=False
+    cashbox = False
     if number or ref or processor or fiscal or _CHECK.search(words) or _PAID.search(words):
         from .. import retail
-        if retail._CASHBOX.search(host) or processor:
+        cashbox = bool(retail._CASHBOX.search(host))
+        if cashbox or processor:
             head,content=row.get('subject','')[:480],row.get('text','')
             if processor:
                 head,_,content=body.partition('\n')
@@ -373,9 +386,11 @@ def extract(row: dict) -> Evidence:
             status=''
     if sign<0:
         # Номер исходного чека не объединяет два частичных возврата.
-        refund = _REFUND_ID.search(words)
-        if refund:
-            receipt = key('refund',vendor,refund[1])
+        refunds = set(_REFUND_ID.findall(words))
+        if len(refunds) == 1:
+            receipt = key('refund', vendor, refunds.pop())
+        elif refunds:
+            conflict = True
     if status and 'avito.' in row['sender'].lower():
         from .. import newsletters, retail
         domain=newsletters.address(row['sender']).partition('@')[2]
@@ -384,7 +399,9 @@ def extract(row: dict) -> Evidence:
     # «Заказ № 721 390 ₽» не должен превращаться в платёж на 721 390 ₽.
     price_text = _RECEIPT.sub('чек', _TICKET.sub('билет', _ORDER.sub('заказ', words)))
     price_text = _INVOICE.sub('invoice', _STRIPE_NUMBER.sub(' ',price_text))
-    prices = list(_prices(price_text))
+    if sign < 0:
+        price_text = _REFUND_ID.sub('возврат', price_text)
+    prices = list(_prices(price_text, signed=True))
     if _CHECK.search(words) and 'итог' in words:
         from .renewals import receipt_total
         if total := receipt_total(body):
@@ -393,7 +410,7 @@ def extract(row: dict) -> Evidence:
     best = max(candidates, key=lambda p: p.score, default=None)
     if qr_total is not None:
         if best:
-            conflict |= (best.amount, best.currency) != (qr_total, 'RUB')
+            conflict |= (abs(best.amount), best.currency) != (qr_total, 'RUB')
         elif calculation and not prices:
             best = Price(qr_total, 'RUB', 4, False)
             prices.append(best)
@@ -420,6 +437,12 @@ def extract(row: dict) -> Evidence:
         p.score == best.score and (p.amount, p.currency) != (best.amount, best.currency) for p in candidates
     ):
         status, reason = 'review', 'В письме несколько сумм. Проверьте итог по чеку.'
+    if best and best.amount < 0:
+        # Знак в уведомлении банка сам по себе не доказывает направление операции.
+        if status and sign > 0:
+            status, reason = 'review', 'Сумма указана с минусом. Уточните, была ли это оплата или возврат.'
+        best = Price(-best.amount, best.currency, best.score, best.future)
+    prices = [p for p in prices if p.amount >= 0]
     purpose=' '.join(receipt_content(body).split()) if _OFD.search(host) else words+' '+title.lower()
     category = next((name for name, marker in _CATEGORY if re.search(marker, purpose)), 'Без категории')
     service=receipt_plan(host,words) or product(words)
@@ -478,7 +501,7 @@ def extract(row: dict) -> Evidence:
                     best.currency if best else '', prices, reason,
                     key('invoice',vendor,invoice[1]) if invoice and online else '',
                     balance_payment=kind=='Пополнения',fiscal_sign=signature,reservation=bool(reservation),
-                    order_seller=order_seller,gateway=bool(processor),grouped_orders=grouped_orders)
+                    order_seller=order_seller,gateway=bool(processor),cashbox=cashbox,grouped_orders=grouped_orders)
 
 
 def unpriced_document(row: dict, item: Evidence | None = None) -> str:

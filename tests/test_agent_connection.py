@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from mail_lens import connection
+from mail_lens import agent, connection
 from mail_lens.intake import InputError
 
 
@@ -66,6 +66,15 @@ class AgentConnectionTests(unittest.TestCase):
         self.assertEqual(args['stderr'], subprocess.PIPE)
         self.assertGreater(args['timeout'], 0)
         self.assertFalse(args.get('shell'))
+
+    def test_named_connection_is_reused_on_every_start_without_prompt(self):
+        with patch.object(agent, 'prompt_connection') as prompt:
+            self.response(config())
+            for _ in range(2):
+                self.assertIs(agent._connection(None, True, False), self.mail.return_value)
+            self.response(b'', 1, connection._ABSENT)
+            self.assertIs(agent._connection(None, True, False), self.claude.return_value)
+        prompt.assert_not_called()
 
     def test_only_the_named_mail_header_is_read(self):
         for name in ('YANDEX_MAIL_AUTHORIZATION','YANDEX_360_MAIL_OAUTH_TOKEN'):

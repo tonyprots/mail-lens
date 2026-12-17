@@ -2,16 +2,95 @@
 import os
 import sys
 import webbrowser
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
+from threading import Event, Lock, Thread
+from time import monotonic
 
 from .connection import agent_connection
 from .intake import InputError
 from .mailbox import scan
 from .server import prompt_connection
-from .standalone import _private_folder, save_report, write_new_file
+from .standalone import _private_folder, check_destination, save_report, write_new_file
 from . import templates
 from .yandex import YandexError, CertificateError, RateLimitError, TemporaryError, mail_session
+
+
+class Progress:
+    """Раз в минуту сообщаем только этап и числа, даже если следующий ответ задержался."""
+    def __init__(self):
+        self.lock = Lock()
+        self.stop = Event()
+        self.worker = Thread(target=self.watch, daemon=True)
+        self.stage, self.done, self.total = 'folders', None, 0
+        self.started = self.changed = monotonic()
+        self.baseline = 0
+
+    def __enter__(self):
+        self.worker.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.stop.set()
+        self.worker.join()
+
+    def watch(self):
+        while not self.stop.wait(60):
+            try:
+                self.emit()
+            except (OSError, ValueError):
+                # Закрытая консоль не должна мешать сохранению отчёта.
+                return
+
+    def __call__(self, stats):
+        done, total = None, 0
+        if stats.get('assembling'):
+            stage = 'report'
+        elif stats.get('interrupted') or stats.get('reading_stopped'):
+            stage = None
+        elif 'newsletters_planned' in stats:
+            stage = 'lists'
+            done = stats['newsletters_processed']
+            total = stats['newsletters_planned']
+        elif 'body_planned' in stats:
+            stage = 'texts'
+            done = stats.get('resumed', 0) + stats.get('body_requests', 0)
+            total = stats['body_planned']
+        elif stats.get('selecting') or 'priority_searches' in stats:
+            stage = 'select'
+        else:
+            stage = 'headers'
+            done = stats.get('examined', 0)
+            total = stats.get('total', 0)
+        # При дублях на соседних страницах число строк может превысить счётчик папок.
+        if done is not None and done >= total:
+            if stage == 'headers':
+                total = 0
+            else:
+                stage = None
+        with self.lock:
+            now = monotonic()
+            if stage != self.stage:
+                self.started, self.baseline = now, done or 0
+            if stage != self.stage or done != self.done:
+                self.changed = now
+            self.stage, self.done, self.total = stage, done, total
+
+    def emit(self):
+        with self.lock:
+            stage, done, total = self.stage, self.done, self.total
+            now = monotonic()
+            elapsed, idle = now - self.started, int(now - self.changed)
+            completed = (done or 0) - self.baseline
+        if not stage:
+            return
+        percent = minutes = '-'
+        if done is not None and 0 < total <= sys.maxsize:
+            percent = done * 100 // total
+            if idle < 60 and elapsed >= 30 and completed >= 5:
+                minutes = max(1, int(elapsed / 60 * (total - done) / completed + .5))
+        print('MAIL_LENS_PROGRESS', stage, percent, minutes, done if done is not None else '-', idle,
+              file=sys.stderr, flush=True)
 
 
 def output_path(value: str | None) -> Path | None:
@@ -66,17 +145,18 @@ def _connection(texts, allow_prompt, choose_account):
 
 
 def run(texts: int | None, output: Path | None, *, open_browser: bool, audit_templates: bool = False,
-        allow_prompt: bool = False, choose_account: bool = False, template_hints: bool = True) -> None:
+        allow_prompt: bool = False, choose_account: bool = False, template_hints: bool = True,
+        progress: bool = False) -> None:
     """В stdout попадает только путь. Предупреждения и коды проверок идут отдельно."""
     with ExitStack() as cleanup:
         try:
-            _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup, template_hints)
+            _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup, template_hints, progress)
         except KeyboardInterrupt:
             print('Сбор остановлен.', file=sys.stderr)
             raise SystemExit(130) from None
 
 
-def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup, template_hints):
+def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup, template_hints, progress):
     counts = []
     hints = set()
     checkpoint = None
@@ -91,6 +171,11 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
               'с правом записи и доступом только для владельца (0700 в macOS и Linux).', file=sys.stderr)
         raise SystemExit(1) from None
     try:
+        check_destination(output.parent)
+    except OSError:
+        raise SystemExit('Не удалось проверить сохранение отчёта. Выберите локальную папку с правом записи '
+                         'и поддержкой жёстких ссылок. Сбор не начался.') from None
+    try:
         options = {'template_counts': counts} if audit_templates else {}
         if template_hints:
             options['template_hints'] = hints
@@ -101,7 +186,10 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
                 if checkpoint:
                     cleanup.callback(checkpoint.close)
                     options['checkpoint'] = checkpoint
-            report = scan(client, max_bodies=texts, link=True, unsubscribe=True, **options)
+            with Progress() if progress else nullcontext() as monitor:
+                if monitor:
+                    options['progress'] = monitor
+                report = scan(client, max_bodies=texts, link=True, unsubscribe=True, **options)
         del client
     except CertificateError:
         print(CertificateError.message, file=sys.stderr)
@@ -149,6 +237,8 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
     print(path, flush=True)
     if coverage.get('template_check_failed'):
         print('Обзор сохранён. Не все форматы удалось проверить.', file=sys.stderr)
+    if coverage.get('read_status_unknown'):
+        print('Для части писем неизвестна отметка о прочтении. Их тексты пропущены.', file=sys.stderr)
     if hints:
         from .template_checks import safe_codes
         codes = safe_codes(hints)

@@ -49,6 +49,17 @@ class TemporaryError(YandexError):
     """Сетевой сбой, таймаут или временная ошибка сервера."""
 
 
+def _retry_read(fn, *args, pause, attempts=3):
+    """Повторяем только временный сбой. Квота, права и формат требуют остановки."""
+    _validate(attempts > 0)
+    for delay in (2, 5)[:attempts-1]:
+        try:
+            return fn(*args)
+        except TemporaryError:
+            pause(delay)
+    return fn(*args)
+
+
 class CertificateError(YandexError):
     message = "Не удалось проверить сертификат MCP Почты. Проверьте дату и доверенные корневые сертификаты."
     if sys.platform == 'darwin':
@@ -175,6 +186,7 @@ class _HTTPS:
     def __init__(self):
         self._session = None
         self._connection = None
+        self.before_retry = None
 
     def close(self):
         if self._connection is not None:
@@ -188,10 +200,13 @@ class _HTTPS:
         reused = self._connection is not None
         try:
             return self._send(payload, headers, deadline)
-        except (http.client.RemoteDisconnected, BrokenPipeError):
-            # Только чтение на уже открытом соединении, закрытом сервером в паузе.
-            if not reused or payload["method"] not in ("tools/list", "tools/call"):
+        except (ConnectionResetError, BrokenPipeError):
+            # У чтения письма каждый повтор расходует бюджет. Его учитывает сборщик.
+            if (not reused or payload["method"] not in ("tools/list", "tools/call")
+                    or payload["params"].get("name") in (_READ, _GET)):
                 raise
+            if self.before_retry:
+                self.before_retry()
             return self._send(payload, headers, deadline)
 
     def _send(self, payload, headers, deadline):
@@ -235,12 +250,17 @@ class _HTTPS:
 
 
 @contextmanager
-def mail_session(client):
+def mail_session(client, *, check=None):
     """Соединение принадлежит одному сбору. После остановки не остаётся открытых сокетов."""
+    if isinstance(client, YandexMail):
+        client.before_rpc = check
+        if isinstance(client._transport, _HTTPS):
+            client._transport.before_retry = check
     try:
         yield client
     finally:
         if isinstance(client, YandexMail):
+            client.before_rpc = None
             client.close()
 
 
@@ -645,6 +665,7 @@ class YandexMail:
         self._version = None
         self._counter = 0
         self._tools = None
+        self.before_rpc = None
 
     def resume_key(self, salt: bytes) -> bytes:
         """Отдельный ключ локального продолжения. Сам токен в файл не попадает."""
@@ -652,9 +673,12 @@ class YandexMail:
 
     def close(self):
         if isinstance(self._transport, _HTTPS):
+            self._transport.before_retry = None
             self._transport.close()
 
     def _rpc(self, method, params):
+        if self.before_rpc:
+            self.before_rpc()
         _validate(method in ("initialize", "notifications/initialized", "tools/list", "tools/call"))
         if method == "tools/call":
             _validate(params.get("name") in _TOOLS and params["name"] in (self._tools or {}))
@@ -792,7 +816,8 @@ class YandexMail:
         if not targets:
             raise YandexError("Поиск по здоровью выключен. Выберите другую тему.")
         name = _LIST if folder_id is not None else _SEARCH
-        schema = self._schema(name)
+        pause = pause or time.sleep
+        schema = _retry_read(self._schema, name, pause=pause)
         read = self._schema(_READ) if max_bodies and _READ in self._tools else None
         guard = {}
         if read:
@@ -807,12 +832,32 @@ class YandexMail:
             if progress is not None:
                 progress(dict(stats))
 
+        limits = {_READ: ("body_requests", max_bodies), _GET: ("metadata_requests", max_messages)}
+
         def request(tool, arguments):
             # Как в общем обзоре, выдерживаем паузу между обращениями к Почте.
             # До первой страницы и после последнего запроса ждать незачем.
             if stats["pages"]:
-                (pause or time.sleep)(.65)
-            return self._call(tool, arguments)
+                pause(.65)
+            counter, limit = limits.get(tool, (None, 3))
+
+            def attempt():
+                if counter:
+                    notify()
+                    stats[counter] += 1
+                return self._call(tool, arguments)
+
+            try:
+                remaining = limit - stats[counter] if counter else limit
+                result = _retry_read(attempt, pause=pause, attempts=remaining)
+                _validate(result is not None)
+                return result
+            except TemporaryError:
+                if not messages and tool != _READ:
+                    raise
+                # Сохраним уже полученные заголовки. Новых запросов не делаем.
+                stats.update(partial=True, interrupted=True)
+                return None
 
         consecutive_errors = 0
 
@@ -836,11 +881,13 @@ class YandexMail:
                 return
             known_read = _was_read(row)
             attachment = allow_health and _has_attachment(row)
-            if ((not item["date"] or not item["sender"]) and _GET in self._tools
+            if ((not item["date"] or not item["sender"]) and _GET in self._tools and not stats.get("interrupted")
                     and stats["metadata_requests"] < max_messages):
-                notify()
-                stats["metadata_requests"] += 1
-                extra = _single_item(request(_GET, self._schema(_GET).arguments(message=mid)), mid)
+                raw = request(_GET, self._schema(_GET).arguments(message=mid))
+                if raw is None:
+                    stats["skipped"] += 1
+                    return
+                extra = _single_item(raw, mid)
                 attachment = attachment or (allow_health and _has_attachment(extra))
                 detail = _metadata(extra)
                 _validate(not detail["id"] or detail["id"] == mid)
@@ -864,17 +911,19 @@ class YandexMail:
             if max_bodies and read:
                 if is_promo(item["subject"]) and not _RECEIPT.search(item["subject"]):
                     stats["promo_skipped"] += 1
-                elif stats["reading_stopped"] or stats["body_requests"] >= max_bodies:
+                elif stats["reading_stopped"] or stats.get("interrupted") or stats["body_requests"] >= max_bodies:
                     stats["body_limited"] = True
                 elif not known_read:
                     stats["unread_skipped"] += 1
                 else:
                     args = read.arguments(message=mid, **guard)
-                    notify()
-                    stats["body_requests"] += 1
                     try:
                         raw = request(_READ, args)
-                        item["text"] = _body(raw, mid, item=item if not allow_health else None)
+                        if raw is None:
+                            stats["read_errors"] += 1
+                            stats["reading_stopped"] = True
+                        else:
+                            item["text"] = _body(raw, mid, item=item if not allow_health else None)
                     except _TextUnavailable:
                         stats["read_errors"] += 1
                         stats["partial"] = True
@@ -895,6 +944,8 @@ class YandexMail:
             stats["messages"] += 1
 
         for target in targets:
+            if stats.get("interrupted"):
+                break
             if stats["examined"] >= max_messages or stats["pages"] >= _MAX_PAGES:
                 stats["limited"] = stats["partial"] = True
                 break
@@ -925,6 +976,8 @@ class YandexMail:
                 args = (schema.arguments(**state) if "cursor" in state and not schema.required
                         else schema.arguments(start=start, end=end, limit=requested, **target, **state))
                 result = request(name, args)
+                if result is None:
+                    break
                 rows = _field(result, "messages", "items", "results", "emails", "letters",
                               "message_ids", default=result)
                 _validate(isinstance(rows, list))
@@ -947,7 +1000,7 @@ class YandexMail:
                     stats["partial"] = stats["pagination_unknown"] = True
                     break
                 notify()
-                if not state:
+                if not state or stats.get("interrupted"):
                     break
         notify()
         return {"messages": messages, "coverage": stats}

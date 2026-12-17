@@ -77,6 +77,7 @@ class PublicGuide(unittest.TestCase):
                              '--start','--choose-account','SHA-256','Почту не подключай',
                              'Все команды выполняй сам','Не проси открывать терминал',
                              'Дождись завершения того же процесса','--setup',
+                             'MAIL_LENS_PROGRESS headers 20 4 200 3','--no-progress','▰▰▱▱▱▱▱▱▱▱',
                              'платная подписка Яндекс 360','yandex_mail','mail#connect',
                              'https://mcp.360.yandex.net/v1/mail/mcp'):
                     self.assertIn(word,skill)

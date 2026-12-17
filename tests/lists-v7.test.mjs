@@ -33,6 +33,16 @@ test('Нет доступного оригинала — нет кнопки о�
   }
 })
 
+test('Поиск по рассылкам находит выпуски за первой страницей и ограничивает число видимых совпадений',()=>{
+  const lists=Array.from({length:21},(_,i)=>({...report.lists[0],id:String(i),title:'Клуб '+i}))
+  const results=(query,limit)=>listsPage({...report,lists},{},{query,limit},{},links,true)
+  assert.match(results('Клуб'),/data-act="more-streams"/)
+  assert.doesNotMatch(results('Клуб'),/Клуб 20/)
+  assert.match(results('Клуб',40),/Клуб 20/)
+  assert.match(results('Клуб 20'),/Клуб 20/)
+  assert.doesNotMatch(results('Клуб 20'),/data-act="more-streams"/)
+})
+
 test('Переход к отправителю и подтверждение для платформы сохраняются',()=>{
   const approved=unsubscribeTargets({...report,optOut:{one:'https://news.example.org/out?id=abc'}})
   const review=unsubscribeTargets({...report,optOutReview:{one:'https://send.sendsay.ru/unsubscribe?token=abc'}})

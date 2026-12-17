@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from mail_lens import __main__ as cli
 from mail_lens import agent
@@ -67,7 +67,7 @@ class AgentStartTests(unittest.TestCase):
     def test_default_scans_once_then_opens_the_saved_file(self):
         self.launch('--agent')
         self.connect.assert_called_once_with()
-        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True,template_hints=set())
+        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True,progress=ANY,template_hints=set())
         self.save.assert_called_once_with(self.scan.return_value, output=self.path)
         self.assertEqual(self.stdout.getvalue().splitlines(), [str(self.path)])
         self.open.assert_called_once_with(self.path.as_uri())
@@ -77,15 +77,94 @@ class AgentStartTests(unittest.TestCase):
             self.launch('--start')
         self.connect.assert_called_once_with()
         prompt.assert_not_called()
-        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True,template_hints=set())
+        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True,progress=ANY,template_hints=set())
         self.open.assert_called_once_with(self.path.as_uri())
+
+    def test_long_scan_reports_safe_counts_and_stage_estimates_each_minute(self):
+        def scan(client, *, progress, **options):
+            def tick(at, **fields):
+                clock.return_value = at
+                progress(dict(subject=_PRIVATE, **fields))
+                if at and at % 60 == 0:
+                    progress.emit()
+            tick(0, total=1000, examined=0)
+            tick(30, total=1000, examined=100)
+            tick(60, total=1000, examined=200)
+            tick(61, total=1000, examined=210)
+            tick(90, body_planned=500, resumed=200, body_requests=0)
+            tick(120, body_planned=500, resumed=200, body_requests=50)
+            tick(180, body_planned=500, resumed=200, body_requests=100)
+            tick(240, newsletters_planned=10, newsletters_processed=0)
+            return self.scan.return_value
+        self.scan.side_effect = scan
+        with patch.object(agent, 'monotonic', return_value=0) as clock:
+            self.launch('--start')
+        self.assertEqual(self.stderr.getvalue().splitlines(), [
+            'MAIL_LENS_PROGRESS headers 20 4 200 0',
+            'MAIL_LENS_PROGRESS texts 50 3 250 0',
+            'MAIL_LENS_PROGRESS texts 60 3 300 0',
+            'MAIL_LENS_PROGRESS lists 0 - 0 0',
+        ])
+        self.assertEqual(self.stdout.getvalue().splitlines(), [str(self.path)])
+
+    def test_timer_reports_stalled_scan_without_another_callback_or_stale_eta(self):
+        with patch.object(agent, 'monotonic', return_value=0) as clock:
+            progress = agent.Progress()
+            progress(dict(total=100, examined=0))
+            clock.return_value = 40
+            progress(dict(total=100, examined=20))
+            def wait(seconds):
+                self.assertEqual(seconds, 60)
+                clock.return_value = next(times)
+                return clock.return_value > 120
+            times = iter((60, 120, 180))
+            with patch.object(progress.stop, 'wait', side_effect=wait):
+                progress.watch()
+        self.assertEqual(self.stderr.getvalue().splitlines(), [
+            'MAIL_LENS_PROGRESS headers 20 4 20 20',
+            'MAIL_LENS_PROGRESS headers 20 - 20 80',
+        ])
+
+    def test_progress_does_not_report_completion_or_guess_during_local_work(self):
+        progress = agent.Progress()
+        for fields in (dict(body_planned=0),
+                       dict(newsletters_planned=0, newsletters_processed=0),
+                       dict(body_planned=10, body_requests=2, reading_stopped=True)):
+            progress(fields)
+            progress.emit()
+        self.assertEqual(self.stderr.getvalue(), '')
+        for fields in (dict(total=3, examined=4), dict(total=10**400, examined=11),
+                       dict(selecting=True), dict(assembling=True, body_planned=10, body_requests=10)):
+            progress(fields)
+            progress.emit()
+        self.assertEqual(self.stderr.getvalue().splitlines(), [
+            'MAIL_LENS_PROGRESS headers - - 4 0',
+            'MAIL_LENS_PROGRESS headers - - 11 0',
+            'MAIL_LENS_PROGRESS select - - - 0',
+            'MAIL_LENS_PROGRESS report - - - 0',
+        ])
+
+    def test_progress_does_not_guess_totals_or_report_fast_runs(self):
+        with patch.object(agent, 'monotonic', return_value=0) as clock:
+            progress = agent.Progress()
+            progress(dict(total=0, examined=0))
+            self.assertEqual(self.stderr.getvalue(), '')
+            clock.return_value = 61
+            progress(dict(total=0, examined=10))
+            progress.emit()
+            clock.return_value = 245
+            progress(dict(body_planned=0))
+            progress(dict(newsletters_planned=0, newsletters_processed=0))
+        self.assertEqual(self.stderr.getvalue().splitlines(), ['MAIL_LENS_PROGRESS headers - - 10 0'])
+        self.launch('--start','--no-progress')
+        self.assertNotIn('progress', self.scan.call_args.kwargs)
 
     def test_explicit_choice_skips_the_saved_connection_entirely(self):
         with patch.object(agent, 'prompt_connection') as prompt:
             self.launch('--start', '--choose-account')
         self.connect.assert_not_called()
         prompt.assert_called_once_with(None)
-        self.scan.assert_called_once_with(prompt.return_value, max_bodies=None, link=True, unsubscribe=True,template_hints=set())
+        self.scan.assert_called_once_with(prompt.return_value, max_bodies=None, link=True, unsubscribe=True,progress=ANY,template_hints=set())
         self.open.assert_called_once_with(self.path.as_uri())
 
     def test_start_prompts_before_reading_and_keeps_the_requested_limit(self):
@@ -94,7 +173,7 @@ class AgentStartTests(unittest.TestCase):
             self.launch('--start', '--texts', '0', '--no-open', '--output', str(self.path))
         prompt.assert_called_once_with(0)
         self.connect.assert_called_once_with()
-        self.scan.assert_called_once_with(prompt.return_value, max_bodies=0, link=True, unsubscribe=True)
+        self.scan.assert_called_once_with(prompt.return_value, max_bodies=0, link=True, unsubscribe=True,progress=ANY)
         self.save.assert_called_once_with(self.scan.return_value, output=self.path)
         self.open.assert_not_called()
 
@@ -131,13 +210,21 @@ class AgentStartTests(unittest.TestCase):
         self.assertIn('сертификат', self.stderr.getvalue())
         self.save.assert_not_called()
 
+    @unittest.skipUnless(os.name == 'posix', 'В Windows для сохранения используется переименование')
+    def test_unsupported_output_drive_fails_before_connecting(self):
+        with patch.object(os, 'link', side_effect=OSError), self.assertRaises(SystemExit):
+            self.launch('--start', '--output', str(self.path))
+        self.connect.assert_not_called()
+        self.scan.assert_not_called()
+        self.assertFalse(self.path.exists())
+
     def test_explicit_limit_and_output_without_a_browser(self):
         for texts in (0, 500, 501, 500_000):
             with self.subTest(texts=texts), patch.object(Path, 'exists', return_value=False), \
                     patch.object(Path, 'is_symlink', return_value=False):
                 self.launch('--agent', '--texts', str(texts), '--no-open', '--output', str(self.path))
                 options={'template_hints':set()} if texts else {}
-                self.scan.assert_called_with(self.connect.return_value, max_bodies=texts, link=True, unsubscribe=True,**options)
+                self.scan.assert_called_with(self.connect.return_value, max_bodies=texts, link=True, unsubscribe=True,progress=ANY,**options)
                 self.save.assert_called_with(self.scan.return_value, output=self.path)
         self.open.assert_not_called()
 
@@ -190,7 +277,7 @@ class AgentStartTests(unittest.TestCase):
 
     def test_no_hints_is_explicit_and_never_creates_a_sidecar(self):
         self.launch('--start','--no-template-hints')
-        self.scan.assert_called_once_with(self.connect.return_value,max_bodies=None,link=True,unsubscribe=True)
+        self.scan.assert_called_once_with(self.connect.return_value,max_bodies=None,link=True,unsubscribe=True,progress=ANY)
         self.assertEqual(self.stderr.getvalue(),'')
 
     def test_batch_does_not_connect_or_start_a_browser(self):

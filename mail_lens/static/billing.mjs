@@ -3,12 +3,9 @@ import {titleOf,timeOf} from './shows.mjs'
 import {brandMark} from './brands.mjs'
 import {inRubles} from './exchange.mjs'
 import {ozonReceiptRows} from './everyday.mjs'
-import {categoryOf, counted, effective, groupsBy, sum, currencySymbols} from './model.mjs'
+import {categoryOf, counted, effective, groupsBy, sum, currencySymbols, money} from './model.mjs'
 
 import {esc as escapeText} from './model.mjs'
-const money=(value,code)=>Number.isSafeInteger(value)&&currencySymbols.has(code)
-  ? (value/100).toLocaleString('ru-RU',{minimumFractionDigits:value%100?2:0})+' '+currencySymbols.get(code)
-  :'Сумма неизвестна'
 const total=rows=>groupsBy(rows.filter(x=>x.currency&&Number.isSafeInteger(x.amount)),x=>x.currency)
   .map(([c,group])=>money(sum(group),c)).join(' + ')
 const months='Янв Фев Мар Апр Май Июн Июл Авг Сен Окт Ноя Дек'.split(' ')
@@ -503,11 +500,14 @@ function yearHistory(plan,report){
   return `<div class="bl-history">${row(label,year+' год')}<div class="bl-history-grid">${cells}</div></div>`
 }
 
-function renewalsHistory(all,report){
+const morePlans=(rows,limit,key)=>rows.length>limit?
+  button('plan-more',key,'Показать ещё '+Math.min(rows.length-limit,20)):''
+function renewalsHistory(all,report,limit=20){
   const asof=report.asof
-  const dates=all.filter(p=>p.status!=='cancelled'&&Array.isArray(p.confirmations)&&p.confirmations.length>=2)
+  const sorted=all.filter(p=>p.status!=='cancelled'&&Array.isArray(p.confirmations)&&p.confirmations.length>=2)
     .sort((a,b)=>String(b.confirmations.at(-1)).localeCompare(String(a.confirmations.at(-1))))
-  if(!dates.length)return ''
+  if(!sorted.length)return ''
+  const dates=sorted.slice(0,limit)
   const charted=new Set()
   const history=dates.map(p=>{
     const annual=yearHistory(p,report)
@@ -523,7 +523,7 @@ function renewalsHistory(all,report){
     (planned.length?'Бирюзовым отмечены прошлые подтверждения, синим — ожидаемая дата списания.':
       charted.size?'':'Когда приходили письма о продлении подписок.')
   return group(heading('История продлений')+note(legend+
-    (planned.some(x=>x.next_estimated)?' Пустой кружок обозначает прогноз.':''))+history)
+    (planned.some(x=>x.next_estimated)?' Пустой кружок обозначает прогноз.':''))+history+morePlans(sorted,limit,'history'))
 }
 
 const planAliases=new Map([
@@ -534,7 +534,7 @@ const planAliases=new Map([
 ])
 const searchText=s=>s.toLowerCase().replaceAll('ё','е').replace(/(\d)[×х]/g,'$1x').replace(/(\d),(?=\d)/g,'$1.')
 
-function plans(report,edits,selection){
+export function plans(report,edits,selection,resultsOnly=false){
   const all=report.subscriptions||[]
   if(!all.length)return planResults(report,edits)
   const query=selection.query||''
@@ -550,11 +550,14 @@ function plans(report,edits,selection){
     const values=searchText([planLabel(p),alias,...amounts].join(' '))
     return tokens.every(token=>values.includes(token))
   })
-  if(all.length===1&&!query)return `<div id="plan-results">${planResults(report,edits)}</div>`
+  const results=rows.length?planResults({...report,subscriptions:rows},edits,selection.limits):
+    note('Подходящих подписок нет. Попробуйте другое название или сумму.')
+  if(resultsOnly)return results
+  if(all.length===1&&!query)return `<div id="plan-results">${results}</div>`
   return `<div class="bl-tools bl-plan-tools">${groups.length>1?`<div class="bl-switch" role="group" aria-label="Подписки">${tabs}</div>`:''}
     <label class="bl-search"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 4.5 4.5" stroke-linecap="round"/></svg>
     <input id="plan-search" type="search" value="${escapeText(query)}" aria-label="Найти подписку" placeholder="Сервис, тариф или сумма" autocomplete="off"></label></div>
-    <div id="plan-results">${rows.length?planResults({...report,subscriptions:rows},edits):note('Подходящих подписок нет. Попробуйте другое название или сумму.')}</div>`
+    <div id="plan-results">${results}</div>`
 }
 
 const dayMonth=iso=>date(iso).replace(/ \d{4}$/,'')
@@ -579,7 +582,7 @@ function budget(soon,asof){
     note('По письмам на '+date(asof)))
 }
 
-function planResults(report,edits){
+function planResults(report,edits,limits={}){
   const all=report.subscriptions||[]
   if(!all.length)return heading('Продлений пока не найдено')+note('Дату следующего списания берём из письма или рассчитываем по сроку подписки и прошлым платежам.')
   const soon=upcoming(report)
@@ -637,20 +640,24 @@ function planResults(report,edits){
   const current=all.filter(o=>!pastPlan(o,report.asof))
   const others=current.filter(o=>!scheduledSoon.has(o))
   const closed=all.filter(o=>o.status==='cancelled')
-  const history=renewalsHistory(current,report)
-  const schedule=heading('Календарь списаний')+soon.map(line).join('')
+  const history=renewalsHistory(current,report,limits.history)
+  const lines=(rows,key)=>{
+    const limit=limits[key]||20
+    return rows.slice(0,limit).map(line).join('')+morePlans(rows,limit,key)
+  }
+  const schedule=heading('Календарь списаний')+lines(soon,'soon')
   const later=others.filter(o=>scheduled(o,report.asof)).sort((a,b)=>a.next_date.localeCompare(b.next_date))
   const undated=others.filter(o=>!scheduled(o,report.asof))
   const scope=report.coverage?.subscription_queries
   const searchCount=scope?.toLocaleString('ru-RU')+' '+(new Intl.PluralRules('ru').select(scope)==='one'?'запросу':'запросам')
   const coverage=scope?note('Поиск по '+searchCount+'. Подписки без уведомлений могут отсутствовать.'):''
   return (due?`<div class="bl-duo bl-plans">${headline}${group(schedule)}</div>`:'')+
-    (later.length?group(heading(due?'Позже':'Ближайшие списания')+later.map(line).join('')):'')+
-    (undated.length?group(heading('Без даты списания')+note('По письмам пока нельзя определить дату следующей оплаты.')+undated.map(line).join('')):'')+
+    (later.length?group(heading(due?'Позже':'Ближайшие списания')+lines(later,'later')):'')+
+    (undated.length?group(heading('Без даты списания')+note('По письмам пока нельзя определить дату следующей оплаты.')+lines(undated,'undated')):'')+
     history+
-    (past.length?group(heading('Прошлые подписки')+note('В почте сохранились подтверждения. Новых списаний по этим письмам не прогнозируем.')+past.map(line).join('')):'')+
-    (closed.length===all.length?group(heading('Отменённые подписки')+closed.map(line).join('')):
-      closed.length?details('ended','Отменённые подписки',String(closed.length),closed.map(line).join('')):'')+
+    (past.length?group(heading('Прошлые подписки')+note('В почте сохранились подтверждения. Новых списаний по этим письмам не прогнозируем.')+lines(past,'past')):'')+
+    (closed.length===all.length?group(heading('Отменённые подписки')+lines(closed,'closed')):
+      closed.length?details('ended','Отменённые подписки',String(closed.length),lines(closed,'closed')):'')+
     (all.some(p=>management(p,report))?note('Раскройте подписку и нажмите «К отмене», если такая кнопка есть. Подтвердите отмену на сайте сервиса.'):'')+coverage
 }
 

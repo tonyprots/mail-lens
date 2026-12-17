@@ -68,6 +68,8 @@ class Currencies(unittest.TestCase):
             ('Amount paid: GBP20','GBP',2000),
             ('Amount paid: £1,500','GBP',150000),
             ('Montant payé : 45,00 €','EUR',4500),
+            ('Amount paid: €1.234,56','EUR',123456),
+            ('Montant payé : 1.234.567,89 EUR','EUR',123456789),
             ('Paiement accepté. Total payé 27,50 EUR','EUR',2750),
             ('Paiement confirmé. Total 25 €','EUR',2500),
         )
@@ -77,6 +79,18 @@ class Currencies(unittest.TestCase):
                 data=insights.decorate(engine.report([row]),[row])
                 op,=data['operations']
                 self.assertEqual((op['amount'],op['currency'],op['status']),(value,iso,'confirmed'))
+
+    def test_minus_needs_a_reason_to_count_as_a_refund(self):
+        for value in ('−1 500 ₽','-1500 ₽','−€1.234,56','€-1.234,56'):
+            with self.subTest(value=value):
+                row=notice('Операция: '+value,'Электронный чек')
+                op,=insights.decorate(engine.report([row]),[row])['operations']
+                self.assertEqual(op['status'],'review')
+                self.assertIsNone(quote('Итого '+value))
+        refund=notice('Итого −1 500 ₽','Чек возврата')
+        op,=engine.report([refund])['operations']
+        self.assertEqual((op['status'],op['amount']),('confirmed',-150000))
+        self.assertEqual(quote('Total €1.234,56'),(123456,'EUR'))
 
     def test_quotes_alone_are_not_charges(self):
         for label,price,iso in [('Total','GBP 125.00','GBP'),('Price','125 AED','AED')]:

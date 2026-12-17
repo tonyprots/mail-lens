@@ -13,7 +13,7 @@ from .history import inventory, totals, pages
 from .intake import key, InputError
 from .profile import MailProfile, _classify, _stream, _ROLE
 from .yandex import (_READ, _SEARCH, _body, _field, _metadata, _TextUnavailable,
-                     RateLimitError, TemporaryError, YandexError)
+                     RateLimitError, _retry_read, YandexError)
 
 _TRIP = re.compile(r'электронн[ыо].{0,7}билет|авиабилет|\b(?:train tickets?|rail(?:way)? tickets?|boarding cards?|контрольный купон)\b|посадочн|маршрутн.{1,4}квитанц|confirm.{0,8}booking|booking.{0,18}confirm|заброниров|бронировани|бронь|заезд|поезд[акуи]? |рейс|ваучер|регистраци.{1,8}на рейс|flight |boarding pass|e-ticket|поездк[аиу].{0,16}(?:отел|самол|поездом)',re.I)
 _SHOW = re.compile(r'билет|ваша экскурсия|ваша прогулка|на сеанс|экскурси.{0,13}(?:подтвержд|оплачен)|пригласительн|ticket|ваш заказ на (?:спектакль|фильм|концерт)',re.I)
@@ -318,14 +318,8 @@ class _Retry:
         self.api=api
         self.pause=pause
 
-    def _request(self,fn,*args):
-        for delay in (2,5):
-            try:return fn(*args)
-            except TemporaryError:self.pause(delay)
-        return fn(*args)
-
-    def _call(self,*args):return self._request(self.api._call,*args)
-    def _schema(self,name):return self._request(self.api._schema,name)
+    def _call(self,*args):return _retry_read(self.api._call,*args,pause=self.pause)
+    def _schema(self,name):return _retry_read(self.api._schema,name,pause=self.pause)
 
 
 def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscribe=True,
@@ -340,8 +334,10 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     else:checkpoint=None
     folders=inventory(api)
     snapshot=totals(folders)
-    count=sum(f['count'] or 0 for f in folders)
+    unknown=any(f['count'] is None for f in folders)
+    count=0 if unknown else sum(f['count'] for f in folders)
     coverage=dict(examined=0,pages=0,partial=False,total=count)
+    if unknown:coverage['total_unknown']=True
     if full:coverage['unlimited']=True
     else:coverage['body_max']=max_bodies
     reserve=(None if full else min(max_bodies//5,60)) if link and unsubscribe else 0
@@ -371,6 +367,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
         coverage.update(partial=True,interrupted=True)
         if isinstance(error,RateLimitError):coverage['rate_limited']=True
         interrupted=True
+    if progress: progress(dict(coverage,selecting=True))
     rows=[templates.redact_booking(row) for row in unique(rows)]
     coverage['partial'] |= bool(count and count!=len(rows))
     headers_complete=not coverage['partial']
@@ -390,6 +387,10 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     counts={}
     if budget!=0:
         for row,kind in candidates:
+            if 'is_read' not in row:
+                counts['read_status_unknown']=counts.get('read_status_unknown',0)+1
+                coverage['partial']=True
+                continue
             if row.get('is_read') is not True:continue
             # Сначала восстанавливаем все совпадения. Новый обрыв на первом
             # запросе не должен лишить частичный отчёт уже проверенных данных.
@@ -417,7 +418,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
             counts['reading_stopped']=True
             if isinstance(error,RateLimitError):coverage['rate_limited']=True
         coverage.update(counts)
-    if progress: progress(coverage.copy())
+    if progress: progress(dict(coverage,assembling=True))
     # Вторая стадия уточняет суммы по заголовкам, в том числе без загруженного текста.
     # Обе стадии получают одну выборку. Общая статистика по-прежнему учитывает весь ящик.
     # Текст мог выявить медицинское письмо, даже если тема была нейтральной.
@@ -447,6 +448,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
         quota=None if full else min(reserve,max_bodies-coverage.get('body_requests',0))
         options={'checkpoint':checkpoint} if checkpoint else {}
         enrich(api,eligible,answer,quota,notify,known=opt_out,**options)
+        if progress:progress(dict(answer['coverage'],assembling=True))
     if template_counts is not None:
         template_counts.extend(templates.audit(rows,answer))
     if template_hints is not None:

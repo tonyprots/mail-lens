@@ -146,7 +146,11 @@ def _day(text: str, ref: str = "") -> str:
         if wd:
             index = ["пн", "вт", "ср", "чт", "пт", "сб", "вс", "по", "вт", "ср", "че", "пя", "су", "во"].index(wd[1].lower()[:2]) % 7
             for year in (ref_date.year, ref_date.year + 1):
-                candidate = date(year, month, int(m[7]))
+                try:
+                    candidate = date(year, month, int(m[7]))
+                except ValueError:
+                    # 29 февраля может существовать только в следующем году.
+                    continue
                 if candidate.weekday() == index and -2 <= (candidate - ref_date).days <= 365:
                     return candidate.isoformat()
     except (ValueError, KeyError):

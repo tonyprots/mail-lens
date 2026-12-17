@@ -12,7 +12,7 @@ else:
 
 
 def notice(host, subject, body, number=1, day=2):
-    return dict(id=str(84210+number), sender='post@'+host, subject=subject, text=body,
+    return dict(id=str(84210+number), sender='synthetic-post@'+host, subject=subject, text=body,
                 date=f'2026-04-{day:02d}', is_read=True)
 
 
@@ -22,6 +22,51 @@ def payments(*rows):
 
 
 class PaymentNotices(unittest.TestCase):
+    def test_receipt_without_order_requires_a_check_against_the_shop(self):
+        order=notice('vkusvill.ru','Заказ №323307 оплачен','Итого 1000 ₽.')
+        receipt=notice('taxcom.ru','Кассовый чек','Продавец: ВкусВилл\nИтого 1000 ₽.',2)
+        document=dict(receipt,text=receipt['text']+'\nФН: 334517\nФД: 4401')
+        for check in (receipt,document):
+            for rows in permutations((order,check)):
+                ops=payments(*rows)
+                self.assertCountEqual([o['status'] for o in ops],['confirmed','review'])
+                self.assertTrue(all(len(o['sources'])==1 for o in ops))
+            initial=engine.report([check],today='2026-05-01')
+            amended=insights.decorate(initial,[order,check])['operations']
+            self.assertCountEqual([o['status'] for o in amended],['confirmed','review'])
+        other=dict(document,id='88433',text=document['text'].replace('4401','4402'))
+        second=dict(order,id='88434',subject='Заказ №323308 оплачен')
+        for extra in (other,second):
+            self.assertCountEqual([o['status'] for o in payments(order,document,extra)],
+                                  ['confirmed','confirmed','review'])
+        refund=notice('vkusvill.ru','Чек возврата по заказу №323307','Вернули 200 ₽.',3,3)
+        initial=engine.report([order,refund],today='2026-05-01')
+        amended=insights.decorate(initial,[order,refund,document,other])['operations']
+        returned,=[o for o in amended if o['amount']<0]
+        self.assertFalse(returned['refund_of'])
+        for different in (dict(document,text=document['text']+'\nЗаказ №323308'),
+                          dict(document,text=document['text'].replace('ВкусВилл','Лента')),
+                          dict(document,date='2026-04-03')):
+            self.assertEqual([o['status'] for o in payments(order,different)],['confirmed']*2)
+
+    def test_refund_reference_distinguishes_copies_and_partial_refunds(self):
+        order=notice('vkusvill.ru','Заказ №323307 оплачен','Итого 1000 ₽.')
+        refund=notice('vkusvill.ru','Возврат по заказу №323307 выполнен','Вернули 200 ₽.',2,3)
+        first=dict(refund,text=refund['text']+' Номер возврата: 55127')
+        copy=dict(refund,id='88123',date='2026-04-04',text=refund['text']+' ID возврата: 55127')
+        other=dict(refund,id='88124',text=refund['text']+' Возврат №55128')
+        ops=payments(order,first,copy,other)
+        self.assertCountEqual([(o['amount'],len(o['sources'])) for o in ops],
+                              [(100000,1),(-20000,2),(-20000,1)])
+        self.assertTrue(all(o['status']=='confirmed' for o in ops))
+        repeated=dict(refund,id='88125',date='2026-04-05')
+        ops=payments(order,refund,repeated)
+        self.assertCountEqual([(o['status'],o['amount']) for o in ops],
+                              [('confirmed',100000),('confirmed',-20000),('review',-20000)])
+        independent=dict(repeated,text='Вернули 200 ₽. Вторая часть заказа.')
+        self.assertEqual(sum(o['amount'] for o in payments(order,refund,independent)
+                             if o['status']=='confirmed'),60000)
+
     def test_market_group_confirmation_cannot_double_individual_payments(self):
         market='market.yandex.ru'
         first=(market,'Заказ №833550 оплачен','Итого 1100 ₽.')

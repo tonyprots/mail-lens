@@ -266,16 +266,19 @@ export function unsubscribeTargets(report){
 
 // В сохранённой копии нет ссылок. Список источников может быть не по дате.
 function latestIssue(s,sources,links){
-  const sorted=(s.sources||[]).slice().sort((a,b)=>(sources[b]?.date||'').localeCompare(sources[a]?.date||''))
-  const live=sorted.find(ref=>sources[ref]&&typeof links[ref]==='string'&&/^\d{5,23}$/.test(links[ref]))
-  return {ref:live||sorted[0],live}
+  let latest,live
+  for(const key of s.sources||[]){
+    const date=sources[key]?.date||''
+    if(!latest||date>(sources[latest]?.date||''))latest=key
+    if(sources[key]&&typeof links[key]==='string'&&/^\d{5,23}$/.test(links[key])&&
+       (!live||date>sources[live].date))live=key
+  }
+  return {ref:live||latest,live}
 }
 
-export function listsPage(r,d,state={},optOut={},links={}){
+export function listsPage(r,d,state={},optOut={},links={},resultsOnly=false){
   const items=r.lists||[]
   const recent=items.filter(x=>x.recent>0)
-  const total=recent.reduce((v,s)=>v+s.recent,0)
-  const unread=recent.reduce((v,s)=>v+(s.unread||0),0)
   const direct=items.filter(s=>optOut[s.id])
   const groups=[
     ['','За 30 дней',recent],
@@ -288,7 +291,30 @@ export function listsPage(r,d,state={},optOut={},links={}){
   const [scope,,top]=groups.find(([id])=>id===state.scope)||groups[0]
   const all=scope==='all'||scope==='unsubscribe'
   const q=(state.query||'').trim().toLowerCase()
-  const page=q?top.filter(s=>[s.title,r.sources[latestIssue(s,r.sources,links).ref]?.subject,s.kind].join(' ').toLowerCase().includes(q)):top.slice(0,state.limit||20)
+  const limit=state.limit||20
+  const lines=[]
+  for(const s of top){
+    const {ref,live}=latestIssue(s,r.sources,links)
+    const letter=r.sources[ref]||{}
+    if(q&&![s.title,letter.subject,s.kind].join(' ').toLowerCase().includes(q))continue
+    if(lines.length===limit){
+      lines.push('<div class="actions"><button data-act="more-streams">Показать ещё</button></div>')
+      break
+    }
+    const status=d[s.id]?.mark
+    const target=optOut[s.id]
+    const unsubscribe=target?`<button data-act="unsubscribe" data-val="${esc(s.id)}" title="${target.review?'Сначала проверьте сайт рассылки':'Рассылка может отключиться сразу'}">${target.review?'Проверить отписку':'Отписаться ↗'}</button>`:
+      live?`<button data-act="letter" data-val="${esc(ref)}" title="Откроется выпуск в Яндекс Почте. Отписаться можно в самом письме.">Отписаться в Почте</button>`:''
+    lines.push(`<article class="hx-stream">${avatar(s.title,letter.domain)}<div class="hx-stack"><h3>${esc(s.title)}</h3>
+      ${all?s.last||letter.date?`<small>Последнее письмо ${day(s.last||letter.date)}</small>`:'':`<small>${mail(s.recent)}${s.unread?' · непрочитанных '+n(s.unread):''}</small>`}
+      ${ref?`<button class="hx-example" data-act="letter" data-val="${esc(ref)}">${esc(letter.subject||'Посмотреть письмо')}${arrow}</button>`:''}</div>
+      <div class="actions"><button data-act="keep-stream" data-val="${esc(s.id)}" aria-pressed="${status==='keep'}">${status==='keep'?'✓ Оставлено':'Оставить'}</button>
+      ${unsubscribe}</div></article>`)
+  }
+  const results=lines.join('')||'<p>Подходящих выпусков за этот период нет.</p>'
+  if(resultsOnly)return results
+  const total=recent.reduce((v,s)=>v+s.recent,0)
+  const unread=recent.reduce((v,s)=>v+(s.unread||0),0)
   const bars=Array.from({length:30},(_,i)=>recent.reduce((v,s)=>v+(s.daily?.[i]||0),0))
   const max=Math.max(1,...bars)
   const start=new Date(Date.parse(r.asof)-29*86400000).toISOString().slice(0,10)
@@ -300,23 +326,9 @@ export function listsPage(r,d,state={},optOut={},links={}){
   const figure=bars.some(Boolean)?`<figure><svg viewBox="0 0 476 86" role="img" aria-label="Писем от рассылок по дням">${plot}</svg><figcaption class="hx-key"><span>${day(start,true)}</span><span>${day(r.asof,true)}</span></figcaption></figure>`:''
   const hero=total?`<div class="hx-listhead"><div class="hx-stack"><h2>За последние 30 дней</h2><strong class="hx-number">${mail(total)}</strong><p>${pluralize(recent.length,'рассылка','рассылки','рассылок')}${unread?' · непрочитанных писем '+n(unread):''}</p></div>${figure}</div>`:''
   const tabs=groups.map(([key,title])=>`<button data-act="stream-scope" data-val="${key}" aria-pressed="${key===scope}">${title}</button>`).join('')
-  const lines=page.map(s=>{
-    const {ref,live}=latestIssue(s,r.sources,links)
-    const letter=r.sources[ref]||{}
-    const status=d[s.id]?.mark
-    const target=optOut[s.id]
-    const unsubscribe=target?`<button data-act="unsubscribe" data-val="${s.id}" title="${target.review?'Сначала проверьте сайт рассылки':'Рассылка может отключиться сразу'}">${target.review?'Проверить отписку':'Отписаться ↗'}</button>`:
-      live?`<button data-act="letter" data-val="${ref}" title="Откроется выпуск в Яндекс Почте. Отписаться можно в самом письме.">Отписаться в Почте</button>`:''
-    return `<article class="hx-stream">${avatar(s.title,letter.domain)}<div class="hx-stack"><h3>${esc(s.title)}</h3>
-      ${all?s.last||letter.date?`<small>Последнее письмо ${day(s.last||letter.date)}</small>`:'':`<small>${mail(s.recent)}${s.unread?' · непрочитанных '+n(s.unread):''}</small>`}
-      ${ref?`<button class="hx-example" data-act="letter" data-val="${ref}">${esc(letter.subject||'Посмотреть письмо')}${arrow}</button>`:''}</div>
-      <div class="actions"><button data-act="keep-stream" data-val="${s.id}" aria-pressed="${status==='keep'}">${status==='keep'?'✓ Оставлено':'Оставить'}</button>
-      ${unsubscribe}</div></article>`
-  }).join('')
   const hint=direct.length?'<small>Прямая ссылка может сразу отключить рассылку.</small>':''
   return hero+hint+`<div class="hx-listtools">${groups.length>1?`<div class="db-switch">${tabs}</div>`:''}<input id="stream-search" value="${esc(state.query)}" autocomplete="off" spellcheck="false" aria-label="Поиск по рассылкам" type="search" placeholder="Найти рассылку"></div>
-    <div id="streams">${lines||'<p>Подходящих выпусков за этот период нет.</p>'}</div>
-    ${!q&&page.length<top.length?'<div class="actions"><button data-act="more-streams">Показать ещё</button></div>':''}`
+    <div id="streams">${results}</div>`
 }
 export function library(r,state={}){
   const docs=r.documents||[]
@@ -358,5 +370,5 @@ export function library(r,state={}){
   const daysCount=cells.reduce((a,b)=>a+b.days,0)
   const activity=daysCount?`<section class="hx-medcalendar"><div class="row"><h2>Письма по месяцам${state.year?' · '+esc(state.year):' за все годы'}</h2><small>Дней с письмами — ${n(daysCount)}${state.kind?' · '+esc(state.kind):''}${state.attachment?' · Только с вложениями':''}</small></div><div class="hx-medmonths">${months}</div></section>`:''
   const summary=`<div class="row"><h2>${filtered.length===docs.length?'Все письма':mail(filtered.length)}</h2>${state.kind||state.year||state.attachment||state.month?'<button data-act="med-reset">Сбросить фильтры</button>':''}</div>`
-  return cover+plots+activity+summary+(timeline.map(([year,items],i)=>`<details data-id="med-${year}" class="hx-med" ${!i?'open':''}><summary>${year} · ${mail(items.length)}</summary>${items.sort((a,b)=>b.received.localeCompare(a.received)).map(x=>`<div class="hx-doc"><span class="hx-doctitle"><b>${esc(x.title)}</b><small>${day(x.received)}${x.status==='cancelled'?' · Отмена':''}${x.attachment?' · Есть вложение':''}</small></span><button data-act="letter" data-val="${x.sources[0]}">Открыть письмо</button></div>`).join('')}</details>`).join('')||'<p>По этим фильтрам писем нет. Попробуйте выбрать другой год.</p>')
+  return cover+plots+activity+summary+(timeline.map(([year,items],i)=>`<details data-id="med-${year}" class="hx-med" ${!i?'open':''}><summary>${year} · ${mail(items.length)}</summary>${items.sort((a,b)=>b.received.localeCompare(a.received)).map(x=>`<div class="hx-doc"><span class="hx-doctitle"><b>${esc(x.title)}</b><small>${day(x.received)}${x.status==='cancelled'?' · Отмена':''}${x.attachment?' · Есть вложение':''}</small></span><button data-act="letter" data-val="${esc(x.sources[0])}">Открыть письмо</button></div>`).join('')}</details>`).join('')||'<p>По этим фильтрам писем нет. Попробуйте выбрать другой год.</p>')
 }

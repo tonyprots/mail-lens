@@ -140,6 +140,11 @@ class Matching(TestCase):
 
 
 class Subscriptions(TestCase):
+    def test_february_renewal_after_new_year(self):
+        row = mail('a', 'Подписка подключена', 'Следующее списание 29 февраля', day='2023-12-20')
+        plan, = report(row, today='2023-12-22')['subscriptions']
+        self.assertEqual(plan['next_date'], '2024-02-29')
+
     def test_price_change_is_not_immediate_spending(self):
         result = report(
             mail('a', 'Оплата подписки', 'Оплачено 399 ₽. Тариф на месяц. Чек № K-101.', day='2026-10-19'),
