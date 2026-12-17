@@ -12,6 +12,8 @@ _S7 = re.compile(
     r"^(\d\d? [а-яё]+ \d{4}, \d\d?:\d\d)\n([^\n]{2,80})\n(?:Терминал[^\n]*\n)?"
     r"(\d\d? [а-яё]+ \d{4}, \d\d?:\d\d)\n([^\n]{2,80})\n(?:Терминал[^\n]*\n)?S7\n\d{1,4}$", re.M)
 _TRIP = re.compile(r"^.{2,90}? - .{2,90}? \| (\d{1,2} [а-яё]+ \d{4})$", re.M)
+_SEAT_STOP = re.compile(
+    r"[^\d\n]{0,60}(\d\d?:\d\d) (\d\d? [а-яё]{3,8}\.? \d{4}) г\., (.{2,120})", re.I)
 _AIRPORT = re.compile(r"^(\d\d:\d\d) ([A-Z]{3})\b", re.M)
 _TIMETABLE = re.compile(
     r"(?<!\d)([0-2]?\d:[0-5]\d)\b(.{1,144}?)\b([0-2]?\d:[0-5]\d)(?!\d)")
@@ -23,6 +25,15 @@ def _printed_flights(text,ref):
     lines=text.splitlines()
     for i,line in enumerate(lines):
         if not i or len(line)>360:continue
+        # Отдельные строки таблицы с датой, парой кодов и двумя часами.
+        if (i+1 < len(lines) and re.fullmatch(r'[A-Z]{3} *(?:→|[-–—])? *[A-Z]{3}',line)
+                and re.fullmatch(r'\d\d?:\d\d +\d\d?:\d\d',lines[i+1])):
+            codes=airports(line)
+            departure,arrival=map(_clock,lines[i+1].split())
+            day=_day(lines[i-1],ref) if _DAY.fullmatch(lines[i-1]) else ''
+            if (len(codes)==2 and codes[0]!=codes[1] and day and departure and arrival
+                    and 0<=(date.fromisoformat(day)-date.fromisoformat(ref)).days<=410):
+                yield codes[0],codes[1],day,'',departure
         m=_TIMETABLE.search(line)
         if not m or not _clock(m[1]) or not _clock(m[3]):continue
         codes=airports(m[2])
@@ -95,11 +106,33 @@ _TBANK = re.compile(
     r"(\d{1,2} [а-яё]{3,8}\.?, [а-я]{2}) (\d{1,2} [а-яё]{3,8}\.?, [а-я]{2})", re.M)
 
 
+def _seat_itinerary(text,ref):
+    """В подтверждении выбора мест время идёт перед датой и аэропортом."""
+    from .international import personal_field
+    if not (re.match(r'^места подтверждены[!.]?\n',text,re.I) and re.search(r'\bрейс\w*\b',text,re.I)):
+        return
+    lines=text.splitlines()
+    for i,line in enumerate(lines[:-3]):
+        if len(line)>180 or not _PAIR.search(line) or not (pair:=_pair(line,True)):
+            continue
+        start,finish=(_SEAT_STOP.fullmatch(s) for s in lines[i+2:i+4])
+        if not start or not finish or any(personal_field(m[0]) for m in (start,finish)):
+            continue
+        day,end=_day(start[2]),_day(finish[2])
+        if not day or not end or not _clock(start[1]) or not _clock(finish[1]):
+            continue
+        departure=date.fromisoformat(day)
+        if 0<=(departure-date.fromisoformat(ref)).days<=440 and 0<=(date.fromisoformat(end)-departure).days<=2:
+            yield (*pair,day,end,_clock(start[1]))
+
+
 def _special(text: str, kind: str, ref: str, vendor: str):
     if vendor in {'turkishairlines.com','flypgs.com','e-flypgs.com','belgiantrain.be','eurostar.com','flixbus.com'}:
         from .timetable import grid,segments
-        yield from segments(grid(text,ref,airline=kind=='flight',sncb=vendor=='belgiantrain.be'),vendor,ref)
-        return
+        trips=list(segments(grid(text,ref,airline=kind=='flight',sncb=vendor=='belgiantrain.be'),vendor,ref))
+        if trips:
+            yield from trips
+            return
     if kind == "train":
         from .international import endpoint
         for segment in text.split("КОНТРОЛЬНЫЙ КУПОН"):
@@ -127,6 +160,7 @@ def _special(text: str, kind: str, ref: str, vendor: str):
             start = _day(m[4], ref)
             yield _city(m[2], True), _city(m[3], True), start, _day(m[5], start), _clock(m[1])
     if vendor == "trip.com":
+        yield from _seat_itinerary(text,ref)
         for m in _TRIP.finditer(text):
             terminals = _AIRPORT.findall(text[m.end():m.end() + 400])
             if len(terminals) >= 2:

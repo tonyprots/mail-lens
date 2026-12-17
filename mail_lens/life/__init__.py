@@ -6,8 +6,8 @@ from collections import defaultdict
 from datetime import date
 from hashlib import sha256
 
-from .read import LABELS, MODES, Observation, read
-from .postcards import refine
+from .read import LABELS, MODES, Observation
+from .postcards import observations
 from .international import city_key, property_name
 
 
@@ -89,6 +89,13 @@ def _update(item: dict, o: Observation):
                        ("date", o.day), ("time", o.time), ("end", o.end), ("order", o.order)):
         if not value:
             continue
+        if key == 'title' and o.kind == 'hotel' and item[key]:
+            # Подпись города из ваучера уступает названию из подтверждения.
+            if value.startswith('Проживание ·'):
+                continue
+            if item[key].startswith('Проживание ·'):
+                item[key] = value
+                continue
         if o.action == "changed" or not item[key] or item[key] == LABELS[o.kind]:
             item[key] = value
         elif value.casefold() != item[key].casefold():
@@ -266,7 +273,7 @@ def _trips(events: list[dict]) -> list[dict]:
 
 def analyze(messages: list[dict]) -> dict:
     """Собрать историю заново из писем, выбранных пользователем для разбора."""
-    events = _events([item for message in messages for item in refine(message, read(message))])
+    events = _events([item for message in messages for item in observations(message)])
     from .fares import quote,attach_quotes
     from .providers import travel_provider
     from .read import _vendor

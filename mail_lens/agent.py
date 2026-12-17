@@ -13,7 +13,52 @@ from .mailbox import scan
 from .server import prompt_connection
 from .standalone import _private_folder, check_destination, save_report, write_new_file
 from . import templates
-from .yandex import YandexError, CertificateError, RateLimitError, TemporaryError, mail_session
+from .yandex import YandexError, CertificateError, failure_code, mail_session
+
+
+_REASONS = {
+    'rate_limited': 'Яндекс временно ограничил запросы. Дождитесь восстановления квоты.',
+    'access_denied': 'Почта отклонила доступ. Проверьте ящик и права на чтение.',
+    'certificate_failed': CertificateError.message,
+    'connection_failed': 'Связь с Почтой прервалась. Проверьте подключение к интернету.',
+    'schema_failed': 'Формат ответа Почты изменился. Проверьте, есть ли обновление программы.',
+    'mail_failed': 'Не удалось получить ответ от Яндекс Почты.',
+    'read_errors': 'Некоторые тексты недоступны.',
+    'read_status_unknown': 'Для части писем неизвестна отметка о прочтении. Их тексты пропущены.',
+    'partial': 'Получена только часть заголовков.',
+    'save_failed': 'Проверьте доступ к папке и свободное место.',
+    'cancelled': 'Сбор остановлен.',
+    'connection_unavailable': 'Проверьте подключение к Яндекс Почте и права на чтение.',
+}
+
+
+def _resume(checkpoint):
+    if not checkpoint or not checkpoint.index:
+        return 'none'
+    return 'limited' if checkpoint.limited else 'resume'
+
+
+def _notice(code, resume, *, coverage=None, progress=False):
+    """Метки и счётчики не содержат полей из писем или ответа сервера."""
+    if coverage is None:
+        print('MAIL_LENS_FAILED', code, resume, file=sys.stderr)
+        print('Отчёт не создан.', _REASONS[code], file=sys.stderr)
+    else:
+        print('MAIL_LENS_PARTIAL', code, resume, file=sys.stderr)
+        print('Сохранён неполный отчёт.', _REASONS[code], file=sys.stderr)
+        if progress:
+            if coverage.get('interrupted'):
+                print('Проверено заголовков —', coverage.get('examined', 0), file=sys.stderr)
+            elif 'body_planned' in coverage:
+                print(f"Обработано текстов — {coverage.get('body_processed', 0)} из {coverage['body_planned']}. "
+                      f"Из них восстановлено — {coverage.get('resumed', 0)}.", file=sys.stderr)
+            if coverage.get('newsletters_planned'):
+                print('Обработано рассылок —', coverage['newsletters_processed'], 'из',
+                      coverage['newsletters_planned'], file=sys.stderr)
+    if resume != 'none':
+        if resume == 'limited':
+            print('Удалось сохранить только часть промежуточных данных.', file=sys.stderr)
+        print('Продолжение доступно с тем же подключением в течение суток с последней записи.', file=sys.stderr)
 
 
 class Progress:
@@ -54,7 +99,7 @@ class Progress:
             total = stats['newsletters_planned']
         elif 'body_planned' in stats:
             stage = 'texts'
-            done = stats.get('resumed', 0) + stats.get('body_requests', 0)
+            done = stats.get('body_processed', stats.get('resumed', 0) + stats.get('body_requests', 0))
             total = stats['body_planned']
         elif stats.get('selecting') or 'priority_searches' in stats:
             stage = 'select'
@@ -146,17 +191,19 @@ def _connection(texts, allow_prompt, choose_account):
 
 def run(texts: int | None, output: Path | None, *, open_browser: bool, audit_templates: bool = False,
         allow_prompt: bool = False, choose_account: bool = False, template_hints: bool = True,
-        progress: bool = False) -> None:
+        progress: bool = False, supplements=None, attachments: bool = True) -> None:
     """В stdout попадает только путь. Предупреждения и коды проверок идут отдельно."""
     with ExitStack() as cleanup:
         try:
-            _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup, template_hints, progress)
+            _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup,
+                 template_hints, progress, supplements, attachments)
         except KeyboardInterrupt:
             print('Сбор остановлен.', file=sys.stderr)
             raise SystemExit(130) from None
 
 
-def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup, template_hints, progress):
+def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_account, cleanup,
+         template_hints, progress, supplements, attachments):
     counts = []
     hints = set()
     checkpoint = None
@@ -175,10 +222,19 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
     except OSError:
         raise SystemExit('Не удалось проверить сохранение отчёта. Выберите локальную папку с правом записи '
                          'и поддержкой жёстких ссылок. Сбор не начался.') from None
+    options = {'template_counts': counts} if audit_templates else {}
+    if template_hints:
+        options['template_hints'] = hints
+    if not attachments:
+        options['attachments'] = False
+    if supplements is not None:
+        from .supplements import load_supplements
+        try:
+            options['refine_rows'] = load_supplements(supplements)
+        except (InputError, OSError):
+            print('Проверьте файл локальных уточнений. Сбор не начался.', file=sys.stderr)
+            raise SystemExit(1) from None
     try:
-        options = {'template_counts': counts} if audit_templates else {}
-        if template_hints:
-            options['template_hints'] = hints
         with mail_session(_connection(texts, allow_prompt, choose_account)) as client:
             if texts is None:
                 from .checkpoint import Checkpoint
@@ -191,22 +247,21 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
                     options['progress'] = monitor
                 report = scan(client, max_bodies=texts, link=True, unsubscribe=True, **options)
         del client
-    except CertificateError:
-        print(CertificateError.message, file=sys.stderr)
-        raise SystemExit(1) from None
-    except RateLimitError:
-        print('Яндекс временно ограничил запросы. Повторите сбор позже.',file=sys.stderr)
-        raise SystemExit(1) from None
-    except TemporaryError:
-        print('Связь с Почтой прервалась. Повторите сбор, когда связь восстановится.',file=sys.stderr)
-        raise SystemExit(1) from None
-    except (InputError, YandexError):
-        print('Не удалось получить письма. Проверьте доступ к Яндекс Почте и права на чтение.',
-              file=sys.stderr)
+    except KeyboardInterrupt:
+        _notice('cancelled', _resume(checkpoint))
+        raise SystemExit(130) from None
+    except (InputError, YandexError) as error:
+        code = failure_code(error) if isinstance(error, YandexError) else 'connection_unavailable'
+        _notice(code, _resume(checkpoint))
         raise SystemExit(1) from None
     except Exception:
-        print('Не удалось завершить разбор Яндекс Почты.', file=sys.stderr)
+        _notice('mail_failed', _resume(checkpoint))
         raise SystemExit(1) from None
+    coverage = report.get('coverage', {})
+    stopped = coverage.get('interrupted') or coverage.get('reading_stopped')
+    resume = _resume(checkpoint) if stopped else 'none'
+    if stopped:
+        coverage.update(partial=True, resume_available=resume!='none', resume_limited=resume=='limited')
     try:
         if default_folder and _private_folder() != output.parent:
             raise PermissionError
@@ -220,25 +275,20 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
                     raise
                 output = _choose_output(None, audit_templates)
     except FileExistsError:
+        _notice('save_failed', _resume(checkpoint))
         print('Файл уже существует. Выберите другое имя для обзора.', file=sys.stderr)
         raise SystemExit(1) from None
     except Exception:
-        print('Не удалось сохранить обзор. Проверьте доступ к папке и свободное место.', file=sys.stderr)
+        _notice('save_failed', _resume(checkpoint))
         raise SystemExit(1) from None
-    coverage = report.get('coverage', {})
-    stopped = coverage.get('interrupted') or coverage.get('reading_stopped')
-    if coverage.get('rate_limited'):
-        print('Яндекс временно ограничил запросы. Сбор остановлен.', file=sys.stderr)
     if checkpoint:
-        saved = bool(checkpoint.index)
         checkpoint.close(complete=not stopped)
-        if stopped and saved and not checkpoint.failed:
-            print('Чтобы продолжить, запустите сбор с тем же подключением в течение суток.',file=sys.stderr)
     print(path, flush=True)
+    if coverage.get('partial'):
+        code = next((name for name in _REASONS if coverage.get(name)), 'partial')
+        _notice(code, resume, coverage=coverage, progress=progress)
     if coverage.get('template_check_failed'):
         print('Обзор сохранён. Не все форматы удалось проверить.', file=sys.stderr)
-    if coverage.get('read_status_unknown'):
-        print('Для части писем неизвестна отметка о прочтении. Их тексты пропущены.', file=sys.stderr)
     if hints:
         from .template_checks import safe_codes
         codes = safe_codes(hints)
@@ -251,12 +301,13 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
         except Exception:
             print('Обзор сохранён. Не удалось сохранить сводку по шаблонам.', file=sys.stderr)
             raise SystemExit(1) from None
-    if report.get('coverage', {}).get('partial'):
-        print('В обзор попала только часть доступных писем.', file=sys.stderr)
     if open_browser:
+        opened = False
         try:
-            if webbrowser.open(path.as_uri()):
-                return
+            opened = webbrowser.open(path.as_uri())
         except Exception:
             pass
-        print('Обзор сохранён. Откройте HTML-файл в браузере.', file=sys.stderr)
+        if not opened:
+            print('Обзор сохранён. Откройте HTML-файл в браузере.', file=sys.stderr)
+    if stopped:
+        raise SystemExit(3)

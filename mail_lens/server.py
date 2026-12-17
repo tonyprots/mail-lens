@@ -26,6 +26,7 @@ from .yandex import YandexMail, YandexError, mail_session
 
 _ASSETS = {
     'boot.mjs':'text/javascript; charset=utf-8',
+    'corrections.mjs':'text/javascript; charset=utf-8',
     'everyday.mjs':'text/javascript; charset=utf-8','everyday.css':'text/css; charset=utf-8',
     **{f'{name}.{ext}':mime for name in ['journeys','billing','shows','hub','wrapped'] for ext,mime in [
         ('mjs','text/javascript; charset=utf-8'), ('css','text/css; charset=utf-8')]},

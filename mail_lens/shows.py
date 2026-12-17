@@ -9,7 +9,7 @@ from . import admissions, culture, health, newsletters, memberships
 from .admissions import order_in_subject
 from .culture import PROVIDERS as _PROVIDERS
 from .intake import key, text_only
-from .life.read import _clock, _day, _location, _AIRPORTS, _ORDERS
+from .life.read import _clock, _day, _location, _AIRPORTS, _CLOCK, _DAY, _MONTHS, _ORDERS
 from .life.schema_org import facts as structured_facts, Reservation
 from .profile import _classify, _ROLE
 
@@ -471,13 +471,54 @@ def _sections(body):
         yield title,'\n'.join(lines[pos:min(pos+18,end)])
 
 
-def _datetime(chunk,subject,posted):
+def _next_slot(line, following, posted, *, explicit=False):
+    """Короткая дата после названия. Диапазон или несколько сеансов не подходят."""
+    stamp = _DAY.match(line)
+    if not stamp:
+        return '', ''
+    suffix = line[stamp.end():].strip(' ,·')
+    if suffix and not re.fullmatch(r'(?:в )?\d\d?:\d\d',suffix):
+        return '', ''
+    clock = _clock(suffix or following) if suffix or _CLOCK.fullmatch(following) else ''
+    day = _day(line, posted)
+    if not day and stamp[7] and not stamp[9] and (clock or explicit):
+        start = date.fromisoformat(posted)
+        month = _MONTHS.get(stamp[8].casefold()[:3])
+        if month:
+            for year in (start.year, start.year+1):
+                try:
+                    candidate = date(year, month, int(stamp[7]))
+                except ValueError:
+                    continue
+                if 0 <= (candidate-start).days <= 180:
+                    return candidate.isoformat(), clock
+    if day and 0 <= (date.fromisoformat(day)-date.fromisoformat(posted)).days <= 730:
+        return day, clock
+    return '', ''
+
+
+def _datetime(chunk,subject,posted,title=''):
     candidates=[]
-    for line in (subject,*chunk.splitlines()[:24]):
-        if _DEADLINE.search(line) or re.search(r'\b(?:покупк|чек|заказ от|заказ №|(?:дата|время) заказа|оформлен|плат[её]ж|сформирован|правила|отмен|рожден|выдач|приобрет|продан|куплен)',line,re.I):
+    lines=[subject,*chunk.splitlines()[:24]]
+    for i,line in enumerate(lines):
+        if _DEADLINE.search(line) or re.search(r'\b(?:покупк|чек|заказ от|заказ №|(?:дата|время) заказа|оформлен|плат[её]ж|сформирован|правила|отмен|рожден|выдач|выпуск|выписк|приобрет|продан|куплен|issued|printed|purchase|payment)',line,re.I):
             continue
+        following=lines[i+1] if i+1<len(lines) else ''
+        if i and title and title.casefold() in lines[i-1].casefold():
+            day,clock=_next_slot(line,following,posted)
+            if day:
+                candidates.append(day+' '+clock)
+                continue
         if m:=_WHEN.search(line):
-            candidates.append(m[1])
+            value=m[1]
+            if not m.start() and line.casefold().startswith('дата ') and not _DATE.search(value):
+                day,clock=_next_slot(value,following,posted,explicit=True)
+                if day:
+                    candidates.append(day+' '+clock)
+                    continue
+            if _CLOCK.fullmatch(following) and not _clock(value):
+                value+=' '+following
+            candidates.append(value)
             continue
         if not _DATE.search(line):
             continue
@@ -557,7 +598,7 @@ def _indexed_show(body):
     return _name(title),numbers
 
 
-def _row_events(row,mid,older,body,serials=None):
+def _row_events(row,mid,older,body,serials=None,*,file_issued=False):
     from .engine import safe_title
     subject = ' '.join(row.get('subject','').split())[:480]
     if memberships.digital_item(_address(row)[1],memberships.clean(subject+' '+body))[1]=='Кино':
@@ -593,7 +634,7 @@ def _row_events(row,mid,older,body,serials=None):
         if parsed:return parsed
         if specialty in admissions.VENUE_TYPES or not kind_provider and not _CULTURE.search(subject):
             return [],''
-    issued=bool(kind_provider and row.get('attachment') and re.search(r'\bбилеты? на\b',subject,re.I)
+    issued=file_issued or bool(kind_provider and row.get('attachment') and re.search(r'\bбилеты? на\b',subject,re.I)
                 and re.search(r'\b(?:ваш(?:и)? билет|билет\w* (?:в приложении|во вложении)|заказ\w*\s*[№#]|дата (?:начала|события)|начало мероприятия)',body,re.I))
     if _OFFER.search(body[:190]) and not _PERSONALIZED.search(body[:190]):return [],order
     if re.search(r'регистрация подтверждена',subject,re.I) and not (_CULTURE.search(full) or _PERSONALIZED.search(body)):
@@ -613,9 +654,18 @@ def _row_events(row,mid,older,body,serials=None):
         sections=[(timed['title'],body)]
     if not sections and kind_provider and exact:
         title,numbers=_indexed_show(body)
+        if not title:
+            lines=body.splitlines()[:12]
+            for i,line in enumerate(lines[2:],2):
+                if not _CONFIRM.search(lines[i-2]):
+                    continue
+                day,clock=_next_slot(line,lines[i+1] if i+1<len(lines) else '',posted)
+                if day and clock and not admissions.PERSONAL.search(lines[i-1]):
+                    title=admissions._label(lines[i-1],_name)
+                    if title:break
         if title:
             sections=[(title,body)]
-            if serials is not None:serials[mid]=numbers
+            if numbers and serials is not None:serials[mid]=numbers
     if not sections:
         # Не принимаем имя юридического лица или название билетной кассы за название концерта.
         named,_=_headline(body)
@@ -632,7 +682,7 @@ def _row_events(row,mid,older,body,serials=None):
         city,venue,address=split_place(_city(metadata),venue)
         place_tag,place_city=culture.venue_hint(venue)
         city=city or place_city
-        start,time=_datetime(metadata,subject,posted)
+        start,time=_datetime(metadata,subject,posted,title)
         if previous and not body and previous['status'] in ('planned','changed'):
             start=previous['date']
             time=previous['time']
@@ -715,6 +765,67 @@ def _event_reservations(row, mid, brand, ref, facts, cancelled, operator):
             event['ticket_count'] = count
         events.append((event, marker))
     return events
+
+
+def _ticket_documents(row, ref):
+    from .attachments import checked_texts
+    from .life.read import _clean
+    for raw in checked_texts(row.get('_attachment_texts')):
+        text = _ticket_lines(_FOOTER.split(_clean(raw[:12000]), maxsplit=1)[0])
+        if (_BODY_CANCEL.search(text[:600]) or _PENDING.search(text[:300]) or _OFFER.search(text[:250])
+                or admissions.cancelled(text[:600]) or _TRAVEL.search(text[:190])):
+            continue
+        codes = admissions.order_numbers(text)
+        if len(codes) > 1 or ref and codes and admissions.reference(text) != ref:
+            continue
+        yield text
+
+
+def _ticket_files(row, events, documents):
+    """Дополняем выданные билеты только совместимыми полями связанных документов."""
+    details = defaultdict(list)
+    for text in documents:
+        names = {}
+        for name,part in _sections(text):
+            line=part.partition('\n')[0]
+            if (_HEADER.match(line) or _EXTRA_LABEL.match(line)) and admissions._label(name,_name):
+                names[name]=_tag(line)
+        if len(names) > 1:
+            continue
+        title = next(iter(names),'')
+        matches = [e for e in events if not title or not e['specific'] or e['title'].casefold()==title.casefold()]
+        if len(matches) != 1:
+            continue
+        event = matches[0]
+        day, clock = _datetime(text, '', row['date'], title or event['title'])
+        if not day:
+            day, clock = admissions.visit(text, row['date'])
+        if not day or day < row['date'] or day == row['date'] and not _WHEN.search(text):
+            continue
+        if event['date'] and event['date'] != day or event['time'] and clock and event['time'] != clock:
+            continue
+        where = _WHERE.search(text)
+        venue = _name(where[1]) if where and not admissions.PERSONAL.search(where[1]) else ''
+        city = _town(_city(text))
+        city,venue,_ = split_place(city,venue)
+        if any(value and event.get(field) and value.casefold()!=event[field].casefold()
+               for field,value in (('venue',venue),('city',city))):
+            continue
+        details[event['id']].append(dict(date=day,time=clock,city=city,venue=venue,title=title,tag=names.get(title)))
+    for event in events:
+        fields = {k:{d[k] for d in details[event['id']] if d[k]} for k in ('date','time','city','venue','title','tag')}
+        if not fields['date'] or any(len(values)>1 for values in fields.values()):
+            continue
+        if not event['specific'] and fields['title']:
+            event.update(title=fields['title'].pop(), specific=True)
+        if event['show_kind']=='Без категории' and fields['tag']:
+            tag = fields['tag'].pop()
+            event.update(show_kind=tag,kind={'Кино':'cinema','Экскурсии':'excursion'}.get(tag,'culture'))
+        for field in ('date','time','city','venue'):
+            if not event.get(field) and fields[field]:
+                event[field] = fields[field].pop()
+        if event['status']=='review':
+            event.update(status='planned',ticket_file=True)
 
 
 def _complete_schedule(candidates):
@@ -800,9 +911,25 @@ def enhance(report,rows):
                                               date=day, body=bool(row.get('text')))
                 candidates.extend(reservations)
             continue
-        events,order=_row_events(row,mid,previous[mid],body,serials)
+        documents=()
+        if row.get('_attachment_texts') and not admissions.blocked(facts) and not _PENDING.search(body[:300]):
+            documents=tuple(_ticket_documents(row,ref))
+            if not ref:
+                # Номер бывает только на билете. Разные номера не задают общую бронь.
+                refs={code for doc in documents if (code:=admissions.reference(doc))}
+                if len(refs)>1:documents=()
+                elif refs and not admissions.order_numbers(facts,subject):ref=refs.pop()
+        issued=bool(brand) and any(_SOLD.search(doc[:320]) or _ISSUED.search(doc[:320]) for doc in documents)
+        events,order=_row_events(row,mid,previous[mid],body,serials,file_issued=issued)
+        if not events and len(documents)==1 and admissions.visit(documents[0],day)[0]>=day:
+            # У независимой площадки единственная подпись места бывает во вложении.
+            if parsed:=admissions.parse(row,mid,brand,culture.provider(domain)[1],documents[0],_name):
+                events,order=parsed
+                for event in events:event['ticket_file']=True
         if not events:
             continue
+        if documents:
+            _ticket_files(row,events,documents)
         source=report['sources'].setdefault(mid,dict(subject=safe_title(subject),domain=domain,date=day,body=bool(row.get('text'))))
         if ref or order.startswith('copy:'):source['subject']=brand or 'Подтверждение билетов'
         for event in events:
@@ -870,18 +997,10 @@ def enhance(report,rows):
             for prev in previous[mid]:
                 alias[prev['id']].add(x['id'])
     report['events']=sorted(events.values(),key=lambda x:(x.get('date') or x.get('booked',''),x['time'],x['id']))
-    for t in report['trips']:
-        mapped=[]
-        for i in t['events']:
-            if i in events:
-                mapped.append(i)
-            elif len(alias[i])==1:
-                alt=events[next(iter(alias[i]))]
-                if alt['date'] and alt['city'] and t['city'].casefold()==alt['city'].casefold() and t['date']<=alt['date']<=(t['end'] or t['date']):
-                    mapped.append(alt['id'])
-        t['events']=list(dict.fromkeys(mapped))
-        t['sources']=list(dict.fromkeys(s for i in t['events'] for s in events[i]['sources']))
-    report['trips']=[t for t in report['trips'] if t['events']]
+    if report['trips'] and (output or previous):
+        # Теперь известны место и дата даже у билета, которого не было в первой выборке.
+        from .life import _trips
+        report['trips']=_trips(report['events'])
     for op in report['operations']:
         if op.get('event') in events:
             continue

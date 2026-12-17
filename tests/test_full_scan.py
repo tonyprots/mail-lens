@@ -59,6 +59,68 @@ class Inbox:
 
 
 class FullScanTests(unittest.TestCase):
+    def test_confirmed_seats_are_read_only_for_airlines_and_trip_com(self):
+        rows=[header(26001,subject='Места подтверждены',sender='updates@trip.com'),
+              header(26002,subject='МЕСТА ПОДТВЕРЖДЕНЫ!',sender='booking@notice.trip.com'),
+              header(26003,subject='Места подтверждены.',sender='info@airfrance.com'),
+              header(26004,subject='Места подтверждены',sender='notice@trip.com.example'),
+              header(26005,subject='Места подтверждены',sender='updates@trip.com',read=False),
+              header(26006,subject='Re: Места подтверждены',sender='info@airfrance.com'),
+              header(26007,subject='Места подтверждены',sender='updates@booking.com')]
+        api=Inbox(rows,{row['id']:'Подтверждение выбора места' for row in rows[:3]})
+        api.scan(None)
+        self.assertCountEqual(api.read,['26001','26002','26003'])
+        self.assertEqual([mailbox.category(row) for row in rows[:3]],['trips']*3)
+
+    def test_generic_cancellation_notice_precedes_flight_and_uses_verified_text(self):
+        sender='notice@airfrance.com'
+        rows=[header(20001,subject='Your flight ticket. Booking reference: FIK772',sender=sender),
+              header(20002,subject='Оповещение об отмене',sender=sender),
+              header(20003,subject='Бесплатная отмена',sender=sender),
+              header(20004,subject='Отмена вашего путешествия',sender=sender,read=False),
+              header(20005,subject='Оповещение об отмене',sender='friend@example.org'),
+              header(20006,subject='Условия отмены',sender=sender),
+              header(20007,subject='Re: Оповещение об отмене',sender=sender),
+              header(20008,subject='Отмена. Код подтверждения 625413',sender=sender)]
+        api=Inbox(rows,{'20001':'LHR → CDG\nDeparture: 8 May 2026 19:45',
+                        '20002':'Your flight was cancelled. Booking reference: FIK772'})
+        data=api.scan(None)
+        self.assertEqual(api.read,['20002','20001'])
+        event,=data['events']
+        self.assertEqual(event['status'],'cancelled')
+        self.assertEqual(len(event['sources']),2)
+        self.assertFalse(data['trips'])
+
+    def test_cancellation_prioritizes_matching_order_and_keeps_completed_free_cancellation(self):
+        rows=[header(21001,subject='Ваш билет на поезд. Заказ №76544',sender='notice@rzd.ru'),
+              header(21002,subject='Маршрутная квитанция. Заказ №76543',sender='notice@rzd.ru'),
+              header(21003,subject='Отмена заказа №76543',sender='notice@rzd.ru'),
+              header(21004,subject='Ваш билет на поезд. Заказ №76543',sender='notice@tutu.ru')]
+        self.assertEqual([r['id'] for r in mailbox.shortlist(rows,2)],['21003','21002'])
+        for subject in ('Ваша бронь отменена бесплатно','Подтверждение проживания. Бронь №99999',
+                        'Отмена бронирования №99999','Подтверждение заказа №76543',
+                        'Подтверждение. Билет во вложении'):
+            with self.subTest(subject=subject):
+                row=header(21005,subject=subject,sender='notice@booking.com')
+                self.assertEqual(mailbox.category(row),'trips')
+        self.assertEqual(mailbox.category(header(21006,subject='Ваши билеты. Заказ №76543',
+                                                 sender='tickets@afisha.yandex.ru')),'film')
+
+    def test_local_refinement_receives_only_read_candidates_without_medical_messages(self):
+        rows=[header(22001),header(22002,read=False),header(22003),header(22004,subject='Re: Отчёт о поездке')]
+        api=Inbox(rows,{'22001':ride(22001),'22003':'Результаты анализов крови'})
+        seen=[]
+        def refine(eligible):
+            seen.extend(r['id'] for r in eligible)
+            eligible[0]['text']=ride(22001).replace('9 км','15 км')
+            eligible[0]['_supplemented']=True
+        data=mailbox.scan(api,today=DAY,max_bodies=None,refine_rows=refine,pause=lambda _:None)
+        self.assertEqual(seen,['22001'])
+        self.assertEqual(data['coverage']['supplemented_messages'],1)
+        self.assertEqual(data['cityRides'][0]['meters'],15000)
+        mailbox.scan(api,today=DAY,max_bodies=0,refine_rows=refine,pause=lambda _:None)
+        self.assertEqual(seen,['22001'])
+
     def test_extra_checks_cannot_discard_the_scan_or_return_raw_errors(self):
         for stage in ('recover_rows','discover'):
             api=Inbox([header(80000,sender='notify@taxi.yandex.ru')],

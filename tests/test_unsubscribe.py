@@ -5,6 +5,30 @@ from mail_lens.unsubscribe import checked,extract,enrich,reviewed,classify_pairs
 
 
 class LinkTest(unittest.TestCase):
+    def test_fatal_error_stops_requests_without_counting_pending_lists_or_recounting_texts(self):
+        from mail_lens.yandex import RateLimitError
+        class Api:
+            fields=set()
+            def _schema(self,tool):return self
+            def arguments(self,**params):return params
+            def _call(self,tool,args):
+                called.append(args['message'])
+                raise RateLimitError()
+        ids=['12001','12002','12003','12004']
+        refs=[key('mail',mid) for mid in ids]
+        rows=[dict(id=v,is_read=True,subject='Новости',sender='news@site.example') for v in ids]
+        called=[]
+        known={(ids[-1],'site.example'):('https://site.example/unsubscribe','')}
+        summary=dict(mode='general',mailLinks=dict(zip(refs,ids)),sources={ref:dict(domain='site.example') for ref in refs},
+                     lists=[dict(id=ref,sources=[ref]) for ref in refs],coverage={'body_processed':9,'body_requests':7})
+        enrich(Api(),rows,summary,None,known=known)
+        self.assertEqual(called,[ids[0]])
+        self.assertIn(refs[-1],summary['optOut'])
+        usage=summary['coverage']
+        self.assertTrue(usage['rate_limited'] and usage['reading_stopped'] and usage['partial'])
+        self.assertEqual((usage['newsletters_processed'],usage['newsletters_planned']),(1,4))
+        self.assertEqual((usage['body_processed'],usage['body_requests']),(9,8))
+
     def test_external_redirects_and_private_mail_domains_are_rejected(self):
         for x in ('http://site.example/stop','https://not-site.example/stop',
                   'https://site.example.evil.test/stop','https://site.example@evil.test/stop',

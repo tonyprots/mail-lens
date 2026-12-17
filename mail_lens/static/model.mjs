@@ -406,7 +406,9 @@ export function compare(before, after, edits){
   return delta
 }
 
-export const personal = (e,edits) => !['cancelled','review'].includes(e.status)
+// Признак из локальной проекции не может прийти из JSON или сохранённой копии.
+export const excludedLeg = Symbol('excludedLeg')
+export const personal = (e,edits) => !e[excludedLeg]&&!['cancelled','review'].includes(e.status)
   && !['gift','missed'].includes(edits[e.id]?.mark)
 export const leisure = row => ['cinema','excursion','culture'].includes(row.kind)
 export function ticketLetters(r,d={}){

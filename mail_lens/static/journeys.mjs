@@ -3176,7 +3176,7 @@ function undated(report,edits){
   })
   return `<section class="jr-unplaced">${title('Брони и билеты без даты поездки')}${notes('В этих письмах есть направление, но нет точной даты. Они не входят в статистику.')}${items.join('')}</section>`
 }
-function tripIndex(trips,heading){
+function tripIndex(trips,heading,local){
   if(!trips.length)return ''
   const rows=trips.map(t=>{
     const details=t.members.map(e=>`<div class="jr-ticket"><strong>${escape(canonicalTitle(e.title))}</strong>${notes(join([e.boarding?'Посадочный талон':labels[e.kind],e.provider,date(e.date,e.end),e.time]))}${notes(quoteLabel(e))}${evidence(e)}</div>`).join('')
@@ -3185,7 +3185,8 @@ function tripIndex(trips,heading){
     const shared=t.shared_route?notes('На этот маршрут найдено несколько билетов. Они могут относиться к разным пассажирам.'):''
     return `<details data-id="jr-trip-${escape(t.id)}"><summary>
       <span>${escape(t.name)}<small>${escape(join([date(t.date,t.end),[...new Set(t.members.map(e=>labels[e.kind]))].join(', ')]))}</small></span>
-      ${summary?`<b>${escape(summary)}</b>`:''}</summary>${shared}${details}</details>`
+      ${summary?`<b>${escape(summary)}</b>`:''}</summary>${shared}${details}
+      ${local?action('exclude-trip',t.id,'Исключить поездку'):''}</details>`
   })
   const more=rows.length>80?`<details data-id="jr-rest"><summary>Показать остальные · ${n(rows.length-80)}</summary>${rows.slice(80).join('')}</details>`:''
   const hasQuotes=trips.some(t=>t.members.some(e=>quoted(e)))
@@ -3211,7 +3212,7 @@ function hints(report){
     ${groups.map(([year,list])=>`<div class="jr-rank"><span>${year}</span><b>${lettersLabel(total(list))}</b><svg viewBox="0 0 260 5" preserveAspectRatio="none" aria-hidden="true"><rect width="${260*total(list)/max}" height="5" rx="2.5" fill="var(--accent)"/></svg></div>`).join('')}</details>`
 }
 
-export function journeys(report,edits={},selection={}){
+export function journeys(report,edits={},selection={},local=false){
   const {trips,charges}=catalog(report,edits)
   const previous=trips.filter(t=>t.date<=report.asof)
   const upcoming=trips.filter(t=>t.date>report.asof).reverse()
@@ -3238,12 +3239,12 @@ export function journeys(report,edits={},selection={}){
       <div class="jr-latest"><div><small>Последняя поездка по билетам и броням</small><strong>${escape(latestText)}</strong></div>
         ${letter?action('letter',letter,'Открыть письмо'):''}</div>`+
       records(data)+(inPeriod.length>1?monthly(inPeriod,previous):'')+hotels(data,charges)+
-      tripIndex(inPeriod,scope?'Маршруты · '+scope:'Все маршруты')
+      tripIndex(inPeriod,scope?'Маршруты · '+scope:'Все маршруты',local)
   }else if(!upcoming.length&&!undatedRows(report,edits).length&&!hintRows(report).length){
     body=`<section>${title('Нет полных маршрутов')}${notes('Для поездки нужны дата и направление, для отеля — город и обе даты брони. Часть этих данных может быть во вложениях.')}</section>`
   }
   const rest=!year&&!country&&!city
   const next=upcoming.filter(t=>(!year||t.year===year)&&(!country||countryOf(t)===country)&&(!city||t.city===city))
-  return `<div class="jr">${body}${tripIndex(next,'Предстоящие поездки')}${rest?undated(report,edits)+hints(report):''}
+  return `<div class="jr">${body}${tripIndex(next,'Предстоящие поездки',local)}${rest?undated(report,edits)+hints(report):''}
     ${hasMap?notes('Год поездки определяем по дате отправления или начала брони. На карте видны города с известными координатами. Контуры — Natural Earth. Координаты — GeoNames, CC BY 4.0.'):''}</div>`
 }

@@ -31,6 +31,7 @@ _MAX_RESPONSE = 2 * 1024 * 1024
 _MAX_PAGES = 200
 _MOSCOW = timezone(timedelta(hours=3))
 _SCHEMA = "Неизвестный формат MCP Почты. Обновите клиент или проверьте список инструментов."
+_ACCESS = "Почта отклонила доступ. Проверьте аккаунт, подписку и токен."
 _LIMIT = "Ответ MCP Почты превысил безопасный размер. Сократите период поиска."
 _QUOTA = "Достигнут лимит запросов Почты. Повторите позже."
 _TEMPORARY = "Не удалось получить ответ от сервера Почты."
@@ -77,6 +78,21 @@ class _ResponseTooLarge(YandexError):
     """Лимит ответа одинаков для списка писем и одного текста."""
 
 
+def failure_code(error):
+    """В отчёт и журнал попадает только категория, даже при незнакомом ответе сервера."""
+    if isinstance(error, RateLimitError):
+        return 'rate_limited'
+    if isinstance(error, TemporaryError):
+        return 'connection_failed'
+    if isinstance(error, CertificateError):
+        return 'certificate_failed'
+    if error.args == (_ACCESS,):
+        return 'access_denied'
+    if error.args == (_SCHEMA,):
+        return 'schema_failed'
+    return 'mail_failed'
+
+
 def _tool_error(result, *, body=False):
     # Некоторые отказы сервер передаёт внутри результата инструмента, а не в JSON-RPC.
     # Не возвращаем и не журналируем ни тексты, ни поля ошибок.
@@ -85,7 +101,7 @@ def _tool_error(result, *, body=False):
         raise CertificateError()
     if re.search(r"\b(?:401|403)\b|auth|token|permission|forbidden|access.denied|"
                  r"subscription|\bдоступ|\bправ[ао]|авторизац|токен|подписк", details):
-        raise YandexError("Почта отклонила доступ. Проверьте аккаунт, подписку и токен.")
+        raise YandexError(_ACCESS)
     if re.search(r"\b(?:400|422|3260[0123]|32700)\b|schema|protocol|argument|params|invalid.input|"
                  r"validation|missing.required|unsupported.tool|method.not.found|"
                  r"параметр|аргумент|схем|формат запроса", details):
@@ -224,7 +240,7 @@ class _HTTPS:
             with conn.getresponse() as response:
                 status = response.status
                 if status in (401, 403):
-                    raise YandexError("Почта отклонила доступ. Проверьте аккаунт, подписку и токен.")
+                    raise YandexError(_ACCESS)
                 if status == 429:
                     raise RateLimitError(_QUOTA)
                 if status == 408 or 500 <= status < 600:

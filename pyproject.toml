@@ -42,7 +42,7 @@ mail_lens = [
   "setup.md",
   "static/annual.mjs", "static/app.mjs", "static/art.mjs", "static/billing.css",
   "static/billing.mjs", "static/boot.mjs", "static/brands.mjs", "static/cbr.mjs", "static/cbrdata.mjs", "static/cinema.svg",
-  "static/dashboard.css", "static/dashboard.mjs", "static/everyday.css", "static/everyday.mjs",
+  "static/corrections.mjs", "static/dashboard.css", "static/dashboard.mjs", "static/everyday.css", "static/everyday.mjs",
   "static/exchange.mjs", "static/highlights.mjs", "static/hub.css", "static/hub.mjs", "static/index.html",
   "static/journeys.css", "static/journeys.mjs", "static/kazan.svg", "static/model.mjs",
   "static/moments.mjs", "static/petersburg.svg", "static/recording.mjs", "static/scenes.mjs", "static/sections.css",

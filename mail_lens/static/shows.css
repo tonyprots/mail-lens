@@ -111,6 +111,7 @@
 .sh .sh-extra summary{min-height:44px;color:var(--accent);justify-content:flex-start;gap:12px}
 .sh .sh-extra summary:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .sh .sh-extra[open] .sh-facts{margin-top:12px}
+.sh .sh-extra>button{margin-top:12px}
 .sh .sh-extra .sh-facts div{display:grid;grid-template-columns:1fr;gap:8px}
 .sh .sh-extra dt{color:var(--ink);font-weight:500}
 .sh .sh-line:not([open]) .sh-detail{display:none}

@@ -208,7 +208,39 @@ class AgentStartTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.launch('--agent')
         self.assertIn('сертификат', self.stderr.getvalue())
+        self.assertIn('MAIL_LENS_FAILED certificate_failed none', self.stderr.getvalue())
+        self.assertIn('Отчёт не создан', self.stderr.getvalue())
+        self.assertFalse(self.stdout.getvalue())
         self.save.assert_not_called()
+
+    def test_partial_headers_keep_path_and_stop_even_if_browser_opens(self):
+        self.scan.return_value['coverage'] = dict(interrupted=True,access_denied=True,examined=123)
+        with self.assertRaises(SystemExit) as exc:
+            self.launch('--start','--no-progress')
+        self.assertEqual(exc.exception.code,3)
+        self.assertEqual(self.stdout.getvalue().splitlines(),[str(self.path)])
+        self.assertIn('MAIL_LENS_PARTIAL access_denied none',self.stderr.getvalue())
+        self.assertNotIn('123',self.stderr.getvalue())
+        self.assertNotIn('Отчёт не создан',self.stderr.getvalue())
+        self.open.assert_called_once_with(self.path.as_uri())
+        self.scan.assert_called_once()
+
+    def test_local_copy_is_checked_before_connecting(self):
+        with patch('mail_lens.supplements.load_supplements',side_effect=InputError(_PRIVATE)), \
+                self.assertRaises(SystemExit):
+            self.launch('--start','--supplements','copy.eml')
+        self.connect.assert_not_called()
+        self.scan.assert_not_called()
+        self.assertIn('файл локальных уточнений',self.stderr.getvalue())
+        self.assertNotIn('права на чтение',self.stderr.getvalue())
+
+    def test_attachment_options_are_forwarded_to_scan(self):
+        self.launch('--agent','--no-attachments')
+        self.assertIs(self.scan.call_args.kwargs['attachments'],False)
+        with patch('mail_lens.supplements.load_supplements') as load:
+            self.launch('--agent','--supplements','copy.eml')
+        load.assert_called_once_with('copy.eml')
+        self.assertIs(self.scan.call_args.kwargs['refine_rows'],load.return_value)
 
     @unittest.skipUnless(os.name == 'posix', 'В Windows для сохранения используется переименование')
     def test_unsupported_output_drive_fails_before_connecting(self):
@@ -394,4 +426,5 @@ class AgentStartTests(unittest.TestCase):
         self.launch('--agent')
         self.assertIn(str(self.path), self.stdout.getvalue())
         self.assertIn('часть', self.stderr.getvalue().lower())
+        self.assertIn('MAIL_LENS_PARTIAL partial none', self.stderr.getvalue())
         self.assertIn('браузер', self.stderr.getvalue().lower())

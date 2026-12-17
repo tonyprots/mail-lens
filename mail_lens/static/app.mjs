@@ -4,11 +4,12 @@ import {newStory,wrapped,bindViewer,information,savePicture,saveMovie,sharePictu
 import {saveSlide} from './slidepng.mjs'
 import {projectURL} from './stamp.mjs'
 import {overview,fitChart} from './dashboard.mjs'
-import {listsPage,library,directory,unsubscribeTargets,sectionsFor,transportTitle} from './hub.mjs'
+import {listsPage,library,directory,unsubscribeTargets,sectionsFor,transportTitle,coverageWarning} from './hub.mjs'
 import {journeys} from './journeys.mjs'
 import {taxiPage,ordersPage} from './everyday.mjs'
 import {billing,billingPeriod,paymentChecks,reminderOn,spendingRows,plans} from './billing.mjs'
-import {shows} from './shows.mjs'
+import {shows,titleOf} from './shows.mjs'
+import {canCorrectDate,corrected,sealCorrections,loadCorrections} from './corrections.mjs'
 import {sectionView} from './sections.mjs'
 import {seal,unseal,maxCopyBytes,VaultError} from './vault.mjs'
 import {categoryOf,nights,renewals,labels,groups,marks,validate,validateCollected,compare,personal,leisure,sum,groupsBy,counted,effective,periods,annual,csv,calendar} from './model.mjs'
@@ -22,6 +23,7 @@ bindViewer(main,{data:()=>deck,state:()=>story})
 let medicalFilter={}
 let billMonth=''
 const embedded = $('#snapshot')
+let original=null,corrections=new Map()
 let key = embedded ? '' : location.hash.slice(1)
 if(!embedded)history.replaceState(null,'','/')
 let restorable=false,lastPing=0,viewTicket='',recovering=false,pendingView=''
@@ -70,7 +72,7 @@ const linkRevoke=external('https://id.yandex.ru/personal/data-access','Отоз�
 const mood = () => report?.demo?'Вымышленный пример':report?.mode==='health'?'Личный раздел':report?'Личная сводка':'Без данных'
 const header = (text='',extras='')=>`<div class="row"><h1>${names[current]}</h1>${extras||`<small>${mood()}</small>`}</div>`
   +(text?`<p class="intro">${text}</p>`:'')
-const empty = text => `<div class="panel"><h2 class="heading">${text}</h2><p>Попробуйте другой период, уточните темы поиска или выберите файлы. Содержимое вложений не учитывается.</p>${actions(go('access','Изменить выборку'))}</div>`
+const empty = text => `<div class="panel"><h2 class="heading">${text}</h2><p>Попробуйте другой период, уточните темы поиска или выберите файлы.</p>${actions(go('access','Изменить выборку'))}</div>`
 
 class UserError extends Error {}
 async function api(action,payload={}){
@@ -169,6 +171,8 @@ function resetContents(){
   story=newStory()
   reviewYear=undefined
   report=null
+  original=null
+  corrections=new Map()
   index=new Map()
   edits={}
   historyStack=[]
@@ -208,6 +212,7 @@ function install(r,decisions={},live=false,verify=validate,ticket=''){
   delete r.optOutReview
   delete r.mailLinks
   report=r
+  if(embedded&&r.mode==='general')original=r
   mode=r.mode
   edits=decisions
   for(const g of groups) for(const row of r[g]) index.set(row.id,{row,group:g})
@@ -283,6 +288,97 @@ function vault(save){
       if(error instanceof UserError)throw error
       if(error instanceof VaultError)throw new UserError(error.message)
       throw new UserError(save?'Не удалось сохранить копию. Обзор и пометки остались в окне.':'Не удалось прочитать файл копии.')
+    }
+  })
+}
+function applyCorrections(next,feedback,focusYear){
+  try{report=corrected(original,next)}catch(err){
+    if(err instanceof VaultError)throw new UserError(err.message)
+    throw err
+  }
+  corrections=next
+  for(const group of ['events','trips']){
+    for(const row of original[group])index.delete(row.id)
+    for(const row of report[group])index.set(row.id,{row,group})
+  }
+  if(focusYear)show={year:focusYear}
+  closeModal()
+  render(true)
+  notice(feedback)
+}
+function fixDate(id){
+  const event=index.get(id)?.row
+  if(!original||!event||!canCorrectDate(event))return
+  ask(event.date?'Исправить дату':'Указать дату',`<p>${esc(titleOf(event))}</p>
+    <label>Дата события<input type="date" id="fix-date" min="0001-01-01" max="9999-12-31" value="${esc(event.date)}"></label>`+
+    note('Итоги пересчитаются. Даты и суммы платежей останутся прежними. Чтобы сохранить изменения после закрытия, скачайте файл в разделе «Мои поправки».'),
+    'Применить',()=>{
+      const value=$('#fix-date').value
+      const next=new Map(corrections)
+      if(!value)throw new UserError('Укажите дату события.')
+      if(original.events.find(e=>e.id===id).date===value)next.delete(id)
+      else next.set(id,{kind:'date',date:value})
+      applyCorrections(next,'Дата события — '+date(value)+'.',value.slice(0,4))
+    })
+}
+function excludeTrip(id){
+  const trip=index.get(id)
+  if(!original||trip?.group!=='trips')return
+  ask('Исключить поездку?',`<p>${esc(trip.row.title)} · ${period(trip.row)}</p>`+
+    note('Эта поездка исчезнет из маршрутов и итогов. Расходы останутся прежними. Брони у перевозчика и в отеле сохранят свой статус.')+
+    note('В разделе «Мои поправки» можно вернуть поездку или сохранить изменения в файл.'),'Исключить',()=>{
+      applyCorrections(new Map(corrections).set(id,{kind:'exclude'}),'Поездка исключена. Вернуть её можно в разделе «Мои поправки».')
+    })
+}
+function showCorrections(){
+  if(!original)return
+  const entries=[...original.events,...original.trips].filter(row=>corrections.has(row.id)).map(row=>{
+    const fix=corrections.get(row.id)
+    const text=fix.kind==='exclude'?'Поездка исключена · '+period(row):date(row.date)+' → '+date(fix.date)
+    return `<div class="row"><div class="fix-summary"><strong>${esc(titleOf(row))}</strong>${note(text)}</div>${btn('undo-fix','Отменить',row.id)}</div>`
+  })
+  closeModal()
+  modal.innerHTML=`<h2 id="modal-heading">Мои поправки</h2>`+
+    (entries.length?'':note('Раскройте билет, чтобы исправить дату события, или маршрут, чтобы исключить поездку из итогов.'))+
+    note('При перезагрузке страницы поправки сбросятся. Чтобы перенести их в другой обзор того же ящика, сохраните зашифрованный файл.')+
+    actions((entries.length?btn('save-fixes','Сохранить в файл','','primary'):'')+btn('open-fixes','Загрузить из файла'))+
+    entries.join('')+actions(btn('back','Закрыть'))
+  modal.showModal()
+}
+function transferCorrections(save){
+  if(!original)return
+  const field=save?note('В файле .lensfix будут поправки и цифровые отпечатки записей. Восстановить пароль нельзя.'):
+    `<label>Файл поправок<input id="fix-file" type="file" accept=".lensfix"></label>
+    <label class="check"><input type="checkbox" id="same-mailbox">Поправки относятся к тому же ящику</label>`+
+      note('Применим только поправки к неизменившимся записям. Поправки в этом окне останутся в силе.')
+  const pass=`<label>Пароль от 12 до 1024 символов<input type="password" id="fix-pass" autocomplete="new-password"></label>`
+  const repeat=save?'<label>Повторите пароль<input type="password" id="fix-repeat" autocomplete="new-password"></label>':''
+  ask(save?'Сохранить поправки':'Загрузить поправки',field+pass+repeat,save?'Зашифровать и скачать':'Применить',async()=>{
+    const active=modalAction
+    const key=$('#fix-pass').value
+    if(save&&key!==$('#fix-repeat').value)throw new UserError('Пароли различаются.')
+    if(!save&&!$('#same-mailbox').checked)throw new UserError('Подтвердите, что это тот же почтовый ящик.')
+    const file=$('#fix-file')?.files[0]
+    if(!save&&(!file||file.size>maxCopyBytes))throw new UserError('Выберите файл .lensfix размером до 16 МБ.')
+    try{
+      if(save){
+        const bytes=await sealCorrections(original,corrections,key)
+        try{
+          if(active!==modalAction)return
+          download(bytes,'mail-lens.lensfix','application/octet-stream')
+          closeModal()
+          notice('Проверьте файл .lensfix в загрузках.')
+        }finally{bytes.fill(0)}
+      }else{
+        const bytes=new Uint8Array(await file.arrayBuffer())
+        if(active!==modalAction)return
+        const result=await loadCorrections(original,corrections,bytes,key)
+        if(active===modalAction)applyCorrections(result.changes,`Добавлено поправок — ${result.added}. Пропущено — ${result.skipped}.`)
+      }
+    }catch(error){
+      if(active!==modalAction)return
+      if(error instanceof VaultError)throw new UserError(error.message)
+      throw error
     }
   })
 }
@@ -505,7 +601,9 @@ function access(){
 function detailCounts(c){
   if(c.detail_linked==null||c.detail_unlinked==null)return []
   return [['Писем для подробного разбора',c.detail_linked+c.detail_unlinked],
-    ['Связаны с карточками',c.detail_linked],['Остались без карточки',c.detail_unlinked]]
+    ['Связаны с карточками',c.detail_linked],['Остались без карточки',c.detail_unlinked],
+    ['Писем с текстом вложений',c.attachment_messages],['Из них дополнены из файла',c.supplemented_messages],
+    ['Писем с недоступными вложениями',c.attachments_missing]].filter(([,n])=>Number.isSafeInteger(n))
 }
 function unknownReadStatus(c){
   return c.read_status_unknown?note('Писем с неизвестным статусом прочтения — '+formatter.format(c.read_status_unknown)+
@@ -555,8 +653,8 @@ function page(){
 
   if(current==='access')return access()
   if(current==='privacy')return privacy()+actions(go('access','Подключить почту или открыть файл')+(report&&report.mode==='general'?go('health','Медицинские письма'):'')+(report?go(mode==='health'?'health':'year','К обзору'):''))
-  if(current==='life')return '<h1>Поездки</h1>'+journeys(report,edits,journey)
-  if(current==='film')return '<h1>Билеты и события</h1>'+shows(report,edits,show)
+  if(current==='life')return '<h1>Поездки</h1>'+journeys(report,edits,journey,!!original)
+  if(current==='film')return '<h1>Билеты и события</h1>'+shows(report,edits,show,!!original)
   if(current==='lists')return '<h1>Рассылки</h1>'+listsPage(report,edits,streams,optOut,links)
   if(current==='subscriptions'||current==='money')return '<h1>'+names[current]+'</h1>'+billing(report,edits,{view:current,year,basis,currency,month:billMonth,...(current==='money'?{category:selection.expense}:selection.plans)})
   if(current==='health'&&report?.mode==='health'){
@@ -598,6 +696,13 @@ function showSources(root){
     }
   }
 }
+function coverageBanner(){
+  const warning=coverageWarning(report?.coverage)
+  if(!warning)return ''
+  const {title,reason,progress,resume}=warning
+  return `<aside role="status" class="coverage-warning"><p><strong>${esc(title)}.</strong> ${esc(reason)}</p>
+    ${progress?`<p>${esc(progress)}</p>`:''}${resume?`<p>${esc(resume)}</p>`:''}</aside>`
+}
 function render(preserve=false){
   const sections=sectionsFor(report,edits)
   const years=reviewYears(report,edits)
@@ -625,13 +730,18 @@ function render(preserve=false){
   else settings?.removeAttribute('aria-current')
   $('#badge').textContent=mood()
   main.dataset.view=current
-  main.innerHTML=page()
+  main.innerHTML=(current==='wrapped'?'':coverageBanner())+page()
   if(current==='wrapped'&&story.id==='stamp')playCard(main,deck,story)
   for(const item of main.querySelectorAll('[data-go],[data-act=wr-jump]')){
     const target=item.dataset.go||item.dataset.val
     if(!['health','access','privacy','test'].includes(target)&&!sections.has(target))item.hidden=true
   }
   if(embedded){
+    if(original&&!nav.querySelector('[data-act=fixes]')){
+      $('.nav-tools').insertAdjacentHTML('afterbegin',`<button type="button" data-act="fixes" aria-haspopup="dialog">
+        <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5l5 5M3 21l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L4 16Z"/></svg>
+        <span>Мои поправки</span></button>`)
+    }
     for(const button of main.querySelectorAll('[data-go=access],[data-act=medical]'))button.remove()
     // В историю вкладки не записываем суммы, запросы поиска или пометки.
     try{history.replaceState({view:current,reviewYear,slide:current==='wrapped'?story.id:null},'')}catch{}
@@ -666,6 +776,9 @@ function navigate(name){
   if(name!=='health')closeLibrary()
   search=''
   render()
+  if(current==='wrapped'&&coverageWarning(report?.coverage)){
+    notice('Итоги неполные. Подробности в разделе «Моя почта».')
+  }
   main.focus({preventScroll:true})
   window.scrollTo(0,0)
 }
@@ -964,6 +1077,18 @@ async function handle(button){
   }
   if(current==='wrapped'&&act?.startsWith('wr-'))return storyAction(act,val)
   switch(act){
+    case 'fix-date':return fixDate(val)
+    case 'exclude-trip':return excludeTrip(val)
+    case 'fixes':return showCorrections()
+    case 'save-fixes':return transferCorrections(true)
+    case 'open-fixes':return transferCorrections(false)
+    case 'undo-fix':{
+      if(!corrections.has(val))return
+      const next=new Map(corrections)
+      next.delete(val)
+      applyCorrections(next,'Поправка отменена.')
+      return showCorrections()
+    }
     case 'theme':{
       const dark=document.documentElement.dataset.theme!=='dark'
       document.documentElement.setAttribute('data-switching','')

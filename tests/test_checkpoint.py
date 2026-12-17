@@ -12,8 +12,8 @@ from mail_lens.checkpoint import Checkpoint
 from mail_lens.finance.receipts import FiscalQR
 from mail_lens.intake import key
 from mail_lens.life.schema_org import Purchase, Reservation
-from mail_lens.yandex import (YandexMail, YandexError, TemporaryError, RateLimitError,
-                              _TextUnavailable, _READ, _LIST, _FOLDERS, _Schema)
+from mail_lens.yandex import (YandexMail, YandexError, TemporaryError, RateLimitError, CertificateError,
+                              _TextUnavailable, _READ, _LIST, _GET, _FOLDERS, _Schema, _ACCESS, _SCHEMA)
 
 DAY = '2026-03-20'
 
@@ -56,6 +56,34 @@ class Client(YandexMail):
 
 
 class NetworkTests(unittest.TestCase):
+    def test_only_safe_stop_reasons_and_finished_bodies_are_reported(self):
+        for error,code,attempts in ((YandexError(_ACCESS),'access_denied',1),
+                                    (YandexError(_SCHEMA),'schema_failed',1),
+                                    (CertificateError(),'certificate_failed',1),
+                                    (RateLimitError(),'rate_limited',1),
+                                    (TemporaryError(),'connection_failed',3),
+                                    (YandexError('PRIVATE_MARKER'),'mail_failed',1)):
+            with self.subTest(code=code):
+                client=Client(failure={'31002':[error]*attempts})
+                usage=client.scan()['coverage']
+                self.assertEqual(client.read,['31001']+['31002']*attempts)
+                self.assertTrue(usage[code] and usage['partial'] and usage['reading_stopped'])
+                self.assertEqual((usage['body_processed'],usage['body_planned']),(1,4))
+                self.assertNotIn('PRIVATE_MARKER',str(usage))
+
+    def test_header_interruption_disables_later_requests(self):
+        def partial(*args):
+            yield [header(31001)],{'cursor':'next'},False
+            raise YandexError(_ACCESS)
+        client=Client()
+        with patch.object(mailbox,'pages',partial):
+            report=client.scan()
+        self.assertFalse(client.read)
+        self.assertFalse(report['profile']['complete'])
+        usage=report['coverage']
+        self.assertTrue(usage['interrupted'] and usage['access_denied'])
+        self.assertEqual(usage['body_processed'],0)
+
     def test_retry_only_the_failed_request_and_never_repeat_quota_or_access_errors(self):
         pauses=[]
         client=Client(failure={'31002':[TemporaryError(),TemporaryError()]})
@@ -78,6 +106,7 @@ class NetworkTests(unittest.TestCase):
         self.assertTrue(data['coverage']['partial'])
         self.assertFalse(data['coverage']['reading_stopped'])
         self.assertEqual(data['coverage']['read_errors'],3)
+        self.assertEqual(data['coverage']['body_processed'],4)
         self.assertEqual(len(data['cityRides']),1)
 
     def test_no_page_cutoff_and_no_empty_loop(self):
@@ -130,12 +159,14 @@ class RestartTests(unittest.TestCase):
         partial=second.scan(cache)
         self.assertEqual(len(partial['cityRides']),2)
         self.assertEqual(second.read,['31000'])
+        self.assertEqual(partial['coverage']['body_processed'],2)
         cache.close()
         third=Client()
         cache=self.open(third)
         data=third.scan(cache)
         self.assertEqual(third.read,['31003','31004'])
         self.assertEqual(data['coverage']['resumed'],2)
+        self.assertEqual(data['coverage']['body_processed'],4)
         self.assertEqual(data['coverage']['bodies'],4)
         self.assertEqual(data['cityRides'],Client().scan()['cityRides'])
         cache.close(complete=True)
@@ -159,7 +190,8 @@ class RestartTests(unittest.TestCase):
 
     def test_fields_and_validated_links_survive_without_storing_headers(self):
         c=Client()
-        row=header(77777,text='Проверочные данные',
+        row=header(77777,text='Проверочные данные',_attachment_texts=('Билет на поезд','Информация о месте'),
+                   _attachment_missing=True,
                    _schema_org=(Purchase('shop.example','key','OrderDelivered',1200),
                                 Reservation('train','booked','ref','','A','B',DAY,'','10:00')),
                    _air_segments=[('AAA','BBB',DAY,'','15:00','booked')],
@@ -173,11 +205,74 @@ class RestartTests(unittest.TestCase):
         cache.close()
         summary=dict(mode='general',coverage={},lists=[dict(id='digest',sources=['one'])])
         ref=key('mail',release['id'])
-        summary.update(mailLinks={ref:release['id']},sources={ref:dict(domain='shop.example')})
-        summary['lists'][0]['sources']=[ref]
-        unsubscribe.enrich(c,[release],summary,None,checkpoint=self.open(c))
+        latest=dict(release,id='88889')
+        new=key('mail',latest['id'])
+        summary.update(mailLinks={new:latest['id'],ref:release['id']},
+                       sources={r:dict(domain='shop.example') for r in (ref,new)})
+        summary['lists'][0]['sources']=[new,ref]
+        unsubscribe.enrich(c,[latest,release],summary,None,checkpoint=self.open(c))
         self.assertFalse(c.read)
+        self.assertEqual(summary['coverage']['resumed_lists'],1)
         self.assertEqual(summary['optOut']['digest'],'https://shop.example/unsubscribe')
+
+    def test_reject_invalid_attachments_without_modifying_other_fields(self):
+        cache=self.open(Client())
+        row=header(31001)
+        for values in (['x']*5,['x'*120001],[3],['Код подтверждения 123456'],'attachment'):
+            cache._save(row,'body',[{'text':'Старый текст','_attachment_texts':values},None])
+            self.assertFalse(cache.restore(row,None))
+            self.assertEqual(row,header(31001))
+        self.assertFalse(cache.index)
+
+    def test_attachments_resume_metadata_without_repeating_the_body(self):
+        class Ticket(Client):
+            def __init__(self):
+                super().__init__(rows=[header(31001,subject='Ваш билет на поезд',sender='notice@rzd.ru',
+                                             attachments_count=1)])
+                self._tools={_GET:True}
+                self.fetched=0
+            def _schema(self,name):
+                return super()._schema(_READ if name==_GET else name)
+            def _call(self,name,args):
+                if name==_GET:
+                    self.fetched+=1
+                    if self.fetched==1:raise RateLimitError()
+                    return dict(message_id='31001',is_read=True,
+                                attachments=[dict(content_type='text/plain',text='Билет на поезд')])
+                return super()._call(name,args)
+        client=Ticket()
+        cache=self.open(client)
+        first=client.scan(cache)['coverage']
+        self.assertTrue(first['reading_stopped'] and first['rate_limited'])
+        self.assertEqual((first['body_processed'],first['attachments_missing']),(1,1))
+        cache.close()
+        cache=self.open(client)
+        again=client.scan(cache)['coverage']
+        self.assertFalse(again['partial'])
+        self.assertEqual((again['resumed'],again['attachment_messages']),(1,1))
+        self.assertNotIn('Билет на поезд'.encode(),cache.path.read_bytes())
+        self.assertEqual(client.scan(cache)['coverage']['attachment_messages'],1)
+        seen=[]
+        mailbox.scan(client,today=DAY,max_bodies=None,attachments=False,pause=lambda _:None,
+                     checkpoint=cache,refine_rows=lambda rows:seen.extend(rows))
+        self.assertNotIn('_attachment_texts',seen[0])
+        self.assertEqual((client.read,client.fetched),(['31001'],2))
+
+    def test_attachment_without_body_retains_unavailable_text_warning(self):
+        class Ticket(Client):
+            def _call(self,name,args):
+                result=super()._call(name,args)
+                if name==_READ:
+                    return dict(message_id='31001',body=None,
+                                attachments=[dict(content_type='text/plain',text='Билет на поезд')])
+                return result
+        client=Ticket(rows=[header(31001,subject='Ваш билет на поезд',sender='notice@rzd.ru')])
+        cache=self.open(client)
+        for result in (client.scan(cache),client.scan(cache)):
+            usage=result['coverage']
+            self.assertEqual((usage['read_errors'],usage['attachment_messages']),(1,1))
+            self.assertTrue(usage['partial'])
+        self.assertEqual(client.read,['31001'])
 
     def test_incompatible_entries_are_reloaded_individually(self):
         client=Client()
@@ -213,12 +308,24 @@ class RestartTests(unittest.TestCase):
         limit=cache.path.stat().st_size
         with patch.object(checkpoint,'_MAX_FILE',limit):
             cache.record_links(header(31001),'https://site.example/unsubscribe','')
+            self.assertTrue(cache.limited)
             cache.close()
             data=client.scan(self.open(client))
             self.assertEqual(cache.path.stat().st_size,limit)
         self.assertEqual(client.read,['31002','31003','31004'])
         self.assertEqual(data['coverage']['resumed'],1)
         self.assertEqual(len(data['cityRides']),4)
+
+    def test_failed_flush_rolls_back_only_the_last_record(self):
+        cache=self.open(Client())
+        cache.record(header(31001,text='Первая запись'),None)
+        before=cache.path.read_bytes()
+        with patch.object(checkpoint.os,'fsync',side_effect=OSError):
+            cache.record(header(31002,text='Вторая запись'),None)
+        self.assertTrue(cache.failed and cache.limited)
+        self.assertEqual(cache.path.read_bytes(),before)
+        self.assertTrue(cache.restore(header(31001),None))
+        self.assertFalse(cache.restore(header(31002),None))
 
     def test_corruption_and_expiration_never_restore_invalid_data(self):
         c=Client()
@@ -267,3 +374,28 @@ class RestartTests(unittest.TestCase):
         self.assertFalse([p for p in self.home.rglob('*.part') if p.stat().st_size])
         self.assertNotIn('Каршеринг',output.getvalue())
         self.assertNotIn('fixtureA',output.getvalue())
+
+    def test_agent_exposes_partial_result_before_exit_then_resumes_on_explicit_run(self):
+        first=Client(failure={'31003':[RateLimitError('PRIVATE_MARKER')]})
+        second=Client()
+        reports=[]
+        stdout,stderr=StringIO(),StringIO()
+        with patch.object(agent,'agent_connection',side_effect=[first,second]) as connect, \
+                patch.object(agent,'scan',side_effect=lambda *a, **kw: mailbox.scan(*a,today=DAY,**kw)), \
+                patch.object(mailbox.time,'sleep'),redirect_stdout(stdout),redirect_stderr(stderr), \
+                patch.object(agent.webbrowser,'open',return_value=True), \
+                patch.object(agent,'save_report',side_effect=lambda r,output: reports.append(r) or output):
+            with self.assertRaises(SystemExit) as exc:agent.run(None,None,open_browser=True,progress=True)
+            self.assertEqual(exc.exception.code,3)
+            connect.assert_called_once_with()
+            usage=reports[0]['coverage']
+            self.assertTrue(usage['resume_available'] and not usage['resume_limited'])
+            self.assertIn('MAIL_LENS_PARTIAL rate_limited resume',stderr.getvalue())
+            self.assertIn('2 из 4',stderr.getvalue())
+            self.assertIn('неполный отчёт',stderr.getvalue())
+            self.assertNotIn('PRIVATE_MARKER',stderr.getvalue())
+            self.assertTrue(stdout.getvalue().strip().endswith('.html'))
+            agent.run(None,None,open_browser=False)
+        self.assertEqual(second.read,['31003','31004'])
+        self.assertEqual(len(reports[1]['cityRides']),4)
+        self.assertFalse([p for p in self.home.rglob('*.part') if p.stat().st_size])

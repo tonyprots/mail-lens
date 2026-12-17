@@ -36,6 +36,8 @@ def main():
     parser.add_argument('--output', metavar='PATH', help='Сохранить обзор в новом файле .html (с --start или --agent)')
     parser.add_argument('--no-open', action='store_true', help='Не открывать готовый обзор (с --start или --agent)')
     parser.add_argument('--no-progress', action='store_true', help='Не сообщать агенту ход долгого сбора')
+    parser.add_argument('--no-attachments', action='store_true', help='Пропустить вложения при полном сборе')
+    parser.add_argument('--supplements', metavar='PATH', help='Дополнить полный сбор вложениями из локального EML или MBOX')
     parser.add_argument('--audit-templates', action='store_true', help='Сохранить рядом с HTML сводку по шаблонам писем (с --start или --agent)')
     parser.add_argument('--no-template-hints',action='store_true',
                         help='Не выводить агенту коды шаблонов для проверки (с --start или --agent)')
@@ -47,6 +49,10 @@ def main():
     if unknown:
         parser.error('Неизвестный параметр. Список доступных параметров приведён в --help.')
     standalone = args.agent or args.start
+    if args.supplements is not None and (not standalone or args.no_attachments or args.texts is not None):
+        parser.error('Для файла с вложениями нужен --start или --agent без --texts и --no-attachments.')
+    if args.no_attachments and not standalone:
+        parser.error('Параметр --no-attachments доступен с --start или --agent.')
     if args.choose_account and not args.start:
         parser.error('Для выбора ящика используйте --start и --choose-account вместе.')
     if args.texts is not None and (args.texts<0 or not (args.claude or standalone)):
@@ -83,7 +89,12 @@ def main():
         output = agent.output_path(args.output)
     except InputError as error:
         parser.error(str(error))
-    agent.run(args.texts, output, open_browser=not args.no_open,
+    options = {}
+    if args.no_attachments:
+        options['attachments'] = False
+    if args.supplements is not None:
+        options['supplements'] = args.supplements
+    agent.run(args.texts, output, open_browser=not args.no_open, **options,
               progress=standalone and not args.no_progress,
               template_hints=standalone and not args.no_template_hints and args.texts!=0,
               audit_templates=args.audit_templates, allow_prompt=direct or args.start,

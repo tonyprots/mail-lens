@@ -1,5 +1,6 @@
 // Из тем билетов извлекаем историю заказов. Только владелец подтверждает визит.
 import {leisure,groupsBy,counted,money} from './model.mjs'
+import {canCorrectDate} from './corrections.mjs'
 
 import {esc as escape} from './model.mjs'
 const dayText=new Intl.DateTimeFormat('ru-RU',{year:'numeric',month:'long',day:'numeric',timeZone:'UTC'})
@@ -65,14 +66,16 @@ export function latestShow(report,edits={}){
   const e=focus(tickets(report,edits).filter(datedTicket),report)
   return e?{title:titleOf(e),caption:caption(e)}:null
 }
-function links(e,d,r){
+const dateButton=(e,local)=>local&&canCorrectDate(e)?button('fix-date',e.id,e.date?'Исправить дату':'Указать дату'):''
+function links(e,d,r,local){
   const letter=e.sources?.find(s=>r.mailLinks?.[s])||e.sources?.[0]
   const restore=['gift','missed'].includes(d[e.id]?.mark)&&e.status!=='cancelled'&&stamp(e)
     ?button('show-restore',e.id,'Вернуть в афишу'):''
   const source=letter?button('letter',letter,'Открыть письмо'):''
-  return source||restore?`<div class="sh-actions">${source}${restore}</div>`:''
+  const fix=dateButton(e,local)
+  return source||restore||fix?`<div class="sh-actions">${source}${restore}${fix}</div>`:''
 }
-function lead(e,d,r,payments){
+function lead(e,d,r,payments,local){
   const title=e.date>r.asof?'Ближайшее событие':e.date===r.asof?'Сегодня':'Прошедшее событие'
   const date=new Date(e.date)
   const details=joined([dateWeekday.format(date),timeOf(e),place(e)||e.provider])
@@ -82,7 +85,7 @@ function lead(e,d,r,payments){
     <div class="sh-ticket-main">${calendar}<div class="sh-info">
       <p>${escape(joined([title,showName(e)&&tag(e)!==unknown?tag(e):'']))}</p>
       <h2>${escape(titleOf(e))}</h2><span>${escape(details)}</span>
-      <details class="sh-extra" data-id="lead-${escape(e.id)}"><summary>Подробнее о билете</summary>${ticketFacts(e,r,payments)}</details>
+      <details class="sh-extra" data-id="lead-${escape(e.id)}"><summary>Подробнее о билете</summary>${ticketFacts(e,r,payments)}${dateButton(e,local)}</details>
     </div></div>
     <div class="sh-stub">${links(e,d,r)}</div>
   </section>`
@@ -193,12 +196,12 @@ function ticketFacts(e,r,payments){
   }
   return `<dl class="sh-facts">${fields.join('')}</dl>`
 }
-function line(e,d,r,payments){
+function line(e,d,r,payments,local){
   const venue=place(e)
   const mark={visited:'Посещение отмечено',star:'В избранном',gift:'Для другого',missed:'Пропущено'}[d[e.id]?.mark]
   const sub=joined([showName(e)&&tag(e)!==unknown?tag(e):'',venue||e.provider,mark])
   return `<details data-id="show-${escape(e.id)}" class="sh-line"><summary><span><strong>${escape(titleOf(e))}</strong>${sub?`<small>${escape(sub)}</small>`:''}</span><span>${escape(format(e))}</span></summary>
-    <div class="sh-detail">${ticketFacts(e,r,payments)}${links(e,d,r)}</div></details>`
+    <div class="sh-detail">${ticketFacts(e,r,payments)}${links(e,d,r,local)}</div></details>`
 }
 function overview(rows,genres,visited,kind,asof){
   const future=rows.filter(e=>e.date>asof).length
@@ -224,11 +227,11 @@ function overview(rows,genres,visited,kind,asof){
     ${status?`<small>${escape(status)}</small>`:''}
   </div>`
 }
-export function shows(report,edits={},selection={}){
+export function shows(report,edits={},selection={},local=false){
   const payments=new Map(groupsBy(counted({operations:report.operations||[]},edits),o=>o.event))
   function journal(rows,key){
     const limit=selection.limits?.[key]||20
-    const lines=rows.slice(0,limit).map(e=>line(e,edits,report,payments)).join('')
+    const lines=rows.slice(0,limit).map(e=>line(e,edits,report,payments,local)).join('')
     const more=limit<rows.length?button('show-more',key,'Показать ещё '+n(Math.min(20,rows.length-limit))):''
     return `<div class="sh-log">${lines}${more}</div>`
   }
@@ -258,7 +261,7 @@ export function shows(report,edits={},selection={}){
     `<div class="sh-pair">${charts[0]}<div class="sh-side">${charts.slice(1).join('')}</div></div>`:
     `<div class="sh-pair">${charts.join('')}</div>`
   return `<div class="sh"><div class="sh-overview">${summary}${byYear(all,year)}</div>
-    ${lead(main,edits,report,payments)}
+    ${lead(main,edits,report,payments,local)}
     ${grid}
     <section class="sh-block"><h2>${escape(joined([kind||'Все билеты',city,weekday>=0?weekdayNames[weekday]:'']))}</h2>${journal(selected,'dated')}</section>
     ${other}${excluded}</div>`

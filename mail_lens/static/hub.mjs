@@ -17,6 +17,41 @@ const money=(v,c)=>v!=null&&c?(v%100?(v/100).toLocaleString('ru-RU',{minimumFrac
 const arrow='<svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4l6 6-6 6"/></svg>'
 const line=(v,max)=>`<svg class="hx-rule" viewBox="0 0 250 6" preserveAspectRatio="none" aria-hidden="true"><rect width="250" height="6" rx="3" fill="var(--track)"/><rect width="${Math.round(250*v/Math.max(1,max))}" height="6" rx="3" fill="currentColor"/></svg>`
 
+export function coverageWarning(c){
+  if(!(c?.partial||c?.interrupted||c?.reading_stopped))return null
+  const reason=[
+    ['rate_limited','Почта временно ограничила число запросов.'],
+    ['access_denied','Почта отказала в доступе.'],
+    ['certificate_failed','Не удалось проверить сертификат Почты.'],
+    ['connection_failed','Соединение с Почтой прервалось.'],
+    ['schema_failed','Формат ответа Почты изменился.'],
+    ['mail_failed','Почта вернула ошибку.'],
+    ['limited','Достигнут лимит выборки.'],
+    ['pagination_unknown','Не удалось проверить, все ли страницы получены.'],
+  ].find(([flag])=>c[flag])?.[1]
+  const title=c.interrupted?'Сбор заголовков прерван':c.reading_stopped?'Чтение писем прервано':'Обзор неполный'
+  const progress=[]
+  const step=(label,done,total)=>{
+    if(Number.isSafeInteger(done)&&Number.isSafeInteger(total)&&total>0)progress.push(label+' — '+n(done)+' из '+n(total))
+  }
+  step('Проверено заголовков',c.examined,c.total)
+  step('Обработано писем',c.body_processed,c.body_planned)
+  step('Обработано выпусков рассылок',c.newsletters_processed,c.newsletters_planned)
+  if(c.body_requests!=null&&c.body_processed==null){
+    progress.push('Запросов текста — '+n(c.body_requests))
+    if(c.body_planned)progress.push('Писем в плане — '+n(c.body_planned))
+  }
+  const reused=(c.resumed||0)+(c.resumed_lists||0)
+  if(reused)progress.push('Из предыдущего запуска — '+n(reused))
+  if(c.read_errors)progress.push('Ошибок чтения — '+n(c.read_errors))
+  if(c.read_status_unknown)progress.push('Пропущено писем с неизвестным статусом прочтения — '+n(c.read_status_unknown))
+  const resume=c.resume_available?
+    'Сбор можно продолжить в течение суток после сохранения. Запустите обзор с тем же подключением. '+
+      (c.resume_limited?'Сохранилась только часть результатов.':'Полученные данные сохранились в зашифрованном файле.'):
+    c.interrupted||c.reading_stopped?'Позже запустите сбор ещё раз.':''
+  return {title,reason:reason||'Часть писем могла не попасть в итоги.',progress:progress.join(' · '),resume}
+}
+
 export function dots(values,asof){
   if(!values?.some(v=>v>0))return ''
   const start=Date.parse(asof)-(values.length-1)*86400000

@@ -9,7 +9,8 @@ import stat
 import struct
 import time
 
-from . import newsletters, sealing, templates
+from . import health, newsletters, ozon, sealing, templates
+from .attachments import checked_texts
 from .finance.receipts import FiscalQR
 from .life.schema_org import Purchase, Reservation
 from .standalone import _private_folder
@@ -53,6 +54,14 @@ def _private_stream(path):
 
 def _fields(row):
     data = {k:row[k] for k in ('text','_air_segments','ozon_ref','ozon_order') if k in row}
+    if row.get('_attachment_texts'):
+        values = row['_attachment_texts']
+        texts = checked_texts(values)
+        if not texts or len(texts)!=len(values) or any(templates._PRIVATE.search(s) for s in texts):
+            raise ValueError
+        data['_attachment_texts'] = texts
+    for flag in ('_attachment_missing','_body_unavailable'):
+        if row.get(flag):data[flag] = True
     if row.get('_schema_org'):
         data['_schema_org'] = [(type(obj).__name__,obj) for obj in row['_schema_org']]
     if row.get('_fiscal_qr'):
@@ -63,9 +72,25 @@ def _fields(row):
 def _restore(data):
     if not isinstance(data,dict) or not isinstance(data.get('text'),str):
         raise ValueError
+    if health.is_health({'text':data['text']}) or templates._PRIVATE.search(data['text']):
+        raise ValueError
     fields = {k:data[k] for k in ('text','ozon_ref','ozon_order') if k in data}
+    if 'ozon_ref' in data and not ozon.valid_ref(data['ozon_ref']):raise ValueError
+    if 'ozon_order' in data and not ozon.valid_order(data['ozon_order']):raise ValueError
+    if '_attachment_texts' in data:
+        texts = checked_texts(data['_attachment_texts'])
+        if not texts or len(texts)!=len(data['_attachment_texts']) or any(templates._PRIVATE.search(s) for s in texts):
+            raise ValueError
+        fields['_attachment_texts'] = texts
+    for flag in ('_attachment_missing','_body_unavailable'):
+        if flag in data:
+            if data[flag] is not True:raise ValueError
+            fields[flag] = True
     if '_air_segments' in data:
-        fields['_air_segments'] = [tuple(leg) for leg in data['_air_segments']]
+        legs = data['_air_segments']
+        if not isinstance(legs,list) or any(not isinstance(leg,list) or len(leg) not in (6,7)
+                or not all(isinstance(s,str) for s in leg) for leg in legs):raise ValueError
+        fields['_air_segments'] = [tuple(leg) for leg in legs]
     if '_schema_org' in data:
         types = {'Reservation':Reservation,'Purchase':Purchase}
         fields['_schema_org'] = tuple(types[name](*args) for name,args in data['_schema_org'])
@@ -84,6 +109,7 @@ class Checkpoint:
         self.stream = None
         self.index = {}
         self.failed = False
+        self.limited = False
         self.path = None
         if not isinstance(client,YandexMail):
             return
@@ -116,13 +142,13 @@ class Checkpoint:
         stream = self.stream
         info = os.fstat(stream.fileno())
         header = stream.read(len(_HEADER)+24)
-        if header and not header.startswith(_HEADER):
+        if header and not header.startswith(_HEADER) and not _HEADER.startswith(header):
             raise ValueError
         if len(header)!=len(_HEADER)+24 or time.time()-info.st_mtime>_DAY:
             stream.seek(0)
             stream.truncate()
             header = _HEADER+os.urandom(24)
-            stream.write(header)
+            if stream.write(header)!=len(header):raise OSError
         self.secret = client.resume_key(b'content'+header)
         # Недописанную последнюю запись перечитаем из Почты.
         while True:
@@ -132,7 +158,9 @@ class Checkpoint:
             marker, size = _ENTRY.unpack(raw)
             if not 28<=size<=_MAX_RECORD or stream.tell()+size>info.st_size:break
             # Не индексируем и не обрезаем хвост большого файла прежней версии.
-            if stream.tell()+size>_MAX_FILE:return
+            if stream.tell()+size>_MAX_FILE:
+                self.limited = True
+                return
             self.index[marker] = (stream.tell(),size)
             stream.seek(size,os.SEEK_CUR)
         if raw:
@@ -152,40 +180,64 @@ class Checkpoint:
             key = hmac.digest(self.secret,b'record'+marker,'sha256')
             return json.loads(sealing.unseal(key,self.stream.read(size)))
         except (OSError,ValueError,RecursionError):
+            self.index.pop(marker,None)
             return None
 
     def _save(self, row, kind, value):
+        if self.failed:return
         marker = self._marker(row,kind)
+        end = None
         try:
             end = self.stream.seek(0,os.SEEK_END)
             available = min(_MAX_RECORD,_MAX_FILE-end-_ENTRY.size)
-            if available<=28:return
+            if available<=28:
+                self.limited = True
+                return
             key = hmac.digest(self.secret,b'record'+marker,'sha256')
             payload = json.dumps(value,ensure_ascii=False,separators=(',',':')).encode()
-            if len(payload)+28>available:return
+            if len(payload)+28>available:
+                self.limited = True
+                return
             protected = sealing.seal(key,payload)
             data = _ENTRY.pack(marker,len(protected))+protected
             if self.stream.write(data)!=len(data):raise OSError
+            os.fsync(self.stream.fileno())
             self.index[marker] = (end+_ENTRY.size,len(protected))
-        except (ValueError,TypeError,OSError):
-            self.failed = True
-            self.close()
+        except (ValueError,TypeError,RecursionError):
+            self.limited = True
+        except OSError:
+            # Не дописываем поверх повреждённого хвоста. Старые записи остаются доступны.
+            self.failed = self.limited = True
+            if end is not None:
+                try:
+                    self.stream.truncate(end)
+                except OSError:
+                    pass
 
     def record(self,row,known):
-        if row.get('medical') or templates._PRIVATE.search(row['text']):return
+        if row.get('medical') or health.is_health(row) or templates._PRIVATE.search(row['text']):
+            self.limited = True
+            return
         domain = newsletters.address(row['sender']).partition('@')[2]
         links = known.get((row['id'],domain)) if known is not None else None
-        self._save(row,'body',[_fields(row),links])
+        try:
+            fields = _fields(row)
+        except (TypeError,ValueError):
+            self.limited = True
+            return
+        self._save(row,'body',[fields,links])
 
     def restore(self,row,known):
         entry = self._lookup(row,'body')
-        if not isinstance(entry,list) or len(entry)!=2:return False
-        data,links = entry
-        if links is not None and not _link_pair(links):return False
+        if entry is None:return False
         try:
+            if not isinstance(entry,list) or len(entry)!=2:raise ValueError
+            data,links = entry
+            if links is not None and not _link_pair(links):raise ValueError
             fields = _restore(data)
         except (TypeError,ValueError,KeyError):
             # Состав полей мог измениться. Заново запросим только это письмо.
+            self.index.pop(self._marker(row,'body'),None)
             return False
         row.update(fields)
         if links and known is not None:
@@ -198,7 +250,9 @@ class Checkpoint:
 
     def links(self,row):
         value = self._lookup(row,'links')
-        return value if _link_pair(value) else None
+        if _link_pair(value):return value
+        if value is not None:self.index.pop(self._marker(row,'links'),None)
+        return None
 
     def close(self, *, complete=False):
         if self.stream is None:return

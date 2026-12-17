@@ -34,13 +34,17 @@ def grid(text,posted,airline=False,*,sncb=False):
     if sncb:
         # У SNCB название станции может идти отдельной строкой после часов.
         text=re.sub(r'(?m)^(\d\d:\d\d)\n(?=[^\d\n])',r'\1 ',text)
-    for i,line in enumerate(text.splitlines()[:300]):
+    lines=text.splitlines()[:300]
+    for i,line in enumerate(lines):
         if len(line)>720 or personal_field(line) or skip_line(line):continue
         dates=[x for m in _DAY.finditer(line) if (x:=_day(line[m.start():m.end()+6],posted)) and x>=posted]
         cities=[place] if sncb and (place:=endpoint(line)) else [_STATIONS[m[1].casefold()] for m in _STATION.finditer(line)]
         if not cities:cities=[name for name,_,_ in locations(line)]
         yield dict(i=i,t=[_clock(m[0]) for m in _CLOCK.finditer(line)],c=cities,
             a=airports(line) if airline else [],
+            flight_date=airline and bool(re.match(r'^flight date[: ]',line,re.I) or
+                i and lines[i-1].casefold()=='flight' and re.match(r'^date[: ]',line,re.I)),
+            connection=airline and bool(re.match(r'^connection time\b',line,re.I)),
             d=dates or (boarding_day(line,posted) if airline else []))
 
 
@@ -66,16 +70,24 @@ def segments(doc,vendor,posted,board=(),kind=''):
                 if values(j,'c')!=b:break
         return
     if vendor not in ('turkishairlines.com','flypgs.com','e-flypgs.com'):return
-    if vendor=='flypgs.com':
+    if vendor in ('flypgs.com','e-flypgs.com'):
         # Уведомление о вылете. Дата, затем по одной строке на аэропорт.
         # Для пересадки без второй даты не восстанавливаем вторую часть.
         for i,x in rows.items():
             days=x.get('d',[])
-            if len(days)!=1 or not valid(days[0]) or 13 not in x.get('g',[]):continue
+            if len(days)!=1 or not valid(days[0]) or not (x.get('flight_date') or 13 in x.get('g',[])):continue
             start,end=values(i+2,'a'),values(i+6,'a')
             clocks,arrive=values(i+4,'t'),values(i+8,'t')
-            if len(start)==len(end)==len(clocks)==len(arrive)==1 and start!=end:
-                yield start[0],end[0],days[0],'',clocks[0]
+            if not (len(start)==len(end)==len(clocks)==len(arrive)==1 and start!=end and clocks[0] and arrive[0]):continue
+            yield start[0],end[0],days[0],'',clocks[0]
+            if not rows.get(i+10,{}).get('connection'):continue
+            onward,dest=values(i+12,'a'),values(i+16,'a')
+            depart,land=values(i+14,'t'),values(i+18,'t')
+            last=rows.get(i+21,{})
+            # Время стыковки сравниваем в одном аэропорту. Через полночь дату не угадываем.
+            if (last.get('flight_date') and last.get('d')==days and onward==end and dest!=end
+                    and len(dest)==len(depart)==len(land)==1 and land[0] and depart[0]>arrive[0]):
+                yield onward[0],dest[0],days[0],days[0],depart[0]
     for i,x in rows.items():
         airports=x.get('a',[])
         if len(airports)!=2 or airports[0]==airports[1]:continue

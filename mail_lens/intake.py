@@ -75,6 +75,10 @@ def normalize(row: dict) -> dict:
     from .finance.receipts import capture_fiscal, FiscalQR
     raw = data['text']
     data['text'] = text_only(raw)
+    if '_attachment_texts' in row:
+        from .attachments import checked_texts
+        if texts := checked_texts(row['_attachment_texts']):
+            data['_attachment_texts'] = texts
     checks = row.get('_fiscal_qr')
     if isinstance(checks, frozenset) and checks and all(isinstance(c, FiscalQR) for c in checks):
         data['_fiscal_qr'] = checks
@@ -111,6 +115,8 @@ def normalize(row: dict) -> dict:
 def _local_id(row):
     """Один ключ во всех разделах для импортированного письма без Message-ID."""
     parts = [row.get(k, '').strip() for k in ('sender', 'date', 'subject', 'text')]
+    if row.get('_attachment_texts'):
+        parts.extend(key('attachment', text) for text in row['_attachment_texts'])
     # У писем без Message-ID текст кнопки часто один и тот же, чеки разные.
     if row.get('_fiscal_qr'):
         return key('receipt', *parts, *sorted(key(c.fn, c.fd, c.fp) for c in row['_fiscal_qr']))
@@ -178,6 +184,9 @@ def _parse_eml(data: bytes, *, batch=False):
         subject += ' [вложение]'
     row = dict(id=str(message.get('message-id', '')), subject=subject, sender=str(message.get('from', '')),
                date=day, text=text)
+    if subject.endswith(' [вложение]'):
+        from .attachments import attach_local
+        attach_local(row, message)
     from .ozon import merchant
     from .finance.receipts import capture_fiscal
     html = message.get_body(preferencelist=('html',))
@@ -225,6 +234,7 @@ def read_local(data: bytes, kind: str, *, batch=False) -> list[dict]:
                 if row.get('_fiscal_qr') and not row.get('text'):
                     row['text'] = row.get('html', '')
             row.pop('_air_segments',None)
+            row.pop('_attachment_texts', None)
             row.pop('_schema_org', None)
             if isinstance(row.get('sender'), str):
                 from .life import air

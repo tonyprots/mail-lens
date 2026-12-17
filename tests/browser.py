@@ -5,6 +5,7 @@ import json
 import sys
 import threading
 import time
+import tempfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -139,6 +140,108 @@ def check_long_lists(page):
     page.click('.sh-line summary')
     assert '540,50 ₽' in ' '.join(page.inner_text('.sh-line[open]').split())
 
+
+def check_corrections(browser,output=None):
+    """В автономном файле видны пропуски. Поправки переживают новый обзор только по согласованию."""
+    from mail_lens.engine import report
+    from mail_lens.standalone import render_html
+    sample=report(demo(2026),today='2026-12-13')
+    sample['coverage'].update(partial=True,reading_stopped=True,rate_limited=True,body_processed=5,
+                              body_planned=21,body_requests=6,resume_available=True,read_errors=1)
+    ticket='event-'+'a'*20
+    sample['events'].append(dict(sample['events'][0],id=ticket,date='',end='',ticket=True,status='review',
+                                 booked='2026-10-10',title='Тестовый билет'))
+    page=browser.new_page(viewport={'width':1390,'height':900},locale='ru-RU',accept_downloads=True)
+    page.set_default_timeout(7000)
+    errors=[]
+    page.on('pageerror',lambda e:errors.append(str(e)))
+    def intercept(route):
+        if route.request.url.startswith(('file:','blob:','data:')):
+            return route.continue_()
+        errors.append('Сетевой запрос из HTML')
+        route.abort()
+    page.route('**/*',intercept)
+    def act(key):
+        page.click(f'[data-act={key}]')
+    def check(view):
+        assert page.evaluate("""()=>{
+            const rects=selector=>[...document.querySelectorAll(selector)].filter(e=>e.offsetHeight).map(e=>e.getBoundingClientRect())
+            const good=nodes=>nodes.every((r,i)=>!i||r.top-nodes[i-1].bottom>=7.99)
+            return document.documentElement.scrollWidth<=innerWidth&&
+                [...document.querySelectorAll('.fix-summary')].every(e=>good(
+                    [...e.children].map(c=>c.getBoundingClientRect())))&&
+                ['main > *','.coverage-warning > p','dialog[open] > *','.nav-tools > *'].every(s=>good(rects(s)))
+        }"""),view
+        if output:page.screenshot(path=str(output/f'corrections-{view}.png'),full_page=True)
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'overview.html'
+            path.write_text(render_html(sample),encoding='utf-8')
+            page.goto(path.as_uri())
+            warning=page.inner_text('.coverage-warning')
+            assert '5 из 21' in warning and 'ограничила' in warning and 'в течение суток' in warning
+            assert page.evaluate("""async()=>{const img=new Image();img.src=document.querySelector('link[rel=icon]').href
+                await img.decode();return img.src.startsWith('data:image/svg+xml')&&img.naturalWidth>0}""")
+            check('warning')
+            page.click('nav [data-go=wrapped]')
+            assert 'неполные' in page.inner_text('#notice') and not page.locator('.coverage-warning').count()
+            page.click('.wr-top [data-act=wr-close]')
+            page.click('nav [data-go=film]')
+            page.click('[data-id=sh-undated]>summary')
+            row=page.locator(f'[data-id=show-{ticket}]')
+            row.locator('summary').click()
+            row.locator('[data-act=fix-date]').click()
+            page.fill('#fix-date','2026-12-24')
+            check('date')
+            act('ok')
+            assert '24' in row.inner_text() and not page.locator('[data-id=sh-undated]').count()
+            page.click('nav [data-go=life]')
+            route=page.locator('.jr-ledger [data-id^=jr-trip-]')
+            assert route.count()==2
+            route.first.locator('summary').click()
+            route.first.locator('[data-act=exclude-trip]').click()
+            act('ok')
+            assert route.count()==1
+            act('fixes')
+            assert page.locator('[data-act=undo-fix]').count()==2
+            check('list')
+            act('save-fixes')
+            for field in ('#fix-pass','#fix-repeat'):page.fill(field,'synthetic-test-password')
+            with page.expect_download() as grab:act('ok')
+            backup=grab.value.path().read_bytes()
+            assert grab.value.suggested_filename.endswith('.lensfix')
+            page.reload()
+            assert page.wait_for_selector('.jr-ledger') and route.count()==2
+            act('fixes')
+            act('open-fixes')
+            page.set_input_files('#fix-file',{'name':'test.lensfix','mimeType':'application/octet-stream','buffer':backup})
+            page.fill('#fix-pass','synthetic-test-password')
+            act('ok')
+            assert 'Подтвердите' in page.inner_text('#problem')
+            page.check('#same-mailbox')
+            act('ok')
+            page.wait_for_selector('dialog[open]',state='hidden')
+            assert route.count()==1 and 'поправок — 2' in page.inner_text('#notice')
+            act('fixes')
+            page.locator('[data-act=undo-fix]').last.click()
+            assert route.count()==2
+            act('back')
+            page.set_viewport_size({'width':320,'height':840})
+            act('theme')
+            page.click('#menu')
+            page.click('nav [data-go=film]')
+            assert not page.locator('[data-id=sh-undated]').count()
+            check('mobile')
+            page.click('#menu')
+            act('fixes')
+            check('mobile-list')
+            act('undo-fix')
+            assert page.locator('[data-id=sh-undated]').count()
+            assert not page.evaluate('localStorage.length||sessionStorage.length')
+            assert not errors,errors[:3]
+    finally:
+        page.close()
+    print('Проверены предупреждение, правки билета и поездки, перенос через .lensfix и отмена',flush=True)
 
 def check_reload(browser):
     """Обновление сохраняет выбор в этой вкладке. Копирование адреса и очистка не возвращают данные."""
@@ -756,6 +859,7 @@ def walkthrough(browser,server,width,output,sweep,*,desktop=False):
                 act('ok')
                 page.wait_for_selector('.db-bars')
                 assert 'только выбранные письма' in page.inner_text('main').lower()
+                assert 'Обзор неполный' in page.inner_text('.coverage-warning')
     assert not errors,errors[:3]
     assert not page.evaluate('localStorage.length||sessionStorage.length')
     page.close()
@@ -775,6 +879,7 @@ def run():
         thread=threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:
+            check_corrections(browser,output)
             check_reload(browser)
             for i,width in enumerate(map(int,args.sizes.split(','))):
                 result+=walkthrough(browser,server,width,output,sweep,desktop=i==0)

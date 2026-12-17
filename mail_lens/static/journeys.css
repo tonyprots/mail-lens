@@ -70,6 +70,7 @@ html[data-theme=dark] .jr{--jr-land:#273b5b;--jr-coast:#435675;--jr-sea:#152135}
 .jr summary:hover{color:var(--accent)}
 .jr .jr-ticket{gap:10px;padding:16px;border-radius:14px;background:var(--bg)}
 .jr-ticket button{background:var(--surface)}
+.jr .jr-ticket+button{margin-top:16px}
 .jr .jr-ticket+.jr-ticket,.jr .jr-note+.jr-ticket{margin-top:16px}
 .jr .jr-hints>*+*{margin-top:16px}
 .jr details:not([open])>:not(summary){display:none}

@@ -1,11 +1,13 @@
 """Структурированные признаки из транспортного подтверждения, без хранения текста."""
 
+from dataclasses import replace
 from datetime import date
 from functools import lru_cache
 import json
 from importlib.resources import files
 import re
 from .read import _DAY, _day, _clock, _clean, _IATA, _action, _vendor, excluded_provider, airline_pass, read, MODES, Observation
+from .providers import DOMAINS
 from . import international
 
 _AIR={
@@ -210,7 +212,6 @@ def refine(message: dict, observations: list[Observation]) -> list[Observation]:
         start=_CODES.get(item.origin,item.origin)
         finish=_CODES.get(item.city,item.city)
         if (start,finish)!=(item.origin,item.city) and start and finish and start!=finish:
-            from dataclasses import replace
             return [replace(item,origin=start,city=finish,title=start+' → '+finish)]
     if item.day and item.city and item.title and (item.end if item.kind=='hotel' else item.origin):
         return observations
@@ -224,3 +225,93 @@ def refine(message: dict, observations: list[Observation]) -> list[Observation]:
         return observations
     return [Observation(item.source,item.posted,item.vendor,item.order,item.kind,item.action,
                         row['title'],row['date'],row['end'],row['city'],row['origin'],row['time'] or item.time)]
+
+
+_STAY_COLUMNS = re.compile(r'(?:заезд|check[ -]?in)(?: *[|/·] *)? *(?:выезд|check[ -]?out)', re.I)
+
+
+def _printed_stay(item, document):
+    """В ваучере подписи обеих дат могут стоять одной строкой над значениями."""
+    lines = document.splitlines()[:80]
+    dates = set()
+    for i, line in enumerate(lines[:-1]):
+        if _STAY_COLUMNS.fullmatch(line):
+            values = _dates(lines[i+1], item.posted)
+            if len(values) == 2:
+                dates.add(tuple(values))
+    start, end = item.day, item.end
+    if len(dates) == 1:
+        arrival, departure = dates.pop()
+        if (start and start != arrival) or (end and end != departure):
+            return None
+        start, end = arrival, departure
+    if not start or not end or not 0 < (date.fromisoformat(end)-date.fromisoformat(start)).days <= 90:
+        return None
+    cities = {name for line in lines[:12] if (name := _towns().get(_canon(line)))}
+    if item.city:
+        cities.add(item.city)
+    if len(cities) != 1:
+        return None
+    city = cities.pop()
+    return replace(item, city=city, day=start, end=end, title=_hotel_title(item.title) or 'Проживание · '+city)
+
+
+def observations(message):
+    """Уточнить маршрут по каждому документу отдельно, без склейки текста и цен."""
+    from ..attachments import checked_texts
+    original = refine(message, read(message))
+    documents = checked_texts(message.get('_attachment_texts'))
+    if not documents or any(item.action not in ('planned','receipt') for item in original):
+        return original
+    vendor, mode = _vendor(message['sender'])
+    if (mode not in MODES | {'hotel'} and vendor not in DOMAINS['']
+            or _action(message['subject'], message['text']) != 'planned'
+            or international.adjustment(message['subject'], message['text'])):
+        return original
+    if message.get('_air_segments') or message.get('_schema_org'):
+        return original
+    from .read import order_references
+    refs = {item.order for item in original if item.order}
+    found = []
+    for raw in documents:
+        document = _clean(raw[:60000])
+        codes = set(order_references(document))
+        if refs and codes and refs.isdisjoint(codes):
+            continue
+        row = dict(message, text=document)
+        for item in refine(row, read(row)):
+            if item.action != 'planned' or item.kind not in MODES | {'hotel'}:
+                continue
+            if item.kind == 'hotel':
+                item = _printed_stay(item, document)
+            if not item or not item.city or not item.day or item.kind in MODES and not item.origin:
+                continue
+            if not 0 <= (date.fromisoformat(item.day)-date.fromisoformat(item.posted)).days <= 440:
+                continue
+            if refs and item.order and item.order not in refs:
+                continue
+            if item not in found:
+                found.append(item)
+    if not found:
+        return original
+    base = [o for o in original if o.action == 'planned']
+    if not base or len(base)==1 and not (base[0].day or base[0].city or base[0].origin):
+        if len({o.kind for o in found}) != 1 or base and base[0].kind != found[0].kind:
+            return original
+        if len(found)>1 and (found[0].kind=='hotel' or len({(o.origin,o.city) for o in found}) != len(found)):
+            return original
+        order = next(iter(refs),'')
+        return [replace(o,order=o.order or order) for o in found]
+    result = []
+    for item in base:
+        matches = [o for o in found if o.kind == item.kind and all(
+            not a or not b or a==b for a,b in ((o.day,item.day),(o.end,item.end),(o.time,item.time),
+                                              (o.origin,item.origin),(o.city,item.city)))]
+        if len(matches) == 1:
+            other = matches[0]
+            specific = item.title and not item.title.startswith('Проживание ·')
+            item = replace(item, title=item.title if specific else other.title, order=item.order or other.order,
+                           origin=item.origin or other.origin, city=item.city or other.city, day=item.day or other.day,
+                           end=item.end or other.end, time=item.time or other.time)
+        result.append(item)
+    return result

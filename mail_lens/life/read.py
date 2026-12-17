@@ -26,7 +26,7 @@ _KINDS = {
 _ORDERS = [
     re.compile(r"(?i:\bрейс(?:а|е)? по заказу) ([A-Z0-9]{6})\b"),
     re.compile(r"(?:\bномер\s+заказа|\bзаказ(?:а|у)?(?:\s+(?:оплачен|подтвержд[её]н))?\s*[№#:]|order\s*(?:id|number|#))[: №#\n]*([A-ZА-Я0-9][A-ZА-Я0-9-]{0,39})(?![\w-])", re.I),
-    re.compile(r"(?:номер (?:подтверждения|(?:вашего )?бронирования)|№ бронирования|код брони(?:рования)?|брон(?:ь|ирование)(?: отеля)?(?: подтверждено)?\s*[№#:]|booking reference|confirmation number|PNR|билет[аы]?\s*№)[: №#\n]*([A-ZА-Я0-9][A-ZА-Я0-9-]{0,39})(?![\w-])", re.I),
+    re.compile(r"(?:номер (?:подтверждения|(?:вашего )?бронирования)|№ бронирования|код брони(?:рования)?|брон(?:ь|и|ировани[ея])(?: отеля)?(?: подтверждено)?\s*[№#:]|booking reference|confirmation number|PNR|билет[аы]?\s*№)[: №#\n]*([A-ZА-Я0-9][A-ZА-Я0-9-]{0,39})(?![\w-])", re.I),
 ]
 _PROMO = re.compile(r"скидк|распродаж|промокод|успейте|билеты от \d|куда поехать|куда сходить|забронируйте|подборк|купите|розыгрыш|напоминаем об оплате|не оплачен|рекомендуем", re.I)
 _PROOF = re.compile(r"\b(?:(?:авиа)?билет\w*|квитанци\w*|ваучер|подтвержд[её]н\w*|оплачен\w*|забронировали|открыта регистрация|посадочный талон|контрольный купон|confirmed|e-ticket|ваш рейс|ваша бронь|ваш заказ)\b", re.I)
@@ -315,6 +315,9 @@ def read(message: dict) -> list[Observation]:
         if culture.provider(vendor)[0] and len(admissions.order_numbers(text,subject))>1:
             order=""
     if provider:kind=international.kind_hint(subject,'') or kind
+    if (vendor=='trip.com' and re.fullmatch(r'места подтверждены[!.]?',subject,re.I)
+            and re.search(r'\bрейс(?:е|ов|ы|ах|ам|ами)?\b',body,re.I)):
+        kind='flight'
     if not kind:kind=international.kind_hint(subject,body)
     travel=provider or kind in MODES|{'hotel'}
     if travel:
