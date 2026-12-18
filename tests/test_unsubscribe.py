@@ -76,6 +76,31 @@ class LinkTest(unittest.TestCase):
         self.assertEqual((usage['newsletters_processed'],usage['newsletters_planned']),(1,4))
         self.assertEqual((usage['body_processed'],usage['body_requests']),(9,8))
 
+    def test_link_outage_keeps_the_finished_report_and_uses_remaining_known_links(self):
+        from unittest.mock import Mock
+        from mail_lens.completion import pause_reason
+        from mail_lens.yandex import TemporaryError
+        ids=['12001','12002','12003','12004']
+        refs=[key('mail',mid) for mid in ids]
+        rows=[dict(id=v,is_read=True,subject='Новости',sender='news@site.example') for v in ids]
+        api=Mock()
+        api._schema.return_value.fields=set()
+        api._call.side_effect=TemporaryError('PRIVATE_MARKER')
+        url='https://site.example/unsubscribe'
+        known={(ids[-1],'site.example'):(url,'')}
+        summary=dict(mode='general',mailLinks=dict(zip(refs,ids)),sources={ref:dict(domain='site.example') for ref in refs},
+                     lists=[dict(id=ref,sources=[ref]) for ref in refs],
+                     coverage=dict(body_processed=9,body_planned=9,bodies=9))
+        enrich(api,rows,summary,None,known=known)
+        usage=summary['coverage']
+        self.assertIsNone(pause_reason(usage))
+        api._call.assert_called_once()
+        self.assertEqual(summary['optOut'],{refs[-1]:url})
+        self.assertEqual((usage['newsletters_processed'],usage['newsletters_checked']),(4,1))
+        self.assertEqual(usage['newsletter_connection_skipped'],3)
+        self.assertEqual(usage.get('read_errors',0),0)
+        self.assertNotIn('PRIVATE_MARKER',str(usage))
+
     def test_external_redirects_and_private_mail_domains_are_rejected(self):
         for x in ('http://site.example/stop','https://not-site.example/stop',
                   'https://site.example.evil.test/stop','https://site.example@evil.test/stop',

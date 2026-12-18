@@ -75,7 +75,7 @@ https://github.com/tonyprots/mail-lens/blob/main/skills/mail-lens/SKILL.md
 
 ## Скачать
 
-[`v0.29.0`](https://github.com/tonyprots/mail-lens/releases/tag/v0.29.0) · [`Python 3.11+`](docs/install.md) · [`MCP Яндекс Почты`](https://yandex.ru/dev/yandex-360/mcp/ru/mail) · [`MIT`](LICENSE)
+[`v0.29.1`](https://github.com/tonyprots/mail-lens/releases/tag/v0.29.1) · [`Python 3.11+`](docs/install.md) · [`MCP Яндекс Почты`](https://yandex.ru/dev/yandex-360/mcp/ru/mail) · [`MIT`](LICENSE)
 
 Агент сам скачает и проверит программу. Для запуска нужен Python 3.11 или новее. Если его нет, агент предложит помочь с установкой.
 
@@ -84,9 +84,9 @@ https://github.com/tonyprots/mail-lens/blob/main/skills/mail-lens/SKILL.md
 
 | Файл | Что с ним делать |
 |---|---|
-| [`mail-lens.pyz`](https://github.com/tonyprots/mail-lens/releases/download/v0.29.0/mail-lens.pyz) | Сохраните программу в удобной папке. Распаковывать её не нужно. |
-| [`sha256-v29.txt`](https://github.com/tonyprots/mail-lens/releases/download/v0.29.0/sha256-v29.txt) | До запуска [сверьте SHA-256](docs/install.md#как-скачать-с-github) со строкой для скачанного файла. |
-| [`mail-lens-0.29.0.zip`](https://github.com/tonyprots/mail-lens/releases/download/v0.29.0/mail-lens-0.29.0.zip) | Исходники, тесты и файлы для [запуска двойным щелчком](docs/install.md#запуск-двойным-щелчком) в macOS и Windows. |
+| [`mail-lens.pyz`](https://github.com/tonyprots/mail-lens/releases/download/v0.29.1/mail-lens.pyz) | Сохраните программу в удобной папке. Распаковывать её не нужно. |
+| [`sha256-v291.txt`](https://github.com/tonyprots/mail-lens/releases/download/v0.29.1/sha256-v291.txt) | До запуска [сверьте SHA-256](docs/install.md#как-скачать-с-github) со строкой для скачанного файла. |
+| [`mail-lens-0.29.1.zip`](https://github.com/tonyprots/mail-lens/releases/download/v0.29.1/mail-lens-0.29.1.zip) | Исходники, тесты и файлы для [запуска двойным щелчком](docs/install.md#запуск-двойным-щелчком) в macOS и Windows. |
 
 [Запуск программы](docs/install.md#как-создать-отчёт-из-терминала) · [Выбор папки или периода](docs/install.md#ручной-режим-с-локальным-сервером)
 

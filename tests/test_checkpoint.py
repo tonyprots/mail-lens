@@ -130,6 +130,20 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(usage['connection_skipped'],1)
         self.assertCountEqual([c.args[0]['id'] for c in checkpoint.record.call_args_list],['31001','31003','31004'])
 
+    def test_independent_failures_do_not_become_an_outage_in_the_retry_queue(self):
+        for failed in ((2, 6), (2, 8), (2, 4, 6)):
+            with self.subTest(failed=failed):
+                client=Client(rows=[header(31000+n) for n in range(1,9)],
+                              failure={str(31000+n):[TemporaryError()]*20 for n in failed})
+                report=client.scan()
+                usage=report['coverage']
+                self.assertIsNone(mailbox.pause_reason(usage))
+                self.assertEqual((usage['body_processed'],usage['body_planned']),(8,8))
+                self.assertEqual(usage['connection_skipped'],len(failed))
+                self.assertEqual(len(report['cityRides']),8-len(failed))
+                for n in set(range(1,9))-set(failed):
+                    self.assertEqual(client.read.count(str(31000+n)),1)
+
     def test_recovery_continues_the_plan_without_repeating_successes(self):
         client=Client(failure={'31002':[TemporaryError()]*3,'31003':[TemporaryError()]*4})
         waits=[]
@@ -155,6 +169,32 @@ class NetworkTests(unittest.TestCase):
         usage=client.scan()['coverage']
         self.assertEqual((len(client.read),usage['read_errors'],usage['body_processed']),(9,1,1))
         self.assertFalse(usage['reading_stopped'])
+
+    def test_attachment_skip_and_available_files_survive_a_later_quota_pause(self):
+        from unittest.mock import Mock
+        class Ticket(Client):
+            def _schema(self,name):
+                return super()._schema(_READ if name==_GET else name)
+
+            def _call(self,name,args):
+                if name==_GET:raise TemporaryError()
+                result=super()._call(name,args)
+                if name==_READ:
+                    result['attachments']=[dict(content_type='text/plain',text='Билет на поезд'),
+                                           dict(content_type='application/pdf',file_name='unavailable.pdf')]
+                return result
+
+        rows=[header(i,subject='Ваш билет на поезд',sender='notice@rzd.ru') for i in (31001,31002)]
+        client=Ticket(rows=rows,failure={'31002':[RateLimitError(retry_after=601)]})
+        client._tools={_GET:True}
+        cache=Mock(index={1:1})
+        cache.restore.return_value=False
+        report=mailbox.scan(client,today=DAY,max_bodies=None,pause=lambda _:None,
+                            checkpoint=cache,skip_paused_report=True)
+        usage=report['coverage']
+        self.assertEqual(mailbox.pause_reason(usage),'rate_limited')
+        self.assertEqual(cache.record.call_args.args[0]['_attachment_texts'],('Билет на поезд',))
+        self.assertEqual(usage['attachment_connection_skipped'],1)
 
     def test_only_safe_stop_reasons_and_finished_bodies_are_reported(self):
         for error,code,attempts in ((YandexError(_ACCESS),'access_denied',1),
@@ -322,6 +362,34 @@ class RestartTests(unittest.TestCase):
             self.assertFalse(cache.restore(row,None))
             self.assertEqual(row,header(31001))
         self.assertFalse(cache.index)
+
+    def test_unreachable_attachment_keeps_the_body_and_allows_later_reads_and_resume(self):
+        class Ticket(Client):
+            def _schema(self,name):
+                return super()._schema(_READ if name==_GET else name)
+
+            def _call(self,name,args):
+                if name==_GET:
+                    self.metadata_calls+=1
+                    raise TemporaryError('PRIVATE_MARKER')
+                return super()._call(name,args)
+
+        rows=[header(i,subject='Ваш билет на поезд',sender='notice@rzd.ru',
+                     attachments_count=int(i==31003)) for i in range(31001,31005)]
+        client=Ticket(rows=rows)
+        client._tools={_GET:True}
+        client.metadata_calls=0
+        for expected in (0,4):
+            cache=self.open(client)
+            usage=client.scan(cache)['coverage']
+            cache.close()
+            self.assertIsNone(mailbox.pause_reason(usage))
+            self.assertEqual(usage.get('resumed',0),expected)
+            self.assertEqual((usage['body_processed'],usage['bodies'],usage['read_errors']),(4,4,0))
+            self.assertEqual((usage['attachment_connection_skipped'],usage['attachments_missing']),(1,1))
+            self.assertNotIn('PRIVATE_MARKER',str(usage))
+        self.assertEqual(client.metadata_calls,12)
+        self.assertEqual(client.read,['31001','31002','31003','31004'])
 
     def test_attachments_resume_metadata_without_repeating_the_body(self):
         class Ticket(Client):

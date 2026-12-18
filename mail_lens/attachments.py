@@ -278,7 +278,7 @@ def _preferred(documents):
 
 def attach_available(item, raw, *, api=None, meta=None):
     """Вызывается только при полном чтении писем с билетами и бронями."""
-    from .yandex import _GET
+    from .yandex import _GET, TemporaryError
     if (not unread.usable(item) or item.get('sent') or item.get('medical')
             or health.is_health(item)):
         return
@@ -292,9 +292,15 @@ def attach_available(item, raw, *, api=None, meta=None):
     # Счётчик или неполное описание документа иногда есть только в ответе с текстом.
     missing = ((listed and not documents) or (has_files and not files)
                or any(not _source_priority(file, mime) for file, mime in documents))
+    reasons = set()
     if (meta is None and missing
             and _GET in (getattr(api, '_tools', None) or {})):
-        meta = api._call(_GET, api._schema(_GET).arguments(message=item['id']))
+        try:
+            meta = api._call(_GET, api._schema(_GET).arguments(message=item['id']))
+        except TemporaryError:
+            # После повторов используем документы из уже проверенного ответа.
+            # Проверка статуса непрочитанных выполняется отдельно, в unread.fetch.
+            reasons.add('_attachment_connection_skipped')
     if meta is not None:
         extra = _files(meta, item['id'], require_read=True, guarded=guarded)
         if extra is None:
@@ -305,7 +311,6 @@ def attach_available(item, raw, *, api=None, meta=None):
         documents.extend(_documents(extra_files))
         files = files or extra_files
         has_files |= extra_expected
-    reasons = set()
     values = []
     used = []
     for file, mime in _preferred(documents):
@@ -322,9 +327,9 @@ def attach_available(item, raw, *, api=None, meta=None):
         existing = tuple(item.get('_attachment_texts', ()))
         merged = tuple(dict.fromkeys(existing + texts))[:_MAX_FILES]
         item['_attachment_texts'] = checked_texts(merged)
-    if (listed or has_files) and not files and not item.get('_attachment_texts'):
+    if (listed or has_files) and not files and not item.get('_attachment_texts') and not reasons:
         reasons.add(_NO_SOURCE)
-    for flag in (_NO_SOURCE, _NO_READER, _UNAVAILABLE, '_attachment_missing'):
+    for flag in (_NO_SOURCE, _NO_READER, _UNAVAILABLE, '_attachment_missing', '_attachment_connection_skipped'):
         item.pop(flag, None)
     if reasons:
         item['_attachment_missing'] = True

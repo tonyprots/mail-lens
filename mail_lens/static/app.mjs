@@ -623,10 +623,12 @@ function detailCounts(c){
     ['Проверено без отметки о прочтении',c.unread_checked],['Пропущено непрочитанных',c.unread_skipped],
     ['Писем с текстом вложений',c.attachment_messages],['Из них дополнены из файла',c.supplemented_messages],
     ['Писем с недоступными вложениями',c.attachments_missing],
+    ['Писем без сведений о вложениях из-за сбоя связи',c.attachment_connection_skipped],
     ['Почта не передала файл или ссылку',c.attachment_no_source],
     ['Для PDF нужна программа pdftotext',c.attachment_no_reader],
     ['Не удалось прочитать файл',c.attachment_unavailable],
     ['Текстов, пропущенных из-за сбоя связи',c.connection_skipped],
+    ['Пропущено проверок отписки из-за сбоя связи',c.newsletter_connection_skipped],
     ['Текстов, которые не удалось разобрать',c.schema_skipped]].filter(([,n])=>Number.isSafeInteger(n))
 }
 function unknownReadStatus(c){

@@ -507,8 +507,19 @@ class AgentStartTests(unittest.TestCase):
         self.launch('--agent')
         notice=self.stderr.getvalue()
         self.assertIn('MAIL_LENS_PARTIAL connection_skipped none',notice)
+        self.assertIn('MAIL_LENS_SKIPPED body 1',notice.splitlines())
         self.assertIn('сбоя связи',notice)
         self.assertNotIn('прервалась',notice)
+
+    def test_optional_network_skips_only_emit_safe_counts_with_progress(self):
+        self.scan.return_value['coverage']=dict(attachment_connection_skipped=1,
+            newsletter_connection_skipped=3,connection_skipped=_PRIVATE)
+        self.launch('--agent','--no-progress')
+        self.assertFalse(self.stderr.getvalue())
+        self.launch('--agent')
+        self.assertEqual(self.stderr.getvalue().splitlines(),[
+            'MAIL_LENS_SKIPPED attachment 1','MAIL_LENS_SKIPPED newsletter 3'])
+        self.assertEqual(self.stdout.getvalue().splitlines(),[str(self.path)]*2)
 
     def test_read_stop_does_not_claim_newsletter_checks_completed(self):
         stats=dict(reading_stopped=True,body_processed=40,body_planned=240,

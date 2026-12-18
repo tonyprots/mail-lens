@@ -349,6 +349,7 @@ def read_selected(api, plan, progress=None, *, opt_out=None, checkpoint=None,
             if guarded:
                 raw,meta=unread.fetch(api,item,args,stats)
                 if meta is None:
+                    last_failure=None
                     stats['body_processed']+=1
                     continue
             else:
@@ -359,10 +360,11 @@ def read_selected(api, plan, progress=None, *, opt_out=None, checkpoint=None,
                     raw=api._call(_READ,args)
             body=_body(raw,item['id'],item=item)
         except TemporaryError:
-            # Два разных письма подряд указывают на общий сбой связи.
-            if not full or (last_failure is not None and last_failure is not item):
+            # В очередь повторов попадают только проблемные письма. Соседство
+            # в ней ничего не говорит о доступности остальных писем.
+            if not full or (not retry and last_failure=='primary'):
                 raise
-            last_failure=item
+            last_failure='retry' if retry else 'primary'
             if not retry and not (guarded and stats.get('unread_stopped')):
                 deferred.append(item)
                 continue
@@ -850,6 +852,10 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
         coverage.update(counts)
     headers_complete=scan_headers.complete and not scan_headers.remaining
     scan_headers.ids.clear()
+    # Счётчик нужен и при паузе, когда сам отчёт ещё не строится.
+    if full and attachments:
+        skipped=sum(bool(row.get('_attachment_connection_skipped')) for row,_ in candidates)
+        if skipped:coverage['attachment_connection_skipped']=skipped
     # При наличии сохранённых записей агенту достаточно причины паузы и счётчиков.
     # Без них нужен черновик. Прямым вызовам scan оставляем весь результат.
     if full and skip_paused_report and (not checkpoint or checkpoint.index) and pause_reason(coverage):

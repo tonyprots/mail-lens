@@ -269,7 +269,7 @@ def _open_file(path):
         return False
 
 
-def _year_notice(message):
+def _progress_notice(message):
     try:
         sys.stderr.write(message + '\n')
         sys.stderr.flush()
@@ -283,17 +283,17 @@ def _publish_year(report, output, default_folder, open_browser, progress):
             raise PermissionError
         path = save_year_report(report, output)
     except Exception:
-        _year_notice('MAIL_LENS_YEAR_SAVE_FAILED' if progress else
-                     'Не удалось сохранить итоги года отдельно. Сбор продолжается.')
+        _progress_notice('MAIL_LENS_YEAR_SAVE_FAILED' if progress else
+                         'Не удалось сохранить итоги года отдельно. Сбор продолжается.')
         return
     if progress:
-        _year_notice(f'MAIL_LENS_YEAR_FILE {path.name}')
+        _progress_notice(f'MAIL_LENS_YEAR_FILE {path.name}')
     if not open_browser:
         return
 
     def failed():
-        _year_notice('MAIL_LENS_YEAR_OPEN_FAILED' if progress else
-                     f'Откройте «{path.name}» в папке с обзорами.')
+        _progress_notice('MAIL_LENS_YEAR_OPEN_FAILED' if progress else
+                         f'Откройте «{path.name}» в папке с обзорами.')
 
     def launch():
         if not _open_file(path):
@@ -441,6 +441,12 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
         _notice('mail_failed', _resume(checkpoint))
         raise SystemExit(1) from None
     coverage = report.get('coverage', {})
+    if progress:
+        for stage, field in (('body', 'connection_skipped'), ('attachment', 'attachment_connection_skipped'),
+                             ('newsletter', 'newsletter_connection_skipped')):
+            count = coverage.get(field)
+            if type(count) is int and count > 0:
+                _progress_notice(f'MAIL_LENS_SKIPPED {stage} {count}')
     if texts is None and (code := pause_reason(coverage)):
         if monitor:
             monitor.close()

@@ -257,7 +257,7 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
         return
     from .completion import record_failure
     from .yandex import (_READ, _TextUnavailable, _MessageFormat, _AmbiguousItems, _check_message_wrappers,
-                         record_schema_stage, YandexError)
+                         record_schema_stage, TemporaryError, YandexError)
     from .intake import key
     from .insights import _RECEIPT
     links=summary['mailLinks']
@@ -296,6 +296,10 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
                 usage['resumed_lists']=usage.get('resumed_lists',0)+1
             elif usage.get('interrupted') or usage.get('reading_stopped'):
                 continue
+            elif usage.get('newsletter_connection_skipped'):
+                usage['newsletter_connection_skipped']+=1
+                usage['newsletters_processed']+=1
+                continue
             elif budget is not None and budget<=0:
                 usage['newsletters_processed']+=1
                 continue
@@ -332,6 +336,12 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
             usage['read_errors']=usage.get('read_errors',0)+1
             usage['partial']=True
         except YandexError as error:
+            if budget is None and isinstance(error,TemporaryError):
+                # После исчерпания повторов проверяем только уже известные
+                # ссылки. Отсутствие ссылки не отменяет разбор самих писем.
+                usage['newsletter_connection_skipped']=1
+                usage['newsletters_processed']+=1
+                continue
             record_failure(usage,error)
             usage.update(reading_stopped=True,partial=True)
             continue
