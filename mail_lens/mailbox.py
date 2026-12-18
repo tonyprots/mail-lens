@@ -10,12 +10,12 @@ import time
 from . import admissions, health, newsletters, orders, shows, memberships, retail, templates, unread
 from .engine import report, safe_title
 from .finance import city, registrar
-from .completion import pause_reason
+from .completion import pause_reason, record_failure
 from .history import inventory, totals, pages, MissingContinuation, UnconfirmedRange
 from .intake import key, InputError
 from .profile import MailProfile, _classify, _stream, _ROLE
 from .yandex import (_READ, _SEARCH, _body, _field, _metadata, _TextUnavailable, _MessageFormat, _AmbiguousItems,
-                     failure_code, record_schema_stage, _retry_read, TemporaryError, YandexError)
+                     failure_code, record_schema_stage, _retry_read, RateLimitError, TemporaryError, YandexError)
 
 _TRIP = re.compile(r'электронн[ыо].{0,7}билет|авиабилет|\b(?:train tickets?|rail(?:way)? tickets?|boarding cards?|контрольный купон)\b|посадочн|маршрутн.{1,4}квитанц|confirm.{0,8}booking|booking.{0,18}confirm|заброниров|бронировани|бронь|заезд|поезд[акуи]? |рейс|ваучер|регистраци.{1,8}на рейс|flight |boarding pass|e-ticket|поездк[аиу].{0,16}(?:отел|самол|поездом)',re.I)
 _SHOW = re.compile(r'билет|ваша экскурсия|ваша прогулка|на сеанс|экскурси.{0,13}(?:подтвержд|оплачен)|пригласительн|ticket|ваш заказ на (?:спектакль|фильм|концерт)',re.I)
@@ -518,12 +518,13 @@ def assemble(rows, today, analysis, snapshot, complete, *, earliest='', include_
 
 class _Retry:
     """Один канал к Почте. Ожидание ответа уже входит в интервал между запросами."""
-    def __init__(self,api,pause):
+    def __init__(self,api,pause,progress=None):
         self.api=api
         self.pause=pause
+        self.progress=progress
         self.next_call=0.
         self.interval_ms=650
-        self.replies=self.slow_replies=0
+        self.quota_pauses=0
         # Один запас долгих пауз на весь сбор, в том числе для страниц и вложений.
         self.recovery_delays=iter((15,45,120))
 
@@ -536,34 +537,40 @@ class _Retry:
     def _request(self,name,args):
         delay=self.next_call-time.monotonic()
         if delay>0:self.pause(delay)
-        started=time.monotonic()
-        try:
-            result=self.api._call(name,args)
-        except YandexError as error:
-            self.replies=self.slow_replies=0
-            if isinstance(error,TemporaryError):
-                self.interval_ms=1000
-            raise
-        else:
-            # Одна задержка не должна замедлить весь сбор. Оцениваем долю
-            # долгих ответов в каждой группе из 20 последовательных запросов.
-            self.replies+=1
-            if time.monotonic() >= started + 1:
-                self.slow_replies+=1
-            if self.replies==20:
-                if self.slow_replies>=4:
-                    self.interval_ms=min(1000,self.interval_ms+100)
-                elif self.slow_replies<=2:
-                    self.interval_ms=max(400,self.interval_ms-50)
-                self.replies=self.slow_replies=0
-            return result
-        finally:
-            self.next_call=started+self.interval_ms/1000
+        # Скорость ответов не говорит об остатке квоты. Считаем паузу
+        # от начала запроса, чтобы не ждать дополнительно после долгого ответа.
+        self.next_call=time.monotonic()+self.interval_ms/1000
+        return self.api._call(name,args)
 
+    def wait_for_quota(self,error,attempt):
+        """На сбор даём три паузы, из них не больше двух на одну операцию."""
+        self.interval_ms=1000
+        delay=error.retry_after
+        if (not error.retryable or self.quota_pauses>=3 or attempt>=2 or
+                delay is not None and (type(delay) is not int or not 0<=delay<=300)):
+            raise error
+        self.quota_pauses+=1
+        seconds=max((60,120)[attempt],delay or 0)
+        if self.progress:self.progress(dict(quota_wait=seconds))
+        try:
+            self.pause(seconds)
+        finally:
+            if self.progress:self.progress(dict(quota_wait=0))
+
+    def _with_quota(self,fn,*args,**kwargs):
+        attempt=0
+        while True:
+            try:
+                return fn(*args,**kwargs)
+            except RateLimitError as error:
+                self.wait_for_quota(error,attempt)
+                attempt+=1
+
+    # Только unread.fetch может повторить этот запрос после проверки статуса.
     def read_once(self,args):return self._request(_READ,args)
 
     def read_or_defer(self,args):
-        return _retry_read(self._request,_READ,args,pause=self.pause)
+        return self._with_quota(_retry_read,self._request,_READ,args,pause=self.pause)
 
     def _recover(self,fn,*args):
         try:
@@ -577,8 +584,8 @@ class _Retry:
                     continue
             raise
 
-    def _call(self,*args):return self._recover(self._request,*args)
-    def _schema(self,name):return self._recover(self.api._schema,name)
+    def _call(self,*args):return self._with_quota(self._recover,self._request,*args)
+    def _schema(self,name):return self._with_quota(self._recover,self.api._schema,name)
 
 
 class _HeaderScan:
@@ -652,8 +659,8 @@ class _HeaderScan:
         except YandexError as error:
             if not self.rows:raise
             coverage.update(partial=True,interrupted=True)
-            record_schema_stage(coverage,error)
-            coverage['headers_missing' if isinstance(error,MissingContinuation) else failure_code(error)]=True
+            if isinstance(error,MissingContinuation):coverage['headers_missing']=True
+            else:record_failure(coverage,error)
             self.complete=False
         finally:
             if selector:selector.shutdown(wait=True)
@@ -681,7 +688,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     today=today or datetime.now(timezone(timedelta(hours=3))).date().isoformat()
     pause = pause or time.sleep
     full=max_bodies is None
-    if full:api=_Retry(api,pause)
+    if full:api=_Retry(api,pause,progress)
     else:checkpoint=None
     folders=inventory(api)
     snapshot=totals(folders)
@@ -839,8 +846,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
         except YandexError as error:
             coverage['partial']=True
             counts['reading_stopped']=True
-            record_schema_stage(counts,error)
-            coverage[failure_code(error)]=True
+            record_failure(counts,error)
         coverage.update(counts)
     headers_complete=scan_headers.complete and not scan_headers.remaining
     scan_headers.ids.clear()

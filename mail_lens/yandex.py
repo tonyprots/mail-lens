@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import http.client
 import json
+import math
 import re
 import ssl
 import sys
@@ -12,6 +13,7 @@ import time
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime, parsedate_to_datetime
 from functools import lru_cache
 
 from .health import is_health
@@ -46,6 +48,32 @@ class YandexError(RuntimeError):
 
 class RateLimitError(YandexError):
     """Достигнута квота запросов. Продолжение возможно после паузы."""
+
+    def __init__(self, *args, retry_after: int | None = None, retryable: bool = True):
+        super().__init__(*args)
+        self.retry_after = retry_after
+        self.retryable = retryable
+
+
+def _http_quota(value):
+    """Сохраняем только число секунд. Не сокращаем срок из неоднозначного заголовка."""
+    if value is None:
+        return RateLimitError(_QUOTA)
+    if isinstance(value, str) and len(value) <= 128:
+        value = value.strip(" \t")
+        if re.fullmatch(r"[0-9]{1,12}", value):
+            return RateLimitError(_QUOTA, retry_after=int(value))
+        # Почтовый парсер допускает и лишние символы. Проверяем обратное
+        # преобразование, в том числе при нескольких полях Retry-After.
+        if value.endswith(" GMT"):
+            try:
+                date = parsedate_to_datetime(value)
+                if format_datetime(date, usegmt=True) == value:
+                    seconds = max(0, math.ceil(date.timestamp() - time.time()))
+                    return RateLimitError(_QUOTA, retry_after=seconds)
+            except (ValueError, OverflowError, OSError):
+                pass
+    return RateLimitError(_QUOTA, retryable=False)
 
 
 class TemporaryError(YandexError):
@@ -148,7 +176,32 @@ def failure_code(error):
     return 'mail_failed'
 
 
-def _tool_error(result, *, body=False):
+def _explicit_limit(result):
+    """Явный отказ одного запроса. В ответе нет данных письма или других результатов."""
+    if not isinstance(result, dict):
+        return False
+    if result.keys() == {"isError", "content"} and result["isError"] is True:
+        blocks = result["content"]
+        if not (isinstance(blocks, list) and len(blocks) == 1 and isinstance(blocks[0], dict)
+                and blocks[0].keys() == {"type", "text"} and blocks[0]["type"] == "text"):
+            return False
+        message = blocks[0]["text"]
+    else:
+        fields = {_key(k): v for k, v in result.items()}
+        if len(fields) != len(result) or not fields.keys() <= {"code", "status", "statuscode", "message", "error"}:
+            return False
+        codes = [fields[k] for k in ("code", "status", "statuscode") if k in fields]
+        if codes:
+            return (all(code in (429, "429") for code in codes)
+                    and all(isinstance(fields[k], str) for k in ("message", "error") if k in fields))
+        if len(fields) != 1:
+            return False
+        message = next(iter(fields.values()))
+    return isinstance(message, str) and bool(re.match(
+        r"\s*(?:(?:http\s+)?429\b|too many requests\b|rate[ _-]?limit\b|слишком много запросов\b)", message, re.I))
+
+
+def _tool_error(result, *, body=False, retry_quota=True):
     # Некоторые отказы сервер передаёт внутри результата инструмента, а не в JSON-RPC.
     # Не возвращаем и не журналируем ни тексты, ни поля ошибок.
     details = json.dumps(result, ensure_ascii=False, default=str).casefold()
@@ -162,7 +215,7 @@ def _tool_error(result, *, body=False):
                  r"параметр|аргумент|схем|формат запроса", details):
         raise YandexError(_SCHEMA)
     if re.search(r"\b429\b|quota|rate.?limit|too.many.requests|квот|слишком много запрос|лимит запрос", details):
-        raise RateLimitError(_QUOTA)
+        raise RateLimitError(_QUOTA, retryable=retry_quota and _explicit_limit(result))
     if re.search(r"\b(?:408|5\d\d)\b|network|timeout|timed.out|connect|gateway|server.error|"
                  r"service.unavailable|transport|сеть|сетев|таймаут|соединен|ошибка сервера|"
                  r"(?:сервер|сервис) (?:временно )?недоступен", details):
@@ -297,7 +350,7 @@ class _HTTPS:
                 if status in (401, 403):
                     raise YandexError(_ACCESS)
                 if status == 429:
-                    raise RateLimitError(_QUOTA)
+                    raise _http_quota(response.getheader("Retry-After"))
                 if status == 408 or 500 <= status < 600:
                     raise TemporaryError(_TEMPORARY)
                 if 300 <= status < 400:
@@ -500,7 +553,7 @@ def _read_target(args):
     return found[0]
 
 
-def _check_message_wrappers(value, *, mid=None, metadata=False, local_errors=False):
+def _check_message_wrappers(value, *, mid=None, metadata=False, local_errors=False, retry_quota=True):
     """До слияния data/result проверяем все слои одного сообщения."""
     pending = [("", value)]
     ids, flags = set(), set()
@@ -560,7 +613,8 @@ def _check_message_wrappers(value, *, mid=None, metadata=False, local_errors=Fal
             local = (local_errors and not multiple and len(errors) == 1
                      and not any(_key(k) in _MESSAGE_IDS for k in layer))
             try:
-                _tool_error(layer, body=local)
+                single = layer is value and not multiple and len(errors) == 1
+                _tool_error(layer, body=local, retry_quota=retry_quota and single)
             except TemporaryError as error:
                 delay = error
             except YandexError as error:
@@ -586,6 +640,8 @@ def _unpack(result, *, body=False, metadata=False, read_args=None):
     if _reports_error(result):
         _tool_error(result)
     value = result.get("structuredContent")
+    # При разных представлениях одного ответа в другом может быть уже выданное письмо.
+    retry_quota = value is None or not result.get("content")
     if value is None:
         blocks = result.get("content")
         _validate(isinstance(blocks, list) and 0 < len(blocks) <= 500)
@@ -609,14 +665,14 @@ def _unpack(result, *, body=False, metadata=False, read_args=None):
         # Проверяем исходный ответ до слияния полей. Даже одно вложенное
         # data.metadata может затереть идентификатор или ошибку снаружи.
         mid = _read_target(read_args) if read_args is not None else None
-        _check_message_wrappers(value, mid=mid, metadata=metadata, local_errors=body)
+        _check_message_wrappers(value, mid=mid, metadata=metadata, local_errors=body, retry_quota=retry_quota)
     for depth in range(3):
         if not isinstance(value, dict):
             break
         if _reports_error(value):
             # Учитываем и статус рядом с ошибкой. До проверки ID письмо пропускать нельзя.
             local = body and not any(_key(k) in _MESSAGE_IDS for k in value)
-            _tool_error(value, body=local)
+            _tool_error(value, body=local, retry_quota=retry_quota and depth == 0)
         inner = _field(value, "result", "data")
         if inner is None:
             break
@@ -970,7 +1026,7 @@ class YandexMail:
             code = error.get("code") if isinstance(error, dict) else None
             local = (reading and "result" not in response and type(code) is int
                      and (code == 404 or -32099 <= code <= -32000))
-            _tool_error(error, body=local)
+            _tool_error(error, body=local, retry_quota="result" not in response)
         _validate(isinstance(response.get("result"), dict))
         return response["result"]
 

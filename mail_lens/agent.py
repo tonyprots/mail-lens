@@ -2,7 +2,8 @@
 import os
 import sys
 import webbrowser
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
+from math import ceil
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
@@ -13,7 +14,7 @@ from .intake import InputError
 from .mailbox import scan
 from .server import prompt_connection, year_window
 from .standalone import _private_folder, check_destination, save_report, write_new_file, year_snapshot
-from . import templates
+from . import completion, templates
 from .yandex import YandexError, CertificateError, failure_code, mail_session, SCHEMA_REASONS, SCHEMA_STAGES
 
 
@@ -37,14 +38,17 @@ def _resume(checkpoint):
     return 'limited' if checkpoint.limited else 'resume'
 
 
-def _notice(code, resume, *, coverage=None, progress=False, paused=False):
+def _notice(code, resume, *, coverage=None, progress=False, paused=False, retry_after=None):
     """Метки и счётчики не содержат полей из писем или ответа сервера."""
+    if coverage is not None:
+        retry_after = coverage.get('retry_after', retry_after)
+    reason = completion.pause_message(code, retry_after) if code == 'rate_limited' else _REASONS[code]
     if coverage is None:
         print('MAIL_LENS_FAILED', code, resume, file=sys.stderr)
-        print('Отчёт не создан.', _REASONS[code], file=sys.stderr)
+        print('Отчёт не создан.', reason, file=sys.stderr)
     else:
         print('MAIL_LENS_PAUSED' if paused else 'MAIL_LENS_PARTIAL', code, resume, file=sys.stderr)
-        print('Сбор приостановлен.' if paused else 'Обзор сохранён.', _REASONS[code], file=sys.stderr)
+        print('Сбор приостановлен.' if paused else 'Обзор сохранён.', reason, file=sys.stderr)
         if progress:
             done, planned = coverage.get('body_processed', 0), coverage.get('body_planned', 0)
             if coverage.get('interrupted') or coverage.get('headers_stopped'):
@@ -94,26 +98,56 @@ class Progress:
         self.stage, self.done, self.total = 'folders', None, 0
         self.started = self.changed = monotonic()
         self.baseline = 0
+        self.wait_until = None
 
     def __enter__(self):
         self.worker.start()
         return self
 
     def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        if self.stop.is_set():
+            return
         self.stop.set()
         self.worker.join()
 
     def watch(self):
-        while not self.stop.wait(self.interval):
+        delay = 60
+        while not self.stop.wait(delay):
+            delay = self.interval
             try:
                 self.emit()
             except (OSError, ValueError):
                 # Закрытая консоль не должна мешать сохранению отчёта.
                 return
 
+    def quota_wait(self, seconds):
+        if type(seconds) is not int or not 0 <= seconds <= sys.maxsize:
+            return
+        with self.lock:
+            if seconds:
+                self.wait_until = monotonic() + seconds
+            elif self.wait_until is not None:
+                # Очередь прежняя, темп после паузы измеряем заново.
+                self.wait_until = None
+                self.started = self.changed = monotonic()
+                self.baseline = self.done or 0
+        if seconds:
+            try:
+                print(f'MAIL_LENS_WAIT rate_limited {seconds}', file=sys.stderr, flush=True)
+            except (OSError, ValueError):
+                pass
+
     def __call__(self, stats):
+        if 'quota_wait' in stats:
+            self.quota_wait(stats['quota_wait'])
+            return
         done, total = None, 0
-        if stats.get('year_assembling'):
+        if stats.get('saving'):
+            stage = 'saving'
+        elif stats.get('year_assembling'):
             stage = 'year_report'
         elif stats.get('assembling'):
             stage = 'report'
@@ -152,6 +186,9 @@ class Progress:
         if done is not None and done >= total:
             if stage in ('headers','recent_headers'):
                 total = 0
+            elif total > 0:
+                stage = 'year_report' if stage == 'year' else 'report'
+                done, total = None, 0
             else:
                 stage = None
         with self.lock:
@@ -166,8 +203,14 @@ class Progress:
         with self.lock:
             stage, done, total = self.stage, self.done, self.total
             now = monotonic()
+            wait_until = self.wait_until
             elapsed, idle = now - self.started, int(now - self.changed)
             completed = (done or 0) - self.baseline
+        if wait_until is not None:
+            left = ceil(wait_until - now)
+            if left > 0:
+                print(f'MAIL_LENS_WAIT rate_limited {left}', file=sys.stderr, flush=True)
+            return
         if not stage:
             return
         percent = minutes = '-'
@@ -341,10 +384,10 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
                         cleanup.enter_context(year_window(year_snapshot(report), ready))
 
                     options['year_preview'] = preview
-            with Progress(chat=chat_progress) if progress else nullcontext() as monitor:
-                if monitor:
-                    options['progress'] = monitor
-                report = scan(client, max_bodies=texts, link=True, unsubscribe=True, **options)
+            monitor = cleanup.enter_context(Progress(chat=chat_progress)) if progress else None
+            if monitor:
+                options['progress'] = monitor
+            report = scan(client, max_bodies=texts, link=True, unsubscribe=True, **options)
         del client
     except KeyboardInterrupt:
         _notice('cancelled', _resume(checkpoint))
@@ -354,13 +397,15 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
         raise SystemExit(1) from None
     except (InputError, YandexError) as error:
         code = failure_code(error) if isinstance(error, YandexError) else 'connection_unavailable'
-        _notice(code, _resume(checkpoint))
+        _notice(code, _resume(checkpoint), retry_after=getattr(error, 'retry_after', None))
         raise SystemExit(1) from None
     except Exception:
         _notice('mail_failed', _resume(checkpoint))
         raise SystemExit(1) from None
     coverage = report.get('coverage', {})
     if texts is None and (code := pause_reason(coverage)):
+        if monitor:
+            monitor.close()
         resume = _resume(checkpoint)
         _notice(code, resume, coverage=coverage, progress=progress, paused=True)
         if resume == 'none':
@@ -370,6 +415,8 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
     stopped = coverage.get('interrupted') or coverage.get('reading_stopped')
     if stopped:
         coverage.update(partial=True, resume_available=False, resume_limited=False)
+    if monitor:
+        monitor(dict(saving=True))
     try:
         if default_folder and _private_folder() != output.parent:
             raise PermissionError
@@ -391,6 +438,8 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
         raise SystemExit(1) from None
     if checkpoint:
         checkpoint.close(complete=True)
+    if monitor:
+        monitor.close()
     print(path, flush=True)
     if progress:
         _show_verification(coverage)

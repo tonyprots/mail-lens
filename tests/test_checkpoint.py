@@ -56,9 +56,28 @@ class Client(YandexMail):
 
 
 class NetworkTests(unittest.TestCase):
+    def test_quota_recovery_does_not_return_to_successful_messages_or_restart_the_plan(self):
+        client=Client(failure={'31002':[RateLimitError()]})
+        pauses=[]
+        usage=client.scan(pause=pauses.append)['coverage']
+        self.assertEqual([p for p in pauses if p>1],[60])
+        self.assertEqual(client.read,['31001','31002','31002','31003','31004'])
+        self.assertEqual((usage['body_processed'],usage['body_planned']),(4,4))
+        self.assertFalse(usage['partial'])
+        self.assertNotIn('retry_after',usage)
+
+    def test_long_wait_is_passed_to_the_owner_without_retrying(self):
+        error=RateLimitError('PRIVATE_MARKER',retry_after=905)
+        client=Client(failure={'31002':[error]})
+        usage=client.scan()['coverage']
+        self.assertEqual(client.read,['31001','31002'])
+        self.assertEqual(usage['retry_after'],905)
+        self.assertEqual(mailbox.pause_reason(usage),'rate_limited')
+        self.assertNotIn('PRIVATE_MARKER',str(usage))
+
     def test_deferred_read_retried_before_preview_and_history_errors_still_pause(self):
         rows = [header(34001),header(34002),header(34003,date='2016-10-12')]
-        client = Client(rows=rows, failure={'34001':[TemporaryError()]*3,'34003':[RateLimitError()]})
+        client = Client(rows=rows, failure={'34001':[TemporaryError()]*3,'34003':[RateLimitError()]*3})
         shown = []
         result = mailbox.scan(client,today=DAY,max_bodies=None,pause=lambda _:None,
                               year_preview=lambda r:shown.append((list(client.read),len(r['cityRides']))))
@@ -141,7 +160,7 @@ class NetworkTests(unittest.TestCase):
         for error,code,attempts in ((YandexError(_ACCESS),'access_denied',1),
                                     (YandexError(_SCHEMA),'schema_failed',1),
                                     (CertificateError(),'certificate_failed',1),
-                                    (RateLimitError(),'rate_limited',1),
+                                    (RateLimitError(),'rate_limited',3),
                                     (YandexError('PRIVATE_MARKER'),'mail_failed',1)):
             with self.subTest(code=code):
                 client=Client(failure={'31002':[error]*attempts})
@@ -164,14 +183,14 @@ class NetworkTests(unittest.TestCase):
         self.assertTrue(usage['interrupted'] and usage['access_denied'])
         self.assertEqual(usage['body_processed'],0)
 
-    def test_retry_only_the_failed_request_and_never_repeat_quota_or_access_errors(self):
+    def test_retry_only_the_failed_request_and_never_repeat_ambiguous_or_access_errors(self):
         pauses=[]
         client=Client(failure={'31002':[TemporaryError(),TemporaryError()]})
         data=client.scan(pause=pauses.append)
         self.assertEqual(client.read,['31001','31002','31002','31002','31003','31004'])
         self.assertEqual([v for v in pauses if v>1],[2,5])
         self.assertFalse(data['coverage']['partial'])
-        for error in (RateLimitError(),YandexError()):
+        for error in (RateLimitError(retryable=False),YandexError()):
             client=Client(failure={'31002':[error]})
             data=client.scan()
             self.assertEqual(client.read,['31001','31002'])
@@ -225,7 +244,7 @@ class RestartTests(unittest.TestCase):
         return cache
 
     def test_resume_only_missing_after_quota_and_restore_even_when_new_request_fails(self):
-        first=Client(failure={'31003':[RateLimitError()]})
+        first=Client(failure={'31003':[RateLimitError()]*3})
         cache=self.open(first)
         self.assertEqual(len(first.scan(cache)['cityRides']),2)
         cache.close()
@@ -234,7 +253,7 @@ class RestartTests(unittest.TestCase):
             self.assertNotIn(part.encode(),contents)
         if os.name=='posix':
             self.assertEqual(cache.path.stat().st_mode & 0o777,0o600)
-        second=Client(rows=[header(31000),*first.rows],failure={'31000':[RateLimitError()]})
+        second=Client(rows=[header(31000),*first.rows],failure={'31000':[RateLimitError(retry_after=601)]})
         cache=self.open(second)
         partial=second.scan(cache)
         self.assertEqual(len(partial['cityRides']),2)
@@ -316,7 +335,7 @@ class RestartTests(unittest.TestCase):
             def _call(self,name,args):
                 if name==_GET:
                     self.fetched+=1
-                    if self.fetched==1:raise RateLimitError()
+                    if self.fetched==1:raise RateLimitError(retry_after=601)
                     return dict(message_id='31001',is_read=True,
                                 attachments=[dict(content_type='text/plain',text='Билет на поезд')])
                 return super()._call(name,args)
@@ -351,7 +370,7 @@ class RestartTests(unittest.TestCase):
             def _call(self, name, args):
                 if name == _GET:
                     if self.failures.pop('metadata', False):
-                        raise RateLimitError()
+                        raise RateLimitError(retry_after=601)
                     return dict(id='31001', is_read=True,
                                 attachments=[dict(content_type='text/plain', text='Билет на поезд')])
                 result = super()._call(name, args)
@@ -527,7 +546,7 @@ class RestartTests(unittest.TestCase):
         self.assertFalse([p for p in self.home.rglob('*.part') if p.stat().st_size])
 
     def test_agent_waits_for_explicit_resume_before_publishing_the_complete_result(self):
-        first=Client(failure={'31003':[RateLimitError('PRIVATE_MARKER')]})
+        first=Client(failure={'31003':[RateLimitError('PRIVATE_MARKER')]*3})
         second=Client()
         reports=[]
         stdout,stderr=StringIO(),StringIO()
@@ -542,6 +561,8 @@ class RestartTests(unittest.TestCase):
             self.assertFalse(reports)
             browser.assert_not_called()
             self.assertIn('MAIL_LENS_PAUSED rate_limited resume',stderr.getvalue())
+            self.assertEqual([line for line in stderr.getvalue().splitlines() if line.startswith('MAIL_LENS_WAIT')],
+                             ['MAIL_LENS_WAIT rate_limited 60','MAIL_LENS_WAIT rate_limited 120'])
             self.assertIn('2 из 4',stderr.getvalue())
             self.assertIn('Осталось обработать — 2',stderr.getvalue())
             self.assertNotIn('PRIVATE_MARKER',stderr.getvalue())

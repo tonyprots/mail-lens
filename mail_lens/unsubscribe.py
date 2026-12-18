@@ -255,8 +255,9 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
     """Ищем ссылку только в уже прочитанном выпуске, не выходим за бюджет."""
     if not summary.get('mailLinks') or summary.get('mode')!='general':
         return
+    from .completion import record_failure
     from .yandex import (_READ, _TextUnavailable, _MessageFormat, _AmbiguousItems, _check_message_wrappers,
-                         failure_code, record_schema_stage, YandexError)
+                         record_schema_stage, YandexError)
     from .intake import key
     from .insights import _RECEIPT
     links=summary['mailLinks']
@@ -331,10 +332,8 @@ def enrich(api, rows, summary, budget, notify=None, *, known=None, checkpoint=No
             usage['read_errors']=usage.get('read_errors',0)+1
             usage['partial']=True
         except YandexError as error:
-            record_schema_stage(usage,error)
-            usage['reading_stopped']=True
-            usage['partial']=True
-            usage[failure_code(error)]=True
+            record_failure(usage,error)
+            usage.update(reading_stopped=True,partial=True)
             continue
         usage['newsletters_processed']+=1
         usage['newsletters_checked']=usage.get('newsletters_checked',0)+1

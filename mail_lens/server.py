@@ -17,13 +17,13 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
-from .completion import PAUSE_MESSAGES, pause_reason
+from .completion import pause_message, pause_reason
 from .engine import report
 from .connection import claude_connection
 from .mailbox import scan
 from .intake import read_local, InputError
 from .sample import demo
-from .yandex import YandexMail, YandexError, mail_session
+from .yandex import YandexMail, YandexError, RateLimitError, mail_session
 
 _ASSETS = {
     'boot.mjs':'text/javascript; charset=utf-8',
@@ -93,6 +93,8 @@ class Job:
 
     def update(self, coverage):
         self.check()
+        if 'quota_wait' in coverage:
+            coverage = dict(self.status['coverage'], **coverage)
         self.status = {'state':'running','coverage':coverage}
 
     def pause(self, seconds):
@@ -121,7 +123,8 @@ class Job:
                                       link=True, pause=self.pause, skip_paused_report=True,
                                       year_preview=preview if bodies is None else None)
                     if bodies is None and (reason := pause_reason(result.get('coverage', {}))):
-                        message = PAUSE_MESSAGES[reason] + ' Обзор не готов. При следующем запуске сбор начнётся заново.'
+                        message = pause_message(reason, result['coverage'].get('retry_after'))
+                        message += ' Обзор не готов. При следующем запуске сбор начнётся заново.'
                         self.status = {'state': 'error', 'message': message}
                         return
                     self.status = {'state': 'done', 'report': result}
@@ -139,6 +142,8 @@ class Job:
             self.status = {'state':'done','report':result}
         except Stopped:
             self.status = {'state':'stopped'}
+        except RateLimitError as err:
+            self.status = {'state':'error','message':pause_message('rate_limited',err.retry_after)}
         except (InputError,YandexError) as err:
             self.status = {'state':'error','message':str(err)}
         except Exception:

@@ -38,7 +38,7 @@ def main():
     parser.add_argument('--no-open', action='store_true', help='Не открывать готовый обзор (с --start или --agent)')
     timing = parser.add_mutually_exclusive_group()
     timing.add_argument('--no-progress', action='store_true', help='Не сообщать агенту ход долгого сбора')
-    timing.add_argument('--chat-progress', action='store_true', help='Сообщать ход сбора раз в 12 минут для чата')
+    timing.add_argument('--chat-progress', action='store_true', help='Для чата сообщать ход сбора через минуту, затем каждые 12 минут')
     parser.add_argument('--no-attachments', action='store_true', help='Пропустить вложения при полном сборе')
     parser.add_argument('--skip-unread', action='store_true', help='Запрашивать тексты только уже прочитанных писем')
     parser.add_argument('--supplements', metavar='PATH', help='Дополнить полный сбор вложениями из локального EML или MBOX')

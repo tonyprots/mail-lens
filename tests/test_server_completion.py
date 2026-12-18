@@ -6,6 +6,25 @@ from mail_lens import server
 
 
 class ManualHistoryTests(unittest.TestCase):
+    def test_quota_wait_keeps_the_stage_without_resetting_the_count(self):
+        job=server.Job()
+        job.update(dict(headers_unique=204,scanning_headers=True))
+        job.update(dict(quota_wait=120))
+        self.assertEqual(job.status['coverage'],dict(headers_unique=204,scanning_headers=True,quota_wait=120))
+        job.update(dict(quota_wait=0))
+        self.assertEqual(job.status['coverage']['headers_unique'],204)
+        self.assertFalse(job.status['coverage']['quota_wait'])
+
+    def test_quota_delay_survives_a_stop_before_or_during_the_scan(self):
+        from mail_lens.yandex import RateLimitError
+        status = self.run_history(None,reading_stopped=True,rate_limited=True,retry_after=343)
+        self.assertIn('343 с',status['message'])
+        job = server.Job()
+        with patch.object(server,'scan',side_effect=RateLimitError('PRIVATE_MARKER',retry_after=368)):
+            job.run(dict(mode='general',history=True,bodies=None,token='fixture'),lambda _:object())
+        self.assertIn('368 с',job.status['message'])
+        self.assertNotIn('PRIVATE_MARKER',str(job.status))
+
     def test_manual_full_history_opens_stories_and_delivers_the_final_report_to_the_original_tab(self):
         from mail_lens.engine import report
         job = server.Job()

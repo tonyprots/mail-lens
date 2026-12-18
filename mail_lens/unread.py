@@ -1,5 +1,5 @@
 """Чтение служебного письма с проверкой, что оно осталось непрочитанным."""
-from .yandex import (_BODY_FIELDS, _GET, _IdentityError, _MessageFormat, _TextUnavailable, TemporaryError,
+from .yandex import (_BODY_FIELDS, _GET, _IdentityError, _MessageFormat, _TextUnavailable, RateLimitError, TemporaryError,
                      _check_message_wrappers, _identifier, _key, _single_item)
 
 
@@ -57,12 +57,19 @@ def fetch(api, row, args, stats):
             raise
         return result if confirmed(result, mid) else None
 
-    if metadata() is not None:
+    attempt = 0
+    while metadata() is not None:
         stats['body_requests'] += 1
         # У каждого чтения своя пара проверок, в том числе у отложенного.
         try:
             raw = api.read_once(args)
             _check_message_wrappers(raw, mid=mid)
+        except RateLimitError as error:
+            # После паузы проверяем статус заново до запроса текста. Если
+            # лимит сработал на самой проверке, повторяем только метаданные.
+            api.wait_for_quota(error, attempt)
+            attempt += 1
+            continue
         except (_MessageFormat, _IdentityError, TemporaryError) as error:
             # Сервер мог выполнить запрос, даже если ответ не дошёл.
             try:
@@ -82,7 +89,10 @@ def fetch(api, row, args, stats):
             row['_unread_verified'] = True
             return raw, meta
         stats['unread_stopped'] = True
+        break
     else:
+        if attempt:
+            stats['unread_stopped'] = True
         stats['read_status_unknown'] = stats.get('read_status_unknown', 0) + 1
     stats['partial'] = True
     stats['unread_skipped'] = stats.get('unread_skipped', 0) + 1

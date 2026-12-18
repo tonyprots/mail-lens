@@ -703,6 +703,31 @@ class TestYandex(unittest.TestCase):
             run(fake)
         self.assertEqual(len(fake.calls),3)
 
+    def test_retry_quota_only_for_an_unambiguous_tool_refusal(self):
+        for result, retryable in (
+                (dict(content('Too many requests'), isError=True), True),
+                (structured({'status': 429}), True),
+                (structured({'code': 429, 'body': 'PRIVATE'}), False),
+                (structured({'items': [{'text': 'PRIVATE'}, {'status': 429}]}), False),
+                (structured({'id': 10, 'metadata': {'code': 429}}), False),
+                (dict(content('PRIVATE'), structuredContent={'code': 429}), False),
+                (dict(content('429'), isError=True, structuredContent={'id': 11}), False),
+                (structured({'error': 'quota exhausted'}), False)):
+            with self.subTest(result=result), self.assertRaises(RateLimitError) as caught:
+                yandex._unpack(result, body=True, read_args={'message_id': '10'})
+            self.assertIs(caught.exception.retryable, retryable)
+            self.assertIsNone(caught.exception.retry_after)
+            self.assertNotIn('PRIVATE', str(caught.exception))
+        for extra in ({}, {'result': {'content': []}}):
+            payload = {'jsonrpc': '2.0', 'id': 1, 'error': {'code': 429, 'message': TOKEN}, **extra}
+            with self.assertRaises(RateLimitError) as caught:
+                YandexMail(TOKEN, transport=Mock(return_value=payload)).inspect()
+            self.assertIs(caught.exception.retryable, not extra)
+        for err, code in [('429 permission denied', 'access_denied'), ('429 invalid arguments', 'schema_failed')]:
+            with self.assertRaises(YandexError) as caught:
+                yandex._unpack(dict(content(err), isError=True), body=True)
+            self.assertEqual(yandex.failure_code(caught.exception), code)
+
     def test_rpc_and_network_errors_are_safe_to_classify(self):
         for code, expected in ((429, RateLimitError), (502, TemporaryError), (-32602, YandexError)):
             transport = Mock(return_value={'jsonrpc':'2.0', 'id':1, 'error':{'code':code, 'message':TOKEN}})
@@ -755,6 +780,32 @@ class Response(io.BytesIO):
 
 
 class TestHTTP(unittest.TestCase):
+    @patch("mail_lens.yandex.time.time", return_value=0.25)
+    @patch("mail_lens.yandex.http.client.HTTPSConnection")
+    def test_quota_keeps_only_validated_retry_seconds(self, connection, clock):
+        for header, seconds, retryable in (
+                (None, None, True), ("  00120\t", 120, True), ("0", 0, True),
+                ("86400", 86400, True), ("9" * 5000, None, False),
+                ("Thu, 01 Jan 1970 00:01:31 GMT", 91, True),
+                ("Thu, 01 Jan 1970 00:00:00 GMT", 0, True),
+                ("Thu, 31 Feb 1970 00:00:00 GMT", None, False),
+                ("Thu, 01 Jan 1970 00:01:31", None, False),
+                ("30, 86400", None, False), ("-1", None, False), ("1.5", None, False),
+                ("1\r\n" + TOKEN, None, False), ("１２３", None, False)):
+            response = Response(TOKEN.encode(), status=429)
+            response.headers["Retry-After"] = header
+            connection.return_value.getresponse.return_value = response
+            with self.subTest(seconds=seconds), self.assertRaises(RateLimitError) as caught:
+                YandexMail(TOKEN).inspect()
+            error = caught.exception
+            self.assertEqual(error.retry_after, seconds)
+            self.assertIs(error.retryable, retryable)
+            self.assertEqual(error.args, (yandex._QUOTA,))
+            self.assertNotIn(TOKEN, repr(vars(error)))
+            self.assertEqual(yandex.failure_code(error), 'rate_limited')
+        self.assertIsNone(RateLimitError().retry_after)
+        self.assertTrue(RateLimitError().retryable)
+
     @patch("mail_lens.yandex.http.client.HTTPSConnection")
     def test_oversized_read_skips_one_message_with_or_without_length(self, connection):
         for advertised in (True, False):

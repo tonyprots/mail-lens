@@ -61,7 +61,9 @@ class PublicGuide(unittest.TestCase):
                 text = (root / path).read_text(encoding='utf-8')
                 self.assertIn('--start --chat-progress', text)
                 self.assertIn('10–15 минут', text)
-                self.assertNotRegex(text.lower(), r'через минуту|раз в (?:пять|5) минут')
+                self.assertNotRegex(text.lower(), r'раз в (?:пять|5) минут')
+                if path!='README.md':
+                    self.assertIn('60 секунд', text)
         skill = (root / 'skills/mail-lens/SKILL.md').read_text(encoding='utf-8')
         self.assertIn('python3 -I -B ./mail-lens.pyz --start --chat-progress', skill)
         self.assertIn('python3 -B -m mail_lens --start --chat-progress', skill)
@@ -102,7 +104,7 @@ class PublicGuide(unittest.TestCase):
                              '--start','--choose-account','SHA-256','Почту не подключай',
                              'Все команды выполняй сам','Не проси открывать терминал',
                              'Дождись завершения того же процесса','--setup',
-                             '--start --chat-progress','10–15 минут','12 минут',
+                             '--start --chat-progress','10–15 минут','12 минут','MAIL_LENS_WAIT rate_limited N',
                              'MAIL_LENS_PROGRESS headers 20 4 200 3','--no-progress','▰▰▱▱▱▱▱▱▱▱',
                              'платная подписка Яндекс 360','yandex_mail','mail#connect',
                              'https://mcp.360.yandex.net/v1/mail/mcp'):

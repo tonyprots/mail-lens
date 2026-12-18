@@ -910,13 +910,15 @@ async function collect(payload,existing=''){
       const received=c.headers_unique??c.examined??0
       const total=c.selecting?c.selection_total:c.total
       const done=c.selecting?c.selection_processed:received
-      meter.hidden=!total||done>=total||c.recent_headers||(c.body_requests!=null&&!c.scanning_headers)||!!c.assembling||!!c.year_assembling
+      meter.hidden=!!c.quota_wait||!total||done>=total||c.recent_headers||(c.body_requests!=null&&!c.scanning_headers)||!!c.assembling||!!c.year_assembling
       if(!meter.hidden){
         meter.setAttribute('aria-label',c.selecting?'Отбор писем':'Заголовки писем')
         meter.max=total
         meter.value=done
       }
-      if(c.recent_headers){
+      if(c.quota_wait){
+        $('#progress').textContent='Яндекс временно ограничил запросы. Продолжу автоматически после паузы в '+formatter.format(c.quota_wait)+' с.'
+      }else if(c.recent_headers){
         $('#progress').textContent='Проверяю заголовки для итогов года. Получено '+formatter.format(received)+'.'
       }else if(c.scanning_headers){
         $('#progress').textContent='Проверяю заголовки за все годы. Получено '+formatter.format(received)+(received<total?' из '+formatter.format(total):'')+'.'

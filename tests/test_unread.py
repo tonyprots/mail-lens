@@ -34,6 +34,36 @@ def collect(rows, answers=(), *, description=SAFE, metadata=True, limit=None, **
 
 
 class UnreadTests(unittest.TestCase):
+    def test_explicit_limit_keeps_hard_request_budget_even_on_quota(self):
+        refused=dict(content('429 Too many requests'),isError=True)
+        data,calls=collect([dict(NOTICE,is_read=True)],[refused],limit=1)
+        self.assertEqual([name for name,_ in calls],[_READ])
+        self.assertTrue(data['coverage']['rate_limited'])
+
+    def test_quota_retry_checks_status_before_reading_again(self):
+        refused=dict(content('429 Too many requests'),isError=True)
+        pauses=[]
+        report,calls=collect([NOTICE],[META,refused,META,TICKET,META],pause=pauses.append)
+        self.assertEqual([name for name,_ in calls],[_GET,_READ,_GET,_READ,_GET])
+        self.assertEqual([p for p in pauses if p>1],[60])
+        self.assertEqual(report['coverage']['unread_checked'],1)
+        self.assertEqual(report['coverage']['body_processed'],1)
+        self.assertTrue(report['trips'])
+
+    def test_quota_retry_never_reads_an_unconfirmed_message(self):
+        refused=dict(content('429 Too many requests'),isError=True)
+        report,calls=collect([NOTICE],[META,refused,dict(META,is_read=True)])
+        self.assertEqual([name for name,_ in calls],[_GET,_READ,_GET])
+        self.assertTrue(report['coverage']['unread_stopped'])
+        self.assertFalse(report['trips'])
+
+    def test_quota_during_postcheck_repeats_only_the_metadata(self):
+        refused=dict(content('429 Too many requests'),isError=True)
+        report,calls=collect([NOTICE],[META,TICKET,refused,META])
+        self.assertEqual([name for name,_ in calls],[_GET,_READ,_GET,_GET])
+        self.assertTrue(report['trips'])
+        self.assertEqual(report['coverage']['body_requests'],1)
+
     def test_format_options_do_not_change_unread_contract(self):
         for description in (SAFE+' '+FORMAT, FORMAT+'\n'+SAFE):
             with self.subTest(description=description):

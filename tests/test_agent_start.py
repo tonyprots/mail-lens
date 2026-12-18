@@ -13,7 +13,7 @@ from unittest.mock import ANY, patch
 from mail_lens import __main__ as cli
 from mail_lens import agent, connection
 from mail_lens.intake import InputError
-from mail_lens.yandex import YandexError
+from mail_lens.yandex import RateLimitError, YandexError
 
 
 _PRIVATE = 'synthetic-mail-content'
@@ -244,7 +244,7 @@ class AgentStartTests(unittest.TestCase):
             'MAIL_LENS_PROGRESS headers 20 - 20 80',
         ])
 
-    def test_chat_timer_keeps_the_same_interval_across_stage_changes(self):
+    def test_chat_timer_reports_first_minute_then_every_twelve_across_stages(self):
         def scan(client, *, progress, **options):
             self.assertEqual(progress.interval, 12 * 60)
             return self.scan.return_value
@@ -258,15 +258,115 @@ class AgentStartTests(unittest.TestCase):
         with patch.object(agent, 'monotonic', return_value=0) as clock:
             p=agent.Progress(chat=True)
             def wait(seconds):
-                self.assertEqual(seconds,720)
+                self.assertEqual(seconds,60 if not clock.return_value else 720)
                 clock.return_value += seconds
-                p(dict(total=24000,headers_unique=6000) if clock.return_value==720 else
+                p(dict(total=24000,headers_unique=6000) if clock.return_value==60 else
                   dict(body_processed=5,body_planned=50))
                 return clock.return_value>1440
             with patch.object(p.stop,'wait',side_effect=wait):
                 p.watch()
         self.assertEqual([s for s in self.stderr.getvalue().splitlines() if s.startswith('MAIL_LENS_PROGRESS')],[
             'MAIL_LENS_PROGRESS headers 25 - 6000 0','MAIL_LENS_PROGRESS texts 10 - 5 0'])
+
+    def test_finished_queues_keep_reporting_assembly_without_an_estimate(self):
+        with patch.object(agent, 'monotonic', return_value=0) as clock:
+            p=agent.Progress(chat=True)
+            for fields in (dict(stage_planned=42,stage_processed=42,reading_history=False),
+                           dict(stage_planned=5,stage_processed=5,reading_history=True),
+                           dict(body_planned=100,body_processed=100),
+                           dict(newsletters_planned=8,newsletters_processed=8)):
+                p(fields)
+                clock.return_value+=720
+                p.emit()
+        self.assertEqual(self.stderr.getvalue().splitlines(),[
+            'MAIL_LENS_PROGRESS year_report - - - 720',
+            'MAIL_LENS_PROGRESS report - - - 720',
+            'MAIL_LENS_PROGRESS report - - - 1440',
+            'MAIL_LENS_PROGRESS report - - - 2160'])
+
+    def test_saving_and_checkpoint_cleanup_are_monitored_before_printing_the_path(self):
+        observed=[]
+        def capture():
+            monitor=self.scan.call_args.kwargs['progress']
+            observed.append((monitor.worker.is_alive(),self.stdout.getvalue()))
+            monitor.emit()
+        def save(*args,**kwargs):
+            capture()
+            return self.path
+        def close(*,complete=False):
+            if complete:capture()
+        with patch('mail_lens.checkpoint.Checkpoint') as cache, patch.object(agent,'monotonic',return_value=0):
+            cache.return_value.close.side_effect=close
+            self.save.side_effect=save
+            self.launch('--agent','--chat-progress')
+        self.assertEqual(observed,[(True,''),(True,'')])
+        self.assertEqual(self.stderr.getvalue().splitlines(),['MAIL_LENS_PROGRESS saving - - - 0']*2)
+        self.assertFalse(self.scan.call_args.kwargs['progress'].worker.is_alive())
+        self.assertEqual(self.stdout.getvalue().strip(),str(self.path))
+
+    def test_paused_scan_stops_periodic_progress_before_saving_a_draft(self):
+        self.scan.return_value['coverage']=dict(reading_stopped=True,rate_limited=True)
+        active=[]
+        def save(*args,output):
+            active.append(self.scan.call_args.kwargs['progress'].worker.is_alive())
+            return output
+        self.save.side_effect=save
+        with patch('mail_lens.checkpoint.Checkpoint',return_value=None), self.assertRaises(SystemExit):
+            self.launch('--agent','--chat-progress')
+        self.assertEqual(active,[False])
+        self.assertIn('MAIL_LENS_PAUSED rate_limited none',self.stderr.getvalue())
+        self.assertNotIn('не раньше чем',self.stderr.getvalue())
+
+    def test_quota_wait_is_immediate_and_restarts_the_same_stage_without_old_eta(self):
+        with patch.object(agent,'monotonic',return_value=0) as clock:
+            p=agent.Progress(chat=True)
+            p(dict(body_processed=0,body_planned=60))
+            clock.return_value=60
+            p(dict(body_processed=20,body_planned=60))
+            p.emit()
+            p(dict(quota_wait=120,subject=_PRIVATE))
+            self.assertTrue(self.stderr.getvalue().endswith('MAIL_LENS_WAIT rate_limited 120\n'))
+            clock.return_value=85.2
+            p.emit()
+            clock.return_value=180
+            p(dict(quota_wait=0))
+            p.emit()
+            clock.return_value=240
+            p(dict(body_processed=30,body_planned=60))
+            p.emit()
+        self.assertEqual(self.stderr.getvalue().splitlines(),[
+            'MAIL_LENS_PROGRESS texts 33 2 20 0',
+            'MAIL_LENS_WAIT rate_limited 120',
+            'MAIL_LENS_WAIT rate_limited 95',
+            'MAIL_LENS_PROGRESS texts 33 - 20 0',
+            'MAIL_LENS_PROGRESS texts 50 3 30 0'])
+
+    def test_quota_wait_does_not_log_untrusted_strings_or_break_closed_stderr(self):
+        p=agent.Progress()
+        for value in (None,True,_PRIVATE,-2,10**5000):
+            p(dict(quota_wait=value))
+            agent._notice('rate_limited','none',retry_after=value)
+        self.assertNotIn('MAIL_LENS_WAIT',self.stderr.getvalue())
+        self.assertNotIn('не раньше чем',self.stderr.getvalue())
+        with patch.object(self.stderr,'write',side_effect=BrokenPipeError):
+            p(dict(quota_wait=60))
+
+    def test_final_quota_delay_is_visible_even_without_progress(self):
+        error=RateLimitError(_PRIVATE,retry_after=95)
+        self.scan.side_effect=error
+        with self.assertRaises(SystemExit):
+            self.launch('--agent','--no-progress')
+        self.assertIn('MAIL_LENS_FAILED rate_limited none',self.stderr.getvalue())
+        self.assertIn('не раньше чем через 95 с.',self.stderr.getvalue())
+        self.scan.side_effect=None
+        self.scan.return_value['coverage']=dict(interrupted=True,rate_limited=True,retry_after=120)
+        with patch('mail_lens.checkpoint.Checkpoint') as cache, self.assertRaises(SystemExit):
+            cache.return_value.limited=False
+            self.launch('--agent','--no-progress')
+        self.assertIn('MAIL_LENS_PAUSED rate_limited resume',self.stderr.getvalue())
+        self.assertIn('не раньше чем через 120 с.',self.stderr.getvalue())
+        self.assertNotIn('MAIL_LENS_WAIT',self.stderr.getvalue())
+        self.assertFalse(self.stdout.getvalue())
 
     def test_selection_reports_real_progress_without_mail_data(self):
         with patch.object(agent, 'monotonic', return_value=0) as clock:

@@ -71,6 +71,27 @@ class CalendarInbox(Inbox):
 
 
 class YearRangeTests(unittest.TestCase):
+    def test_quota_wait_on_old_cursor_preserves_the_open_year_and_processed_texts(self):
+        class Limited(CalendarInbox):
+            rejected=None
+            def _call(self,name,args):
+                if name==_LIST and 'cursor' in args and self.requests[-1][-1]==BOUNDARY:
+                    if self.rejected is None:
+                        self.rejected=args.copy()
+                        raise RateLimitError(retry_after=83)
+                    if self.rejected!=args:
+                        raise AssertionError('После паузы нужен тот же курсор.')
+                return super()._call(name,args)
+        api=Limited([header(84090),*(header(i, OLD) for i in range(84091,84094))])
+        shown,ticks=[],[]
+        final=api.collect(shown.append,progress=ticks.append)
+        self.assertEqual(len(shown),1)
+        self.assertEqual([t['quota_wait'] for t in ticks if 'quota_wait' in t],[83,0])
+        self.assertCountEqual(api.read,api.allowed)
+        self.assertEqual(len(api.requests),2)
+        self.assertFalse(final['coverage']['partial'])
+        self.assertNotIn('quota_wait',final['coverage'])
+
     def test_arrival_after_inventory_cannot_mask_an_older_message(self):
         class Growing(CalendarInbox):
             def _call(self, name, args):
