@@ -47,8 +47,10 @@ export function activity(r,year=r.asof.slice(0,4),month=''){
   const classes=group(typed,t=>t.type)
   const known=selected.filter(t=>Number.isInteger(t.hour)&&t.hour>=0&&t.hour<24)
   const hours=buckets(known,4,r=>Math.floor(r.hour/6))
+  const enoughForChart=rows=>rows.length*10>selected.length*9
   const hasHeadersOnly=selected.some(t=>r.sources?.[t.source]?.body===false)
   return {year,all,months,month:months[index]?index:-1,shops,classes,hours,...rideMetrics(selected),
+    showHours:enoughForChart(known),showFares:enoughForChart(typed),
     classCount:typed.length,hourCount:known.length,hasHeadersOnly,
     orderCount:sum(shops,'count'),peak:months.indexOf(Math.max(...months))}
 }
@@ -163,11 +165,10 @@ function graph(a){
 function distribution(title,rows,total){
   rows=rows.filter(r=>r.count>0)
   if(!rows.length||total<2)return ''
-  const known=sum(rows,'count')
   const max=Math.max(...rows.map(r=>r.count))
   return `<section class="ev-box"><h2>${title}</h2>${rows.map(r=>`<div class="ev-line"><span>${esc(r.title)}</span><b>${r.count}</b>
     ${rows.length<2?'':`<svg viewBox="0 0 300 9" preserveAspectRatio="none" aria-hidden="true"><rect width="300" height="9" rx="4" fill="var(--track)"/><rect width="${300*r.count/max}" height="9" rx="4" fill="var(--accent)"/></svg>`}</div>`).join('')}
-    ${known===total?'':`<small>С данными · ${n(known)} из ${n(total)}</small>`}</section>`
+    </section>`
 }
 const fullDay=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',timeZone:'UTC'})
 const taxiProvider=t=>t.provider||'Яндекс Go'
@@ -184,7 +185,7 @@ function rideRow(t,rental=false){
 function rideList(a,state){
   if(a.selected.length===1)return ''
   const options=a.classes.map(c=>[c.title,c.title,c.count])
-  const unknown=a.selected.length-sum(a.classes,'count')
+  const unknown=a.selected.length-a.classCount
   if(unknown)options.push(['?','Без тарифа',unknown])
   const active=options.some(([k])=>k===state.tariff)?state.tariff:''
   const rows=a.selected.filter(t=>!active||(t.type||'?')===active).sort((a,b)=>b.date.localeCompare(a.date)||(b.hour??-1)-(a.hour??-1))
@@ -216,7 +217,8 @@ function taxiSection(r,state,year){
   const headline=`<section class="ev-hero"><div class="ev-info"><h2>${title} · ${a.month<0?year:monthNames[a.month]+' '+year}</h2>${rideInfo(a)}</div>${cabArt()}</section>`
   const times=nights.map((name,i)=>({title:name+' · '+['00–06','06–12','12–18','18–24'][i],count:a.hours[i]}))
   const services=providers.length>1?distribution('Службы такси',providers,taxi):''
-  const details=services+distribution('Тарифы',a.classes,taxi)+distribution('Время начала поездок',times,taxi)
+  const details=services+(a.showFares?distribution('Тарифы',a.classes,taxi):'')+
+    (a.showHours?distribution('Время начала поездок',times,taxi):'')
   const avg=a.spent&&a.priced.length>1?`<section class="ev-box"><h2>Стоимость поездок</h2><strong class="hx-number">${money(Math.round(a.spent/a.priced.length))} в среднем</strong>
     ${a.priced.length<taxi?`<p>Цена известна для ${n(a.priced.length)} из ${n(taxi)} поездок.</p>`:''}
     ${r.operations?.length?'<button data-go="money">Перейти к расходам</button>':''}</section>`:''

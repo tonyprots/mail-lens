@@ -92,34 +92,98 @@ class AgentStartTests(unittest.TestCase):
             'MAIL_LENS_PROGRESS year_report - - - 0',
             'MAIL_LENS_PROGRESS history 0 - 0 0'])
 
-    def test_no_open_and_limited_launch_do_not_create_a_year_window(self):
-        for args in [('--no-open',),('--texts','50')]:
-            self.launch('--agent',*args)
-            self.assertNotIn('year_preview', self.scan.call_args.kwargs)
+    def test_limited_launch_skips_year_file(self):
+        self.launch('--agent','--texts','50')
+        self.assertNotIn('year_preview', self.scan.call_args.kwargs)
 
-    def test_agent_announces_only_a_delivered_year_and_outputs_only_the_final_path(self):
-        from contextlib import contextmanager
+    def collect_with_year(self, *args, year_preview, **options):
         from mail_lens.engine import report
         sample=report([],today='2027-01-30')
         sample['coverage']['year_preview']=True
         sample['extra']=_PRIVATE
-        windows=[]
-        @contextmanager
-        def window(safe,ready):
-            windows.append(safe)
-            ready()
-            yield
-        def collect(*args,year_preview,**options):
-            year_preview(sample)
-            return self.scan.return_value
+        year_preview(sample)
+        return self.scan.return_value
+
+    def test_year_file_is_ready_before_history_and_only_final_path_goes_to_stdout(self):
+        from threading import Event
+        entered,release,exited=Event(),Event(),Event()
+        year=self.path.with_name('Итоги 2027.html')
+        def browser(url):
+            if url==year.as_uri():
+                entered.set()
+                release.wait(5)
+                exited.set()
+            return True
+        def collect(*args,**options):
+            result=self.collect_with_year(*args,**options)
+            self.assertTrue(entered.wait(2))
+            self.assertFalse(exited.is_set())
+            self.assertEqual(self.stderr.getvalue().splitlines(),['MAIL_LENS_YEAR_FILE '+year.name])
+            self.assertNotIn(_PRIVATE,year.read_text(encoding='utf-8'))
+            self.assertFalse(self.stdout.getvalue())
+            return result
         self.scan.side_effect=collect
-        with patch.object(agent,'year_window',window):
+        self.open.side_effect=browser
+        try:
             self.launch('--start','--chat-progress')
-            self.launch('--agent','--no-progress')
-        self.assertEqual(len(windows),2)
-        self.assertNotIn(_PRIVATE,str(windows))
-        self.assertEqual(self.stderr.getvalue().splitlines(),['MAIL_LENS_YEAR_READY 2027'])
+        finally:
+            release.set()
+        self.assertTrue(exited.wait(2))
+        self.assertEqual([c.args[0] for c in self.open.call_args_list],[year.as_uri(),self.path.as_uri()])
+        self.assertEqual(self.stdout.getvalue().splitlines(),[str(self.path)])
+        self.assertTrue(year.is_file())
+
+    def test_no_open_saves_numbered_year_files_without_claiming_the_final_name(self):
+        self.scan.side_effect=self.collect_with_year
+        self.path=self.path.with_name('итоги 2027.HTML')
+        self.save.return_value=self.path
+        previous=self.path.with_name('Итоги 2027 (2).html')
+        previous.write_text(_PRIVATE)
+        self.launch('--agent','--no-open','--output',str(self.path))
+        self.launch('--agent','--no-open','--no-progress','--output',str(self.path))
+        self.open.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(previous.read_text(),_PRIVATE)
+        for n in (3,4):
+            self.assertTrue(self.path.with_name(f'Итоги 2027 ({n}).html').is_file())
+        self.assertEqual(self.stderr.getvalue().splitlines(),['MAIL_LENS_YEAR_FILE Итоги 2027 (3).html'])
         self.assertEqual(self.stdout.getvalue().splitlines(),[str(self.path)]*2)
+
+    def test_browser_refusal_and_later_pause_leave_the_year_available(self):
+        from threading import Event
+        notified=Event()
+        write=self.stderr.write
+        def watch(text):
+            written=write(text)
+            if 'MAIL_LENS_YEAR_OPEN_FAILED' in text:
+                notified.set()
+            return written
+        self.scan.side_effect=self.collect_with_year
+        self.scan.return_value['coverage']=dict(reading_stopped=True,connection_failed=True)
+        self.open.return_value=False
+        with patch.object(self.stderr,'write',side_effect=watch), patch('mail_lens.checkpoint.Checkpoint') as cache:
+            cache.return_value.limited=False
+            with self.assertRaises(SystemExit) as exc:
+                self.launch('--agent')
+            self.assertTrue(notified.wait(2))
+        self.assertEqual(exc.exception.code,3)
+        year=self.path.with_name('Итоги 2027.html')
+        self.assertIn('MAIL_LENS_YEAR_FILE '+year.name,self.stderr.getvalue())
+        self.assertNotIn(str(year.parent),self.stderr.getvalue())
+        self.assertIn('MAIL_LENS_PAUSED',self.stderr.getvalue())
+        self.assertTrue(year.is_file())
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.stdout.getvalue())
+        self.save.assert_not_called()
+
+    def test_failed_year_write_does_not_prevent_the_final_report(self):
+        self.scan.side_effect=self.collect_with_year
+        with patch('mail_lens.standalone.os.fsync',side_effect=OSError(_PRIVATE)):
+            self.launch('--agent')
+        self.assertEqual(self.stderr.getvalue().splitlines(),['MAIL_LENS_YEAR_SAVE_FAILED'])
+        self.assertEqual(list(self.path.parent.iterdir()),[])
+        self.open.assert_called_once_with(self.path.as_uri())
+        self.assertEqual(self.stdout.getvalue().splitlines(),[str(self.path)])
 
     def test_skip_unread_is_explained_before_manual_input(self):
         with patch.object(agent, 'prompt_connection') as prompt:

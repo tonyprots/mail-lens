@@ -81,6 +81,17 @@ class PublicGuide(unittest.TestCase):
         self.assertIn('итоги года', example)
         self.assertNotRegex(example.lower(), r'провайдер|pdf|mcp|oauth|шифров|в один клик|полчаса|--|\d+ минут')
 
+    def test_agent_guides_distinguish_saved_stories_from_a_temporary_tab(self):
+        root = Path(__file__).resolve().parents[1]
+        for path in ('skills/mail-lens/SKILL.md', 'llms.txt'):
+            with self.subTest(path=path):
+                text = (root / path).read_text(encoding='utf-8')
+                for marker in ('MAIL_LENS_YEAR_FILE', 'MAIL_LENS_YEAR_OPEN_FAILED',
+                               'MAIL_LENS_YEAR_SAVE_FAILED', 'MAIL_LENS_YEAR_READY'):
+                    self.assertIn(marker, text)
+                self.assertIn('~/.mail-lens/reports/', text)
+                self.assertIn('--output', text)
+
     def test_setup_cannot_be_combined_with_access(self):
         for other in (['--agent'], ['--claude'], ['--contribute'], ['--texts','0'],
                       ['--output','PRIVATE_MARKER'], ['--no-open'], ['--audit-templates'],

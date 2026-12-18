@@ -46,7 +46,7 @@ function cover({preview,mail:m,demo,travel,culture}){
     travel?'Посмотрите, какие маршруты сохранились в почте.':
     culture?'В почте сохранилась ваша афиша.':'Посмотрите, каким получился этот год.'
   return intro('Ваш год<br>в письмах',[summary,teaser].filter(Boolean).join(' '),
-    preview?'<small class="wr-prompt">Когда программа закончит разбор прошлых лет, полный обзор откроется отдельно.</small>':
+    preview?`<small class="wr-prompt">Данные на ${day(m.through)}. После разбора писем прошлых лет некоторые детали могут уточниться.</small>`:
       demo?'<small>Вымышленный пример</small>':'')+
     `<div class="wr-picture">${envelopeArt(rhythm(m),'post',m.year)}</div>`
 }
@@ -163,22 +163,14 @@ function everyday({preview,everyday:a,mail:m}){
     dated&&a.days>182?'На такси чаще, чем через день':count===1&&!a.hasHeadersOnly?'Одна поездка на такси':'Год на такси')
   const providers=new Set(a.all.map(t=>t.provider||'Яндекс Go'))
   const source=providers.size===1?' в '+esc([...providers][0]):''
-  let lead=a.hasHeadersOnly?words(count,'отчёт','отчёта','отчётов')+' о поездках'+source+'.':
+  const lead=a.hasHeadersOnly?words(count,'отчёт','отчёта','отчётов')+' о поездках'+source+'.':
     rides(count)+source+(dated&&a.days<count?' за '+days(a.days):'')+'.'
-  const coverage=v=>'для '+n(v)+' из '+n(count)
-  if(!a.hourCount&&!a.classCount)lead+=' Время начала и тариф неизвестны.'
-  else if(!dated&&a.classCount<count&&a.hourCount&&a.classCount)
-    lead+=' Время начала известно '+coverage(a.hourCount)+', тариф — '+coverage(a.classCount)+'.'
-  else{
-    if(!dated)lead+=a.hourCount?' Время начала известно '+coverage(a.hourCount)+'.':' Время начала неизвестно.'
-    if(a.classCount<count)lead+=a.classCount?' Тариф известен '+coverage(a.classCount)+'.':' Тариф неизвестен.'
-  }
   const facts=[minutes?duration(minutes)+' в пути':'',distance(km)].filter(Boolean)
-  const peak=dated?Math.max(...a.hours):0
+  const peak=a.showHours?Math.max(...a.hours):0
   const hourNames=['Ночь','Утро','День','Вечер']
   const bands=peak?`<div class="wr-hours">${a.hours.map((v,i)=>`<div><b>${n(v)}</b>
     <svg viewBox="0 0 100 48" preserveAspectRatio="none" aria-hidden="true"><rect x="1" y="${48-48*v/peak}" width="98" height="${48*v/peak}" rx="5" fill="${v===peak?'#215ade':'#94baf2'}"/></svg><span>${hourNames[i]}</span></div>`).join('')}</div>`:''
-  const types=a.classCount===count?a.classes.slice(0,3).map(g=>({name:g.title,count:g.count})):[]
+  const types=a.showFares?a.classes.slice(0,3).map(g=>({name:g.title,count:g.count})):[]
   const rankings=types.length?`<div class="wr-fares"><strong>${a.classes.length>3?'Частые тарифы':'Тарифы'}</strong>${ranks(types)}</div>`:''
   return intro(title,lead,(facts.length?`<div class="wr-cab-total">${facts.join(' · ')}</div>`:'')+bands+jump(preview,'taxi','Поездки на такси'))+
     `<div class="wr-everyday-art">${cabArt()}${rankings}</div>`
@@ -362,8 +354,14 @@ function brandRow(services,plans=false){
 function next({preview,actions:a,brands}){
   const lists=a.messages?`<div>${fact('Рассылки к разбору за 30 дней',mail(a.messages))}${brandRow(brands.lists)}${jump(preview,'lists','Разобрать рассылки')}</div>`:''
   const plans=a.subscriptions?`<div>${fact('Подписки для проверки',n(a.subscriptions))}${brandRow(brands.subscriptions,true)}${jump(preview,'subscriptions','Проверить подписки')}</div>`:''
-  return intro('Что взять в новый год?',a.streams?`${words(a.streams,'рассылка','рассылки','рассылок')} за месяц.<span class="wr-prompt"> Выберите, какие оставить.</span>`:'Проверьте, какие сервисы вы хотите продлевать.')+
-    `<div class="wr-plans">${lists}${plans}</div>`
+  const count=a.streams?words(a.streams,'рассылка','рассылки','рассылок')+' за месяц.':''
+  const title='Что взять в новый год?'
+  const cards=`<div class="wr-plans">${lists}${plans}</div>`
+  if(preview){
+    const actions=[a.messages&&'отписаться от рассылок',a.subscriptions&&'проверить подписки'].filter(Boolean).join(' и ')
+    return intro(title,count,`<small class="wr-hint">После завершения сбора полный отчёт будет доступен на отдельной странице. Там можно будет ${actions}.</small>`)+cards
+  }
+  return intro(title,count?count+'<span class="wr-prompt"> Выберите, какие оставить.</span>':'Проверьте, какие сервисы вы хотите продлевать.')+cards
 }
 const factsGroups=[
   ['Почта',['received','sent','activeDays','rhythm','mailPeak']],
@@ -568,9 +566,9 @@ export function information(d,s){
   if(s.id==='travel')items=d.travel.items.slice().reverse()
   if(s.id==='everyday'){
     const a=d.everyday
-    return main+body+fields([['Все отчёты',a.all.length],['С временем начала',a.hourCount],['С длительностью',a.timeCount],
-      ['С расстоянием',a.distanceCount],['С тарифом',a.classCount]].filter(([,v])=>v).map(([k,v])=>fact(k,n(v))).join(''))+
-      fields(a.classes.map(t=>fact(t.title,rides(t.count))).join(''))+
+    return main+body+fields([['Все отчёты',a.all.length],['С длительностью',a.timeCount],
+      ['С расстоянием',a.distanceCount]].filter(([,v])=>v).map(([k,v])=>fact(k,n(v))).join(''))+
+      (a.showFares?fields(a.classes.map(t=>fact(t.title,rides(t.count))).join('')):'')+
       fields(a.months.map((v,i)=>v?fact(names[i],rides(v)):'').join(''))
   }
   if(s.id==='city'){

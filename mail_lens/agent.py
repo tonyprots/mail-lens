@@ -12,8 +12,8 @@ from .completion import PAUSE_MESSAGES, body_errors, pause_reason
 from .connection import CONNECTION_MESSAGES, ConnectionProblem, MissingConnection, agent_connection, check_mail_tls
 from .intake import InputError
 from .mailbox import scan
-from .server import prompt_connection, year_window
-from .standalone import _private_folder, check_destination, save_report, write_new_file, year_snapshot
+from .server import prompt_connection
+from .standalone import _private_folder, check_destination, save_report, save_year_report, write_new_file
 from . import completion, templates
 from .yandex import YandexError, CertificateError, failure_code, mail_session, SCHEMA_REASONS, SCHEMA_STAGES
 
@@ -262,6 +262,50 @@ def _choose_output(output: Path | None, audit: bool) -> Path:
     raise FileExistsError
 
 
+def _open_file(path):
+    try:
+        return webbrowser.open(path.as_uri())
+    except Exception:
+        return False
+
+
+def _year_notice(message):
+    try:
+        sys.stderr.write(message + '\n')
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def _publish_year(report, output, default_folder, open_browser, progress):
+    try:
+        if default_folder and _private_folder() != output.parent:
+            raise PermissionError
+        path = save_year_report(report, output)
+    except Exception:
+        _year_notice('MAIL_LENS_YEAR_SAVE_FAILED' if progress else
+                     'Не удалось сохранить итоги года отдельно. Сбор продолжается.')
+        return
+    if progress:
+        _year_notice(f'MAIL_LENS_YEAR_FILE {path.name}')
+    if not open_browser:
+        return
+
+    def failed():
+        _year_notice('MAIL_LENS_YEAR_OPEN_FAILED' if progress else
+                     f'Откройте «{path.name}» в папке с обзорами.')
+
+    def launch():
+        if not _open_file(path):
+            failed()
+
+    # Команда запуска браузера может ждать закрытия вкладки.
+    try:
+        Thread(target=launch, daemon=True).start()
+    except RuntimeError:
+        failed()
+
+
 def _keep_draft(report, output, default_folder):
     """Если продолжать не из чего, сохраняем уже найденные записи отдельно от итогов."""
     try:
@@ -373,17 +417,11 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
                     cleanup.callback(checkpoint.close)
                     options['checkpoint'] = checkpoint
                     options['skip_paused_report'] = True
-                if open_browser:
-                    def preview(report):
-                        year = report['asof'][:4]
 
-                        def ready():
-                            if progress:
-                                print(f'MAIL_LENS_YEAR_READY {year}', file=sys.stderr, flush=True)
+                def preview(report):
+                    _publish_year(report, output, default_folder, open_browser, progress)
 
-                        cleanup.enter_context(year_window(year_snapshot(report), ready))
-
-                    options['year_preview'] = preview
+                options['year_preview'] = preview
             monitor = cleanup.enter_context(Progress(chat=chat_progress)) if progress else None
             if monitor:
                 options['progress'] = monitor
@@ -460,13 +498,7 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
         except Exception:
             print('Обзор сохранён. Не удалось сохранить сводку по шаблонам.', file=sys.stderr)
             raise SystemExit(1) from None
-    if open_browser:
-        opened = False
-        try:
-            opened = webbrowser.open(path.as_uri())
-        except Exception:
-            pass
-        if not opened:
-            print('Обзор сохранён. Откройте HTML-файл в браузере.', file=sys.stderr)
+    if open_browser and not _open_file(path):
+        print('Обзор сохранён. Откройте HTML-файл в браузере.', file=sys.stderr)
     if stopped:
         raise SystemExit(3)

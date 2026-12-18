@@ -200,7 +200,7 @@ function wipe(msg){
   navigate('access')
   if(msg) notice(msg)
 }
-// Одноразовый просмотр не хранит ключ сервера и не управляет сбором.
+// Истории в файле или временной вкладке не управляют сбором.
 function showYear(r){
   key=''
   validateCollected(r)
@@ -740,7 +740,8 @@ function render(preserve=false){
     deck=null
     main.dataset.view='year-end'
     main.innerHTML='<h1>Итоги '+report.asof.slice(0,4)+' года</h1>'+
-      '<p>Эту вкладку можно закрыть. Когда программа закончит разбор прошлых лет, полный обзор откроется отдельно.</p>'+
+      (embedded?'<p>Этот файл можно открыть снова. Полный обзор за все годы сохраняется отдельно.</p>':
+        '<p>Эту вкладку можно закрыть. Когда программа закончит разбор прошлых лет, полный обзор откроется отдельно.</p>')+
       (years.length?actions(go('wrapped','Посмотреть ещё раз')):'')
     return
   }
@@ -1578,7 +1579,10 @@ async function startWindow(){
     const saved=history.state
     const data=JSON.parse(embedded.textContent)
     embedded.remove()
-    if(data.coverage?.year_preview===true)return showYear(data)
+    if(data.coverage?.year_preview===true){
+      if(saved?.view==='wrapped'&&typeof saved.slide==='string')story.id=saved.slide
+      return showYear(data)
+    }
     // Прямая ссылка открывает галерею. При обновлении важнее последний экран вкладки.
     if(!saved?.view&&location.hash==='#stories')data.showWrapped='stamp'
     install(data,{},true,validateCollected)

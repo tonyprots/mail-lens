@@ -261,7 +261,7 @@ test('Для такси и магазинов отдельные истории.
   assert.match(cab,/data-act="wr-jump" data-val="taxi"/)
   assert.match(cab,/3 поездки в Яндекс Go/)
   assert.doesNotMatch(cab,/wr-hours|wr-fares/)
-  assert.match(cab,/Время начала[^.]*2 из 3.*тариф[^.]*2 из 3/i)
+  assert.doesNotMatch(cab,/известн|2 из 3/i)
   assert.doesNotMatch(cab,/wr-shopping|Яндекс Маркет|Ozon/)
   assert.match(information(deck,state),/С длительностью/)
   assert.doesNotMatch(information(deck,state),/номером заказа/)
@@ -333,19 +333,40 @@ test('Длительность объясняется числом отчёто�
   assert.doesNotMatch(show(taxiRides.concat(taxiRides.map(t=>({...t,minutes:0})))),/суток/)
 })
 
-test('Время начала и тариф требуют полного охвата на слайде, в разделе такси видна выборка',()=>{
+test('На слайде такси каждый график появляется только при доле данных выше 90 %',()=>{
   const state={...newStory(),id:'everyday'}
-  const show=patch=>wrapped(assemble({...empty,taxiRides:[taxi,{...taxi,source:'b',...patch}]}),state)
-  const hours=show({type:''})
-  assert.match(hours,/Ночь/)
-  assert.doesNotMatch(hours,/Эконом/)
-  assert.match(hours,/Тариф[^.]*1 из 2/)
-  const fares=show({hour:null})
-  assert.match(fares,/Эконом/)
-  assert.doesNotMatch(fares,/Ночь/)
-  assert.match(fares,/Время начала[^.]*1 из 2/)
-  assert.equal((taxiPage(r).match(/С данными · 2 из 3/g)||[]).length,2)
-  assert.match(information(assemble(r),state),/С временем начала[^]*?<b>2<\/b>/)
+  for(const [hours,fares,showHours,showFares] of [
+    [19,19,true,true],[19,18,true,false],[18,19,false,true],[18,18,false,false],[0,0,false,false]
+  ]){
+    const taxiRides=Array.from({length:20},(_,i)=>({...taxi,source:String(i),
+      hour:i<hours?0:null,type:i<fares?'Эконом':''}))
+    const data=assemble({...empty,taxiRides})
+    const slide=wrapped(data,state)
+    assert.equal(slide.includes('Ночь'),showHours)
+    assert.equal(slide.includes('Эконом'),showFares)
+    assert.doesNotMatch(slide,/известн|из 20|за 1 день/i)
+    const info=information(data,state)
+    assert.doesNotMatch(info,/С временем начала|С тарифом/)
+    assert.equal(info.includes('Эконом'),showFares)
+  }
+})
+
+test('В «Такси» порог графиков зависит от месяца, фильтр тарифа меняет только список',()=>{
+  const taxiRides=Array.from({length:20},(_,i)=>({...taxi,source:String(i),
+    date:i<10?'2026-01-03':'2026-02-02',hour:i===0?null:0,type:i===10?'':'Эконом'}))
+  const report={...empty,taxiRides}
+  const year=taxiPage(report)
+  assert.match(year,/<h2>Тарифы<\/h2>[^]*?Эконом<\/span><b>19<\/b>/)
+  assert.match(year,/<h2>Время начала поездок<\/h2>[^]*?Ночью[^]*?<b>19<\/b>/)
+  assert.doesNotMatch(year,/С данными|19 из 20/)
+  const jan=taxiPage(report,{month:'1'})
+  assert.match(jan,/<h2>Тарифы<\/h2>/)
+  assert.doesNotMatch(jan,/Время начала поездок|С данными/)
+  const feb=taxiPage(report,{month:'2',tariff:'Эконом'})
+  assert.match(feb,/Время начала поездок/)
+  assert.doesNotMatch(feb,/<h2>Тарифы<\/h2>|С данными/)
+  assert.match(feb,/Без тарифа · 1/)
+  assert.doesNotMatch(taxiPage(r),/Время начала поездок|<h2>Тарифы<\/h2>|С данными/)
 })
 
 test('По датам получения писем нельзя судить о частоте поездок',()=>{

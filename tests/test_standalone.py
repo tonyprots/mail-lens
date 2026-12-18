@@ -20,6 +20,30 @@ def overview():
 
 
 class SingleFileTests(unittest.TestCase):
+    def test_year_file_is_a_reopenable_story_without_letter_or_unsubscribe_links(self):
+        data = overview()
+        key = next(iter(data['sources']))
+        data['sources'][key].update(subject='subject-only-for-full-report', domain='bulletin.example')
+        data.update(lists=[dict(id='bulletin', sources=[key])], mailLinks={key:'123456789'},
+                    optOut={'bulletin':'https://bulletin.example/unsubscribe'})
+        data['coverage']['year_preview'] = True
+        with tempfile.TemporaryDirectory() as folder:
+            final = Path(folder)/'Обзор.html'
+            path = standalone.save_year_report(data, final)
+            self.assertEqual(path, final.with_name('Итоги 2026.html'))
+            self.assertFalse(final.exists())
+            if os.name == 'posix':
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            html = path.read_text(encoding='utf-8')
+            self.assertIn("connect-src 'none'", html)
+            self.assertNotIn('subject-only-for-full-report', html)
+            saved = json.loads(re.search('id="snapshot">(.+?)</script>', html, re.S)[1])
+            self.assertEqual(saved, standalone.year_snapshot(data))
+            self.assertFalse({'mailLinks','optOut','optOutReview'} & saved.keys())
+            self.assertTrue(saved['coverage']['year_preview'])
+            self.assertTrue(all(not s['subject'] for s in saved['sources'].values()))
+            self.assertIn('optOut', snapshot(data))
+
     def test_charset_changes_never_produce_an_unprotected_page(self):
         asset = standalone._asset
         def altered(name):

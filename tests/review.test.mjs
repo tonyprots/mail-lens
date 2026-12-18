@@ -50,6 +50,23 @@ test('Первые итоги даже в январе показывают то
   assert.equal(assemble({...first,asof:'2031-02-01'}),null)
 })
 
+test('Первые итоги объясняют, где появятся действия для рассылок и подписок',()=>{
+  const lists=[{id:'one',title:'Журнал',recent:5}]
+  const subscriptions=[{id:'two',title:'Музыка',status:'active'}]
+  const show=data=>wrapped(assemble({...report,asof:'2029-03-03',...data}),{...newStory(),id:'next'})
+  for(const rows of [{lists},{subscriptions},{lists,subscriptions}]){
+    const preview=show({...rows,coverage:{year_preview:true}})
+    assert.match(preview,/полный отчёт[^.]*отдельн/i)
+    assert.doesNotMatch(preview,/wr-jump|Выберите, какие оставить|Проверьте, какие сервисы/)
+    assert.equal(preview.includes('отписаться от рассылок'),!!rows.lists)
+    assert.equal(preview.includes('проверить подписки'),!!rows.subscriptions)
+    const final=show(rows)
+    assert.doesNotMatch(final,/полный отчёт/i)
+    assert.equal(final.includes('data-act="wr-jump" data-val="lists"'),!!rows.lists)
+    assert.equal(final.includes('data-act="wr-jump" data-val="subscriptions"'),!!rows.subscriptions)
+  }
+})
+
 test('Первый январский снимок без прошлогодней почты и все варианты открыток используют год снимка',()=>{
   const data=assemble({...report,asof:'2027-01-05',profile:{months:[{month:'2027-01',received:3,sent:2}]}})
   assert.equal(data.year,'2027')

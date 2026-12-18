@@ -174,7 +174,9 @@ def _script():
 
 
 def render_html(report: dict) -> str:
-    data = json.dumps(snapshot(report), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    early = report.get('coverage', {}).get('year_preview') is True
+    view = year_snapshot(report) if early else snapshot(report)
+    data = json.dumps(view, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     # В том числе исключаем выход из блока JSON через </script> в теме письма.
     data = data.replace('&', r'\u0026').replace('<', r'\u003c').replace('>', r'\u003e')
     script = _script()
@@ -238,21 +240,36 @@ def write_new_file(destination: Path, payload: bytes) -> None:
             os.link(part, destination)
 
 
+def _save_numbered(folder: Path, stem: str, html: bytes, *, reserved: str = '') -> Path:
+    for number in range(1, 10001):
+        suffix = '' if number == 1 else f' ({number})'
+        destination = folder / f'{stem}{suffix}.html'
+        if destination.name.casefold() == reserved.casefold() or os.path.lexists(destination):
+            continue
+        try:
+            write_new_file(destination, html)
+        except FileExistsError:
+            continue
+        return destination
+    raise FileExistsError('Выберите другое имя отчёта.')
+
+
+def save_year_report(report: dict, output: Path) -> Path:
+    """Сохраняем истории рядом с будущим обзором, оставляя его имя свободным."""
+    if (report['coverage'].get('year_preview') is not True or
+            not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', report['asof'])):
+        raise ValueError('Ожидались итоги текущего года.')
+    return _save_numbered(output.parent, 'Итоги ' + report['asof'][:4],
+                          render_html(report).encode('utf-8'), reserved=output.name)
+
+
 def save_report(report, output=None) -> Path:
     """Записывает файл только один раз, с закрытыми правами с момента создания."""
     path = Path(output).expanduser().absolute() if output is not None else None
     if path and path.suffix.lower() != '.html':
         raise ValueError('Укажите файл с расширением .html.')
-    folder = path.parent if path else _private_folder()
     html = render_html(report).encode('utf-8')
-    for number in range(1, 10001):
-        suffix = '' if number == 1 else f' ({number})'
-        destination = path or folder / f'Разбор почты{suffix}.html'
-        try:
-            write_new_file(destination, html)
-        except FileExistsError:
-            if path:
-                raise
-            continue
-        return destination
-    raise FileExistsError('Выберите другое имя отчёта.')
+    if path is None:
+        return _save_numbered(_private_folder(), 'Разбор почты', html)
+    write_new_file(path, html)
+    return path

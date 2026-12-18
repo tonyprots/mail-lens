@@ -35,7 +35,7 @@ def main():
                              'только при подтверждённом сохранении статуса. '
                              'С --claude по умолчанию нужны только заголовки.')
     parser.add_argument('--output', metavar='PATH', help='Сохранить обзор в новом файле .html (с --start или --agent)')
-    parser.add_argument('--no-open', action='store_true', help='Не открывать готовый обзор (с --start или --agent)')
+    parser.add_argument('--no-open', action='store_true', help='Сохранить итоги года и обзор без открытия в браузере (с --start или --agent)')
     timing = parser.add_mutually_exclusive_group()
     timing.add_argument('--no-progress', action='store_true', help='Не сообщать агенту ход долгого сбора')
     timing.add_argument('--chat-progress', action='store_true', help='Для чата сообщать ход сбора через минуту, затем каждые 12 минут')
