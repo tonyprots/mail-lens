@@ -88,7 +88,11 @@ def totals(folders):
                 unread=total(incoming, 'unread'), folders=len(folders))
 
 
-def pages(api, folder, end, on_header=None, *, start='1997-01-01', resume=None, limit=100):
+class MissingContinuation(YandexError):
+    """В папке остались письма, но нет надёжного перехода к следующей странице."""
+
+
+def pages(api, folder, end, on_header=None, *, start='1997-01-01', resume=None, limit=100, require_end=False):
     schema=api._schema(_LIST)
     size=min(limit,schema.spec('limit').get('maximum',100))
     state=resume or {}
@@ -127,6 +131,8 @@ def pages(api, folder, end, on_header=None, *, start='1997-01-01', resume=None, 
                 on_header(row,_field(item,'message','metadata',default=item))
             rows.append(row)
         yield rows, state, bool(unknown or len(raw)!=len(rows))
+        if require_end and unknown and (folder.get('count') is None or processed < folder['count']):
+            raise MissingContinuation()
         if not state or unknown:
             return
 

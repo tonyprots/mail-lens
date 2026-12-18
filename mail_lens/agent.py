@@ -7,6 +7,7 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
 
+from .completion import PAUSE_MESSAGES, body_errors, pause_reason
 from .connection import CONNECTION_MESSAGES, ConnectionProblem, MissingConnection, agent_connection, check_mail_tls
 from .intake import InputError
 from .mailbox import scan
@@ -17,16 +18,10 @@ from .yandex import YandexError, CertificateError, failure_code, mail_session, S
 
 
 _REASONS = {
-    'unread_stopped': 'Не удалось подтвердить, что письмо осталось непрочитанным. Остальные непрочитанные пропущены.',
+    **PAUSE_MESSAGES,
     **CONNECTION_MESSAGES,
-    'rate_limited': 'Яндекс временно ограничил запросы. Дождитесь восстановления квоты.',
-    'access_denied': 'Почта отклонила доступ. Проверьте ящик и права на чтение.',
-    'certificate_failed': CertificateError.message,
-    'connection_failed': 'Связь с Почтой прервалась. Проверьте подключение к интернету.',
-    'schema_failed': 'Не удалось надёжно разобрать ответ Почты. Для диагностики достаточно кода ошибки и этапа. '
-                     'Письма и токен передавать не нужно.',
-    'mail_failed': 'Не удалось получить ответ от Яндекс Почты.',
-    'schema_skipped': 'Часть писем пришла в незнакомом формате. Программа пропустила их и продолжила сбор.',
+    'connection_skipped': 'Из-за сбоя связи не удалось получить отдельные тексты.',
+    'schema_skipped': 'Программа пропустила отдельные тексты, которые не удалось надёжно разобрать.',
     'read_errors': 'Некоторые тексты недоступны.',
     'read_status_unknown': 'Для части писем неизвестна отметка о прочтении. Их тексты пропущены.',
     'partial': 'Получена только часть заголовков.',
@@ -42,30 +37,51 @@ def _resume(checkpoint):
     return 'limited' if checkpoint.limited else 'resume'
 
 
-def _notice(code, resume, *, coverage=None, progress=False):
+def _notice(code, resume, *, coverage=None, progress=False, paused=False):
     """Метки и счётчики не содержат полей из писем или ответа сервера."""
     if coverage is None:
         print('MAIL_LENS_FAILED', code, resume, file=sys.stderr)
         print('Отчёт не создан.', _REASONS[code], file=sys.stderr)
     else:
-        print('MAIL_LENS_PARTIAL', code, resume, file=sys.stderr)
-        print('Сохранён неполный отчёт.', _REASONS[code], file=sys.stderr)
+        print('MAIL_LENS_PAUSED' if paused else 'MAIL_LENS_PARTIAL', code, resume, file=sys.stderr)
+        print('Сбор приостановлен.' if paused else 'Обзор сохранён.', _REASONS[code], file=sys.stderr)
         if progress:
-            if coverage.get('interrupted'):
+            done, planned = coverage.get('body_processed', 0), coverage.get('body_planned', 0)
+            if coverage.get('interrupted') or coverage.get('headers_stopped'):
                 print('Проверено заголовков —', coverage.get('headers_unique', coverage.get('examined', 0)),
                       file=sys.stderr)
-            elif 'body_planned' in coverage:
-                print(f"Обработано текстов — {coverage.get('body_processed', 0)} из {coverage['body_planned']}. "
-                      f"Из них восстановлено — {coverage.get('resumed', 0)}.", file=sys.stderr)
-            if (coverage.get('newsletters_planned') and not coverage.get('interrupted')
-                    and coverage.get('body_processed', 0) >= coverage.get('body_planned', 0)
-                    and coverage['newsletters_processed'] < coverage['newsletters_planned']):
-                print('Обработано рассылок —', coverage['newsletters_processed'], 'из',
+            elif code == 'many_read_errors':
+                print('Писем с ошибкой чтения —', body_errors(coverage), 'из', planned, file=sys.stderr)
+            elif coverage.get('files_processed', 0) < coverage.get('files_planned', 0):
+                print('Проверено писем с вложениями —', coverage.get('files_processed', 0), 'из',
+                      coverage['files_planned'], file=sys.stderr)
+            elif done >= planned and coverage.get('newsletters_processed', 0) < coverage.get('newsletters_planned', 0):
+                print('Обработано рассылок —', coverage.get('newsletters_processed', 0), 'из',
                       coverage['newsletters_planned'], file=sys.stderr)
+            elif planned:
+                # В обработанные входят и письма, для которых текст недоступен.
+                counts = [f'Обработано писем — {done} из {planned}.']
+                if 'bodies' in coverage:
+                    counts.append(f"Получено текстов — {coverage['bodies']}.")
+                if coverage.get('resumed'):
+                    counts.append(f"Из прошлого запуска восстановлено записей — {coverage['resumed']}.")
+                if done < planned:
+                    counts.append(f'Осталось обработать — {planned - done}.')
+                print(*counts, file=sys.stderr)
+            for stage in SCHEMA_STAGES:
+                if coverage.get('schema_at_' + stage) is True:
+                    print('MAIL_LENS_SCHEMA', stage, file=sys.stderr)
+            if coverage.get('schema_at_identity') is True:
+                for reason in SCHEMA_REASONS:
+                    if coverage.get('schema_reason_' + reason) is True:
+                        print('MAIL_LENS_SCHEMA_REASON', reason, file=sys.stderr)
     if resume != 'none':
         if resume == 'limited':
-            print('Удалось сохранить только часть промежуточных данных.', file=sys.stderr)
-        print('Продолжение доступно с тем же подключением в течение суток с последней записи.', file=sys.stderr)
+            print('Для продолжения сохранилась только часть данных. Остальные придётся запросить заново.',
+                  file=sys.stderr)
+        print('Можно продолжить с тем же подключением в течение суток с последней записи.', file=sys.stderr)
+    elif paused:
+        print('Данных для продолжения нет. При следующем запуске сбор начнётся заново.', file=sys.stderr)
 
 
 class Progress:
@@ -192,6 +208,28 @@ def _choose_output(output: Path | None, audit: bool) -> Path:
     raise FileExistsError
 
 
+def _keep_draft(report, output, default_folder):
+    """Если продолжать не из чего, сохраняем уже найденные записи отдельно от итогов."""
+    try:
+        if default_folder and _private_folder() != output.parent:
+            raise PermissionError
+        for number in range(1, 10001):
+            suffix = '' if number == 1 else f' ({number})'
+            draft = output.with_name(f'Черновик — {output.stem}{suffix}.html')
+            if os.path.lexists(draft):
+                continue
+            try:
+                save_report(report, output=draft)
+            except FileExistsError:
+                continue
+            print(f'В папке для обзора оставлен черновик без пароля «{draft.name}».', file=sys.stderr)
+            return
+    except Exception:
+        # Ошибка записи не должна заменить причину остановки или раскрыть данные.
+        pass
+    print('Не удалось сохранить черновик.', file=sys.stderr)
+
+
 def _show_verification(coverage):
     if coverage.get('evidence_failed'):
         print('MAIL_LENS_VERIFY evidence_failed=1', file=sys.stderr)
@@ -280,6 +318,7 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
                 if checkpoint:
                     cleanup.callback(checkpoint.close)
                     options['checkpoint'] = checkpoint
+                    options['skip_paused_report'] = True
             with Progress(chat=chat_progress) if progress else nullcontext() as monitor:
                 if monitor:
                     options['progress'] = monitor
@@ -299,10 +338,16 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
         _notice('mail_failed', _resume(checkpoint))
         raise SystemExit(1) from None
     coverage = report.get('coverage', {})
+    if texts is None and (code := pause_reason(coverage)):
+        resume = _resume(checkpoint)
+        _notice(code, resume, coverage=coverage, progress=progress, paused=True)
+        if resume == 'none':
+            coverage.update(partial=True, resume_available=False, resume_limited=False)
+            _keep_draft(report, output, default_folder)
+        raise SystemExit(3)
     stopped = coverage.get('interrupted') or coverage.get('reading_stopped')
-    resume = _resume(checkpoint) if stopped else 'none'
     if stopped:
-        coverage.update(partial=True, resume_available=resume!='none', resume_limited=resume=='limited')
+        coverage.update(partial=True, resume_available=False, resume_limited=False)
     try:
         if default_folder and _private_folder() != output.parent:
             raise PermissionError
@@ -323,21 +368,13 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
         _notice('save_failed', _resume(checkpoint))
         raise SystemExit(1) from None
     if checkpoint:
-        checkpoint.close(complete=not stopped)
+        checkpoint.close(complete=True)
     print(path, flush=True)
     if progress:
         _show_verification(coverage)
     if coverage.get('partial'):
         code = next((name for name in _REASONS if coverage.get(name)), 'partial')
-        _notice(code, resume, coverage=coverage, progress=progress)
-        if progress:
-            for stage in SCHEMA_STAGES:
-                if coverage.get('schema_at_' + stage) is True:
-                    print('MAIL_LENS_SCHEMA', stage, file=sys.stderr)
-            if coverage.get('schema_at_identity') is True:
-                for reason in SCHEMA_REASONS:
-                    if coverage.get('schema_reason_' + reason) is True:
-                        print('MAIL_LENS_SCHEMA_REASON', reason, file=sys.stderr)
+        _notice(code, 'none', coverage=coverage, progress=progress)
     if coverage.get('template_check_failed'):
         print('Обзор сохранён. Не все форматы удалось проверить.', file=sys.stderr)
     if hints:

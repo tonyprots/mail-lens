@@ -74,15 +74,22 @@ def _address(row):
 def priority(row):
     """0 — пропустить, 4 — сначала проверить. Чтение только по отдельному разрешению."""
     s = row.get('subject') or ''
-    if row.get('sent') or row.get('medical') or _UNSAFE.search(s) or _EXCLUDE.search(s.strip()):
+    if row.get('sent') or row.get('medical'):
         return 0
     local,domain=_address(row)
-    if not (_SHOW.search(s) or _CULTURE.search(s) or _CANCEL.search(s) or 'перенос' in s.lower()
-            or admissions.candidate(s,local,'',row.get('attachment') or row.get('attachments'))
-            or _PROVIDERS.search(domain) or row.get('text')):
+    # Отсеиваем рассылки и личные адреса до поиска жанра по всей теме.
+    if _BULK.match(local):return 0
+    regular=_ROLE.match(local) or _BOX_OFFICE.match(local)
+    if not regular and not re.match(r'^(?:post|zakaz)(?:[._+-]|$)',local,re.I):
+        return 0
+    if _UNSAFE.search(s) or _EXCLUDE.search(s.strip()):
+        return 0
+    if not (_SHOW.search(s) or _PROVIDERS.search(domain) or row.get('text')
+            or _CULTURE.search(s) or _CANCEL.search(s) or 'перенос' in s.lower()
+            or admissions.candidate(s,local,'',row.get('attachment') or row.get('attachments'))):
         return 0
     if (_LOUNGE.search(s) or _TRAVEL.search(s) or _OFFER.search(s) or _PENDING.search(s)
-            or _BULK.match(local) or _FOREIGN_AD.search(s)):
+            or _FOREIGN_AD.search(s)):
         return 0
     brand = _classify(domain,local)
     if not brand or brand[2]=='Поездки' or health.is_health(row):
@@ -91,8 +98,7 @@ def priority(row):
     official=bool(issuer)
     if not official and any(_PROVIDERS.search(domain[:m.start()]) for m in re.finditer(r'\.',domain)):
         return 0
-    if not (_ROLE.match(local) or _BOX_OFFICE.match(local) or
-            official and re.match(r'^(?:post|zakaz)(?:[._+-]|$)',local,re.I)):
+    if not regular and not official:
         return 0
     if official and any(item.kind == 'culture' for item in structured_facts(row, Reservation)):
         return 4

@@ -156,17 +156,28 @@ function everyday({everyday:a,mail:m}){
   const count=a.all.length
   const {minutes,distance:km}=taxiTotals(a)
   const elapsed=1+(Date.parse(m.through)-Date.parse(m.year+'-01-01'))/86400000
-  const title=cabTime(minutes)||(elapsed>=30&&a.days>=elapsed*.8?'Такси почти каждый день':
-    a.days>182?'На такси чаще, чем через день':count===1?'Одна поездка на такси':'Год на такси')
+  // Если известно время начала, подтверждена и дата самой поездки.
+  const dated=a.hourCount===count
+  const title=cabTime(minutes)||(dated&&elapsed>=30&&a.days>=elapsed*.8?'Такси почти каждый день':
+    dated&&a.days>182?'На такси чаще, чем через день':count===1&&!a.hasHeadersOnly?'Одна поездка на такси':'Год на такси')
   const providers=new Set(a.all.map(t=>t.provider||'Яндекс Go'))
   const source=providers.size===1?' в '+esc([...providers][0]):''
-  const lead=rides(count)+source+(a.days<count?' за '+days(a.days):'')+'.'
+  let lead=a.hasHeadersOnly?words(count,'отчёт','отчёта','отчётов')+' о поездках'+source+'.':
+    rides(count)+source+(dated&&a.days<count?' за '+days(a.days):'')+'.'
+  const coverage=v=>'для '+n(v)+' из '+n(count)
+  if(!a.hourCount&&!a.classCount)lead+=' Время начала и тариф неизвестны.'
+  else if(!dated&&a.classCount<count&&a.hourCount&&a.classCount)
+    lead+=' Время начала известно '+coverage(a.hourCount)+', тариф — '+coverage(a.classCount)+'.'
+  else{
+    if(!dated)lead+=a.hourCount?' Время начала известно '+coverage(a.hourCount)+'.':' Время начала неизвестно.'
+    if(a.classCount<count)lead+=a.classCount?' Тариф известен '+coverage(a.classCount)+'.':' Тариф неизвестен.'
+  }
   const facts=[minutes?duration(minutes)+' в пути':'',distance(km)].filter(Boolean)
-  const peak=Math.max(...a.hours)
+  const peak=dated?Math.max(...a.hours):0
   const hourNames=['Ночь','Утро','День','Вечер']
   const bands=peak?`<div class="wr-hours">${a.hours.map((v,i)=>`<div><b>${n(v)}</b>
     <svg viewBox="0 0 100 48" preserveAspectRatio="none" aria-hidden="true"><rect x="1" y="${48-48*v/peak}" width="98" height="${48*v/peak}" rx="5" fill="${v===peak?'#215ade':'#94baf2'}"/></svg><span>${hourNames[i]}</span></div>`).join('')}</div>`:''
-  const types=a.classes.slice(0,3).map(g=>({name:g.title,count:g.count}))
+  const types=a.classCount===count?a.classes.slice(0,3).map(g=>({name:g.title,count:g.count})):[]
   const rankings=types.length?`<div class="wr-fares"><strong>${a.classes.length>3?'Частые тарифы':'Тарифы'}</strong>${ranks(types)}</div>`:''
   return intro(title,lead,(facts.length?`<div class="wr-cab-total">${facts.join(' · ')}</div>`:'')+bands+jump('taxi','Поездки на такси'))+
     `<div class="wr-everyday-art">${cabArt()}${rankings}</div>`
@@ -219,7 +230,9 @@ function city({city:c}){
 
 function shopping({everyday:a}){
   const counted=a.shops
-  const {largest,detail,groups=[],checkout}=a.spending||{}
+  const {largest,detail,checkout}=a.spending||{}
+  // В группах хранится остаток после возвратов, в том числе за покупки прошлых лет.
+  const groups=(a.spending?.groups||[]).filter(g=>g.amount>0)
   const store=counted.length===1?counted[0].title:''
   const source=store==='Яндекс Маркет'?' на Яндекс Маркете':store?' · '+esc(store):' · '+words(counted.length,'магазин','магазина','магазинов')
   const lead=counted.length?orders(a.orderCount)+source:'По чекам · '+words(groups.length,'магазин','магазина','магазинов')
@@ -233,17 +246,21 @@ function shopping({everyday:a}){
     <path d="M218 93V72a19 19 0 0 1 38 0v21" stroke="#143789" stroke-width="7" stroke-linecap="round" fill="none"/>
     <path d="M224 112q16 23 32 0" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
     <path d="M33 8q0 18-18 18 18 0 18 18 0-18 18-18-18 0-18-18M292 22q0 16-16 16 16 0 16 16 0-16 16-16-16 0-16-16" fill="#ee562a"/></svg>`
-  const record=largest||checkout
-  const goods=detail?.goods||[]
+  const quoted=checkout&&checkout.amount>(largest?.amount||0)
+  const record=quoted?checkout:largest
+  const goods=quoted?[]:detail?.goods||[]
   const purchase=goods.length?`<b>${esc(goods[0])}${goods.length>1?' и ещё '+n(goods.length-1):''}</b>`:''
-  const highlight=record?`<div class="wr-record"><span>${largest?'Крупнейшая оплата':'Цена при оформлении'}</span>
-    <strong>${fmt(record.amount,'RUB')}</strong>${purchase}<span>${esc(record.title)}${largest?.advance?' · предоплата':''}</span></div>`:''
+  const caption=quoted?' · оплата не подтверждена':largest?.advance?' · предоплата':''
+  const paid=quoted&&largest?`<span>Крупнейшая оплата · ${fmt(largest.amount,'RUB')} · ${esc(largest.title)}${largest.advance?' · предоплата':''}</span>`:''
+  const highlight=record?`<div class="wr-record"><span>${quoted?'Цена при оформлении':'Крупнейшая оплата'}</span>
+    <strong>${fmt(record.amount,'RUB')}</strong>${purchase}<span>${esc(record.title)}${caption}</span>${paid}</div>`:''
   const amounts=groups.slice(0,3).map(g=>{
     const showAdvance=g.advance&&!(g.title===largest?.title&&largest?.advance)
     const note=!showAdvance?'':g.advance===g.amount+g.refund?'Предоплата':'Включая предоплату'
     return `<div class="ev-shop">${brandMark(g.title)}<strong>${esc(g.title)}${note?'<small>'+note+'</small>':''}</strong><span>${fmt(g.amount,'RUB')}</span></div>`
   }).join('')
-  const payments=amounts?`<div class="wr-paid"><h2>${groups.length>3?'Лидеры по сумме оплат':'По сумме оплат'}</h2>${amounts}</div>`:''
+  const heading=groups.some(g=>g.refund)?'Расходы за вычетом возвратов':groups.length>3?'Лидеры по сумме оплат':'По сумме оплат'
+  const payments=amounts?`<div class="wr-paid"><h2>${heading}</h2>${amounts}</div>`:''
   const shops=(payments&&counted.length?`<h2>${counted.length>3?'Лидеры по числу заказов':'По числу заказов'}</h2>`:'')+
     shopRows(counted.slice(0,payments?3:2),!payments)
   return intro('Покупки года',lead,highlight+button('wr-shopping','К магазинам'+arrow(1),'','class="wr-jump"'))+
@@ -548,9 +565,8 @@ export function information(d,s){
   if(s.id==='travel')items=d.travel.items.slice().reverse()
   if(s.id==='everyday'){
     const a=d.everyday
-    const known=a.classes.reduce((v,t)=>v+t.count,0)
-    return main+body+fields([['Все отчёты',a.all.length],['С длительностью',a.timeCount],
-      ['С расстоянием',a.distanceCount],['С тарифом',known]].filter(([,v])=>v).map(([k,v])=>fact(k,n(v))).join(''))+
+    return main+body+fields([['Все отчёты',a.all.length],['С временем начала',a.hourCount],['С длительностью',a.timeCount],
+      ['С расстоянием',a.distanceCount],['С тарифом',a.classCount]].filter(([,v])=>v).map(([k,v])=>fact(k,n(v))).join(''))+
       fields(a.classes.map(t=>fact(t.title,rides(t.count))).join(''))+
       fields(a.months.map((v,i)=>v?fact(names[i],rides(v)):'').join(''))
   }
@@ -568,10 +584,13 @@ export function information(d,s){
       body+=`<div class="wr-item"><strong>${description}</strong><span>${day(detail.date)} · ${fmt(largest.amount,'RUB')}${largest.advance?' · предоплата':''}</span>
         ${detail.source?button('letter','Открыть письмо об оплате',detail.source):''}</div>`
     }
-    const unpriced=d.everyday.shops.filter(shop=>!groups.some(g=>g.title===shop.title))
+    const paid=groups.filter(g=>g.amount+g.refund>0)
+    const refunds=groups.filter(g=>g.refund>0)
+    const unpriced=d.everyday.shops.filter(shop=>shop.title!==checkout?.title&&!paid.some(g=>g.title===shop.title))
     const gap=unpriced.length?'<p>Без суммы в рублях — '+unpriced.map(s=>esc(s.title)).join(', ')+'.</p>':''
     return main+body+(d.everyday.shops.length?'<h3>По заказам</h3>'+fields(shopRows(d.everyday.shops))+gap:'')+
-      (groups.length?'<h3>По чекам</h3>'+fields(groups.map(g=>fact(g.title,fmt(g.amount,'RUB'))).join('')):'')+
+      (paid.length?'<h3>Оплаты</h3>'+fields(paid.map(g=>fact(g.title,fmt(g.amount+g.refund,'RUB'))).join('')):'')+
+      (refunds.length?'<h3>Возвраты</h3>'+fields(refunds.map(g=>fact(g.title,fmt(g.refund,'RUB'))).join('')):'')+
       (converted?'<p>Суммы пересчитаны по курсу ЦБ на дату операции.</p>':'')+
       (missing?'<p>Чеки без курса в расчёт не вошли.</p>':'')+
       (checkout?'<p>'+esc(checkout.title)+' · '+fmt(checkout.amount,'RUB')+' при оформлении. Подтверждения оплаты нет.</p>':'')

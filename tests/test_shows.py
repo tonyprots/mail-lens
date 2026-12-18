@@ -162,3 +162,9 @@ class Shows(unittest.TestCase):
         self.assertEqual(shows.priority(mail('Ваш билет в кино',sender='friend@my-home.example')),0)
         self.assertEqual(shows.priority(mail('Ваш билет в кино')),4)
 
+    def test_booking_addresses_and_newsletters_from_the_same_ticket_service(self):
+        for sender,priority in [('news+promo@afisha.yandex.ru',0),('post@afisha.yandex.ru',4),
+                                ('zakaz@afisha.yandex.ru',4),('post@unknown.example',0)]:
+            with self.subTest(sender=sender):
+                self.assertEqual(shows.priority(mail('Ваш билет в кино',sender=sender)),priority)
+

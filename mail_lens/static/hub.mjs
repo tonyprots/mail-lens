@@ -55,8 +55,8 @@ export function verification(report,links={},letter){
 }
 
 export function coverageWarning(c){
-  if(!(c?.partial||c?.interrupted||c?.reading_stopped))return null
-  const reason=[
+  if(!(c?.partial||c?.interrupted||c?.reading_stopped||c?.unread_stopped))return null
+  const failure=[
     ['rate_limited','Почта временно ограничила число запросов.'],
     ['access_denied','Почта отказала в доступе.'],
     ['certificate_failed','Не удалось проверить сертификат Почты.'],
@@ -64,7 +64,6 @@ export function coverageWarning(c){
     ['unread_stopped','Не удалось подтвердить, что письмо осталось непрочитанным. Остальные непрочитанные пропущены.'],
     ['schema_failed','Не удалось надёжно разобрать ответ Почты. Сбор остановлен.'],
     ['mail_failed','Почта вернула ошибку.'],
-    ['schema_skipped','Программа пропустила тексты в незнакомом формате и продолжила сбор.'],
     ['limited','Достигнут лимит выборки.'],
     ['pagination_unknown','Не удалось проверить, все ли страницы получены.'],
   ].find(([flag])=>c[flag])?.[1]
@@ -73,24 +72,33 @@ export function coverageWarning(c){
   // В старых снимках нет body_processed. Запрос мог не завершиться, поэтому используем только полученные тексты.
   const bodies=fraction(c.body_processed??c.bodies,c.body_planned)
   const lists=fraction(c.newsletters_processed,c.newsletters_planned)
-  let progress=''
-  if(c.interrupted){
-    if(count(c.headers_unique))progress='Писем без повторов — '+n(c.headers_unique)+'.'
-  }else if(c.reading_stopped&&bodies){
-    progress=c.body_processed==null?'Получены тексты '+bodies+' выбранных писем.':'Обработано '+bodies+' выбранных писем.'
+  const headers=fraction(c.headers_unique,c.total)
+  const skipped=c.read_errors||c.connection_skipped||c.schema_skipped
+  const fewTexts=c.body_planned>0&&count(c.bodies)&&c.bodies*2<=c.body_planned
+  const minor=!!(skipped||c.read_status_unknown)&&!failure&&!c.interrupted&&!c.reading_stopped&&
+    !headers&&!bodies&&!lists&&!fewTexts
+  let title='Часть писем могла не попасть в обзор'
+  if(c.interrupted||headers){
+    title=count(c.headers_unique)?'Проверено заголовков — '+(headers||n(c.headers_unique)):'Сбор заголовков прервался'
+  }else if(bodies){
+    title=c.body_processed==null?'Получено текстов — '+bodies:
+      'Обработано '+bodies+(plural.select(c.body_planned)==='one'?' выбранного письма':' выбранных писем')
   }else if(c.reading_stopped&&lists){
-    progress='Проверено рассылок — '+lists+'.'
-  }else if(c.read_errors){
-    progress='Писем с недоступным текстом — '+n(c.read_errors)+'.'
-  }else if(c.read_status_unknown){
-    progress='Писем без отметки о прочтении — '+n(c.read_status_unknown)+'.'
-  }
+    title='Проверено рассылок — '+lists
+  }else if(c.reading_stopped)title='Чтение писем прервалось'
+  else if(c.unread_stopped)title='Проверка непрочитанных писем прервалась'
+  else if(c.limited)title='В обзоре только выбранные письма'
+  else if(skipped)title='Писем без текста — '+n(skipped)
+  else if(c.read_status_unknown)title='Писем без отметки о прочтении — '+n(c.read_status_unknown)
+  const reason=failure||(c.interrupted||headers?'Не все заголовки удалось получить.':
+    c.reading_stopped?'Сбор прервался до конца проверки.':
+    c.connection_skipped?'Из-за сбоя связи не удалось получить отдельные тексты.':
+    c.schema_skipped?'Не все ответы Почты удалось надёжно разобрать.':
+    c.read_status_unknown?'Тексты без отметки о прочтении пропущены.':'Часть данных недоступна.')
   const resume=c.resume_available?
-    'Сбор можно продолжить с тем же подключением в течение суток после сохранения.'+
-      (c.resume_limited?' Сохранилась только часть результатов.':''):''
-  const fallback=c.interrupted?'Список писем загружен не полностью.':
-    c.reading_stopped?'Программа не успела проверить все письма.':'Часть писем могла не попасть в итоги.'
-  return {title:'Обзор неполный',reason:reason||(!progress?fallback:''),progress,resume}
+    'Сбор можно продолжить с тем же подключением в течение суток с последней записи.'+
+      (c.resume_limited?' При продолжении часть данных придётся получить заново.':''):''
+  return {title,reason,resume,minor}
 }
 
 export function dots(values,asof){

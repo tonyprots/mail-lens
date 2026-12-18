@@ -294,8 +294,6 @@ def attach_available(item, raw, *, api=None, meta=None):
                or any(not _source_priority(file, mime) for file, mime in documents))
     if (meta is None and missing
             and _GET in (getattr(api, '_tools', None) or {})):
-        if callable(getattr(api, 'pause', None)):
-            api.pause(.65)
         meta = api._call(_GET, api._schema(_GET).arguments(message=item['id']))
     if meta is not None:
         extra = _files(meta, item['id'], require_read=True, guarded=guarded)

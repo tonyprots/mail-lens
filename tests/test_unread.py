@@ -75,9 +75,43 @@ class UnreadTests(unittest.TestCase):
             cache.close()
 
     def test_no_blind_retry_if_the_server_disconnects_during_read(self):
-        data,calls=collect([NOTICE],[META,dict(content('503 Service unavailable'), isError=True)])
-        self.assertEqual([name for name,_ in calls],[_GET,_READ])
-        self.assertTrue(data['coverage']['reading_stopped'])
+        failure=dict(content('503 Service unavailable'), isError=True)
+        data,calls=collect([NOTICE],[META,failure,META,META,TICKET,META])
+        self.assertEqual([name for name,_ in calls],[_GET,_READ,_GET]*2)
+        self.assertTrue(all(args['message_id']==NOTICE['id'] for _,args in calls))
+        self.assertTrue(all(args['peek'] and not args['mark_as_read'] for name,args in calls if name==_READ))
+        usage=data['coverage']
+        self.assertEqual((usage['body_requests'],usage['unread_checked'],usage['body_processed']),(2,1,1))
+        self.assertFalse(usage['partial'])
+        self.assertTrue(data['trips'])
+
+    def test_disconnect_with_unverified_postcheck_blocks_unread_only(self):
+        failure=dict(content('503 Service unavailable'), isError=True)
+        other=dict(NOTICE,id='80454',date='2026-02-27')
+        seen=dict(NOTICE,id='80453',is_read=True,date='2026-02-26')
+        for check in ([dict(META,is_read=True)],[failure]*6):
+            data,calls=collect([NOTICE,other,seen],[META,failure,*check,dict(id='80453',body='Ticket attached')])
+            self.assertEqual([name for name,_ in calls],[_GET,_READ]+[_GET]*len(check)+[_READ])
+            self.assertEqual(calls[-1][1]['message_id'],seen['id'])
+            usage=data['coverage']
+            self.assertTrue(usage['unread_stopped'] and usage['partial'])
+            self.assertFalse(usage['reading_stopped'])
+            self.assertEqual((usage['unread_skipped'],usage['bodies'],usage['body_processed']),(2,1,3))
+
+    def test_deferred_unread_cannot_use_an_old_status_or_a_different_identity(self):
+        failure=dict(content('503 Service unavailable'), isError=True)
+        for check,flag in ((dict(META,is_read=True),'read_status_unknown'),
+                           (dict(META,id='99999'),'schema_reason_id_conflict')):
+            data,calls=collect([NOTICE],[META,failure,META,check])
+            self.assertEqual([name for name,_ in calls],[_GET,_READ,_GET,_GET])
+            self.assertTrue(data['coverage'][flag] and data['coverage']['partial'])
+            self.assertFalse(data['trips'])
+
+    def test_postcheck_outage_cannot_hide_a_conflicting_id(self):
+        failure=dict(content('503 Service unavailable'), isError=True)
+        data,calls=collect([NOTICE],[META,dict(TICKET,id='99999'),*[failure]*6])
+        self.assertEqual([name for name,_ in calls],[_GET,_READ]+[_GET]*6)
+        self.assertTrue(data['coverage']['reading_stopped'] and data['coverage']['schema_reason_id_conflict'])
         self.assertFalse(data['trips'])
 
     def test_explicit_guarantee_and_two_status_checks_preserve_unread_header(self):
@@ -124,11 +158,14 @@ class UnreadTests(unittest.TestCase):
             self.assertEqual(data['coverage']['unread_skipped'], 2)
 
     def test_skip_after_status_change_does_not_wait_for_a_nonexistent_request(self):
+        from unittest.mock import patch
         pauses=[]
         other=dict(NOTICE,id='80454',date='2026-02-27')
-        data,calls=collect([NOTICE,other],[META,TICKET,dict(META,is_read=True)],pause=pauses.append)
+        with patch.object(mailbox.time,'monotonic',return_value=0):
+            data,calls=collect([NOTICE,other],[META,TICKET,dict(META,is_read=True)],pause=pauses.append)
         self.assertEqual([name for name,_ in calls],[_GET,_READ,_GET])
-        self.assertEqual(pauses,[.65,.65,.65])
+        # Между списком папок, страницей заголовков и тремя вызовами для письма.
+        self.assertEqual(pauses,[.65]*4)
         self.assertTrue(data['coverage']['unread_stopped'])
         self.assertEqual(data['coverage']['body_processed'],2)
 

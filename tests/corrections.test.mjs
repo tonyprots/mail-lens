@@ -95,34 +95,48 @@ test('Нельзя загрузить обычную копию, повтор п
   }
 })
 
-test('Неполный обзор поясняет только незавершённый этап',()=>{
+test('Охват незавершённого этапа виден до раскрытия причины остановки',()=>{
   assert.equal(coverageWarning({body_planned:5}),null)
-  assert.equal(coverageWarning({partial:true}).title,'Обзор неполный')
+  assert.match(coverageWarning({partial:true}).title,/часть писем/i)
   const warning=coverageWarning({reading_stopped:true,rate_limited:true,body_processed:0,body_requests:1,body_planned:35,
     newsletters_processed:4,newsletters_planned:7,read_status_unknown:16,read_errors:1,resume_available:true,resume_limited:true})
-  assert.equal(warning.title,'Обзор неполный')
+  assert.match(warning.title,/0 из 35/)
   assert.match(warning.reason,/ограничила/)
-  assert.match(warning.progress,/0 из 35/)
-  assert.doesNotMatch(warning.progress,/4 из 7|Ошибок|16/)
+  assert.doesNotMatch(warning.reason,/0 из 35/)
+  assert.doesNotMatch(warning.title,/4 из 7|Ошибок|16/)
   assert.match(warning.resume,/в течение суток.*часть/)
   const stopped=coverageWarning({interrupted:true,examined:57,headers_unique:52,total:50,connection_failed:true})
-  assert.match(stopped.progress,/52/)
-  assert.doesNotMatch(stopped.progress,/из 50|57/)
+  assert.match(stopped.title,/52/)
+  assert.doesNotMatch(stopped.title,/из 50|57/)
   assert.doesNotMatch(stopped.resume,/в течение суток/)
   assert.match(stopped.reason,/Соединение/)
   const unknown=coverageWarning({partial:true,body_requests:1,body_planned:10})
-  assert.doesNotMatch(unknown.progress,/1 из 10/)
+  assert.doesNotMatch(unknown.title,/1 из 10/)
+})
+
+test('Отдельный пропуск остаётся в обзоре без предупреждения в каждой истории',()=>{
+  const c={partial:true,body_processed:61,body_planned:61,bodies:60,read_errors:1}
+  for(const reason of [{connection_skipped:1},{schema_skipped:1},{}]){
+    const warning=coverageWarning({...c,...reason})
+    assert.equal(warning.minor,true)
+    assert.match(warning.title,/1/)
+  }
+  for(const issue of [{reading_stopped:true},{unread_stopped:true},{interrupted:true},
+    {headers_unique:20,total:100},{body_processed:10},{access_denied:true},{bodies:2,read_errors:59}]){
+    assert.equal(coverageWarning({...c,...issue}).minor,false)
+  }
+  assert.match(coverageWarning({...c,connection_skipped:1}).reason,/связи/)
 })
 
 test('В старом снимке сравниваем тексты с планом, без повторов заголовков и сложения разных этапов',()=>{
   const warning=coverageWarning({partial:true,reading_stopped:true,examined:106,total:100,
     newsletters_processed:17,newsletters_planned:17,body_requests:26,resumed:37,bodies:59,body_planned:120})
-  assert.match(warning.progress,/59 из 120/)
+  assert.match(warning.title,/59 из 120/)
   assert.doesNotMatch(JSON.stringify(warning),/106|100|17|26|37|63|Позже запустите|суток/)
   assert.equal(coverageWarning({header_count_changed:true,headers_unique:102,total:100}),null)
-  assert.doesNotMatch(coverageWarning({interrupted:true,examined:106,total:100}).progress,/106/)
+  assert.doesNotMatch(coverageWarning({interrupted:true,examined:106,total:100}).title,/106/)
   const lists=coverageWarning({reading_stopped:true,body_processed:4,body_planned:4,
     newsletters_processed:3,newsletters_planned:7})
-  assert.match(lists.progress,/3 из 7/)
-  assert.doesNotMatch(lists.progress,/4 из 4/)
+  assert.match(lists.title,/3 из 7/)
+  assert.doesNotMatch(lists.title,/4 из 4/)
 })

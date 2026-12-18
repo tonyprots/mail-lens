@@ -12,6 +12,17 @@ def report(*rows):
 
 
 class SpecialtyStores(unittest.TestCase):
+    def test_directions_in_checkout_are_not_a_travel_expense(self):
+        order=notice('pitergsm.ru','Новый заказ в магазине',
+                     'Ваш заказ № 552277 от 12.02.2026 на сумму 35 000 ₽. Заказ оформлен. '
+                     'Как доехать до пункта выдачи на автобусе.')
+        data=report(order)
+        purchase,=data['shopRecords']
+        op,=data['operations']
+        self.assertFalse(data['events'])
+        self.assertEqual(purchase['checkoutRUB'],3500000)
+        self.assertEqual((op['status'],op['category'],op['amount']),('pending','Покупки',3500000))
+
     def test_checkout_is_order_information_only(self):
         examples=[
             ('pitergsm.ru','Ваш заказ № 994433 оформлен',

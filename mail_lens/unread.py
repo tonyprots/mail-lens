@@ -1,5 +1,5 @@
 """Чтение служебного письма с проверкой, что оно осталось непрочитанным."""
-from .yandex import (_BODY_FIELDS, _GET, _IdentityError, _MessageFormat, _TextUnavailable,
+from .yandex import (_BODY_FIELDS, _GET, _IdentityError, _MessageFormat, _TextUnavailable, TemporaryError,
                      _check_message_wrappers, _identifier, _key, _single_item)
 
 
@@ -49,30 +49,33 @@ def fetch(api, row, args, stats):
     params = api._schema(_GET).arguments(message=mid)
 
     def metadata():
-        result = api._call(_GET, params)
-        _single_item(result, mid)
+        try:
+            result = api._call(_GET, params)
+            _single_item(result, mid)
+        except TemporaryError:
+            stats.update(unread_stopped=True, partial=True)
+            raise
         return result if confirmed(result, mid) else None
 
     if metadata() is not None:
-        api.pause(.65)
         stats['body_requests'] += 1
-        # Повтор без новой проверки опасен. Даже после временного сбоя
-        # следующий запуск заново сверяет состояние письма.
+        # У каждого чтения своя пара проверок, в том числе у отложенного.
         try:
             raw = api.read_once(args)
             _check_message_wrappers(raw, mid=mid)
-        except (_MessageFormat, _IdentityError):
-            # Даже после отказа от ответа проверяем статус по исходному ID.
-            api.pause(.65)
-            if metadata() is None:
-                stats['unread_stopped'] = True
-                stats['partial'] = True
+        except (_MessageFormat, _IdentityError, TemporaryError) as error:
+            # Сервер мог выполнить запрос, даже если ответ не дошёл.
+            try:
+                if metadata() is None:
+                    stats.update(unread_stopped=True, partial=True)
+            except TemporaryError:
+                # Сбой контрольного запроса не отменяет конфликт ID.
+                raise error from None
             raise
         except _TextUnavailable:
             # Как и при явном null в ответе, после повторной сверки статуса
             # можно обработать билет, доступный только в метаданных.
             raw = {'id': mid, 'body': None}
-        api.pause(.65)
         meta = metadata()
         if meta is not None and confirmed(raw, mid, require_status=False):
             stats['unread_checked'] = stats.get('unread_checked', 0) + 1

@@ -43,10 +43,13 @@ export function activity(r,year=r.asof.slice(0,4),month=''){
   const months=buckets(all,12,r=>Number(r.date.slice(5,7))-1)
   const index=Number(month)-1
   const selected=months[index]?all.filter(r=>Number(r.date.slice(5,7))===index+1):all
-  const classes=group(selected.filter(t=>t.type),t=>t.type)
-  const known=selected.filter(t=>Number.isInteger(t.hour))
+  const typed=selected.filter(t=>t.type)
+  const classes=group(typed,t=>t.type)
+  const known=selected.filter(t=>Number.isInteger(t.hour)&&t.hour>=0&&t.hour<24)
   const hours=buckets(known,4,r=>Math.floor(r.hour/6))
+  const hasHeadersOnly=selected.some(t=>r.sources?.[t.source]?.body===false)
   return {year,all,months,month:months[index]?index:-1,shops,classes,hours,...rideMetrics(selected),
+    classCount:typed.length,hourCount:known.length,hasHeadersOnly,
     orderCount:sum(shops,'count'),peak:months.indexOf(Math.max(...months))}
 }
 

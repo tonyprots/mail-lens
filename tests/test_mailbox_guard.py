@@ -13,6 +13,13 @@ def notice(mid,subject,sender='notice@yoomoney.ru',**extra):
 
 
 class HeaderGuard(unittest.TestCase):
+    def test_plain_and_named_senders_keep_the_same_privacy_checks(self):
+        for sender in ('Orders+Shop@Market.Example','Магазин <Orders+Shop@Market.Example>'):
+            self.assertEqual(templates.safe_header(notice(1,'Чек',sender)),('orders+shop','market.example'))
+        for sender in ('SeCurity+Shop@Market.Example','Магазин <SeCurity+Shop@Market.Example>',
+                       'Orders+Shop@Market.X','Паспорт <Orders+Shop@Market.Example>'):
+            self.assertIsNone(templates.safe_header(notice(1,'Чек',sender)))
+
     def test_booking_pin_does_not_hide_hotel_or_reach_report(self):
         subject='Бронирование отеля подтверждено. PIN code: 762513'
         booking=notice(1,subject,'orders@hotels.trip.com')

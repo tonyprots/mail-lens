@@ -56,12 +56,62 @@ class Client(YandexMail):
 
 
 class NetworkTests(unittest.TestCase):
+    def test_isolated_outage_retries_after_the_rest_even_for_the_last_message(self):
+        for mid in ('31002','31004'):
+            with self.subTest(mid=mid):
+                client=Client(failure={mid:[TemporaryError()]*3})
+                report=client.scan()
+                usage=report['coverage']
+                self.assertEqual(client.read[-1],mid)
+                self.assertEqual(client.read.count(mid),4)
+                self.assertEqual((usage['body_processed'],usage['bodies'],len(report['cityRides'])),(4,4,4))
+                self.assertEqual((usage['body_requests'],usage['read_errors']),(5,0))
+                self.assertFalse(usage['partial'] or usage['reading_stopped'])
+
+    def test_persistent_outage_on_one_message_does_not_pollute_cache_or_block_other_messages(self):
+        from unittest.mock import Mock
+        checkpoint=Mock()
+        checkpoint.restore.return_value=False
+        client=Client(failure={'31002':[TemporaryError()]*20})
+        usage=client.scan(checkpoint)['coverage']
+        self.assertEqual(len(client.read),9)
+        self.assertEqual((usage['body_processed'],usage['bodies'],usage['read_errors']),(4,3,1))
+        self.assertTrue(usage['partial'])
+        self.assertFalse(usage['reading_stopped'])
+        self.assertEqual(usage['connection_skipped'],1)
+        self.assertCountEqual([c.args[0]['id'] for c in checkpoint.record.call_args_list],['31001','31003','31004'])
+
+    def test_recovery_continues_the_plan_without_repeating_successes(self):
+        client=Client(failure={'31002':[TemporaryError()]*3,'31003':[TemporaryError()]*4})
+        waits=[]
+        usage=client.scan(pause=waits.append)['coverage']
+        self.assertFalse(usage['partial'])
+        self.assertEqual((usage['body_processed'],usage['bodies']),(4,4))
+        self.assertEqual(client.read,['31001']+['31002']*3+['31003']*5+['31004','31002'])
+        self.assertEqual([v for v in waits if v>1],[2,5,2,5,15,45])
+
+    def test_consecutive_outages_stop_before_the_next_message(self):
+        client=Client(failure={mid:[TemporaryError()]*10 for mid in ('31002','31003')})
+        waits=[]
+        usage=client.scan(pause=waits.append)['coverage']
+        self.assertEqual(client.read,['31001']+['31002']*3+['31003']*6)
+        self.assertEqual([v for v in waits if v>1],[2,5,2,5,15,45,120])
+        self.assertTrue(usage['partial'] and usage['connection_failed'] and usage['reading_stopped'])
+        self.assertEqual((usage['body_processed'],usage['body_planned']),(1,4))
+
+    def test_persistent_failure_is_not_retried_again_for_newsletter_links(self):
+        rows=[header(31000+n,subject='Your flight ticket',sender='news@shop.example',
+                     date=f'2026-03-1{n}',is_read=n==1) for n in range(1,7)]
+        client=Client(rows=rows,failure={'31001':[TemporaryError()]*20})
+        usage=client.scan()['coverage']
+        self.assertEqual((len(client.read),usage['read_errors'],usage['body_processed']),(9,1,1))
+        self.assertFalse(usage['reading_stopped'])
+
     def test_only_safe_stop_reasons_and_finished_bodies_are_reported(self):
         for error,code,attempts in ((YandexError(_ACCESS),'access_denied',1),
                                     (YandexError(_SCHEMA),'schema_failed',1),
                                     (CertificateError(),'certificate_failed',1),
                                     (RateLimitError(),'rate_limited',1),
-                                    (TemporaryError(),'connection_failed',3),
                                     (YandexError('PRIVATE_MARKER'),'mail_failed',1)):
             with self.subTest(code=code):
                 client=Client(failure={'31002':[error]*attempts})
@@ -72,7 +122,7 @@ class NetworkTests(unittest.TestCase):
                 self.assertNotIn('PRIVATE_MARKER',str(usage))
 
     def test_header_interruption_disables_later_requests(self):
-        def partial(*args):
+        def partial(*args,**kwargs):
             yield [header(31001)],{'cursor':'next'},False
             raise YandexError(_ACCESS)
         client=Client()
@@ -110,7 +160,7 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(len(data['cityRides']),1)
 
     def test_no_page_cutoff_and_no_empty_loop(self):
-        def many(*args):
+        def many(*args,**kwargs):
             for i in range(5002):
                 yield [header(30000+i,subject='Новости',is_read=False)],{'cursor':str(i)},False
             yield [header(30000,subject='Новости',is_read=False)],{'cursor':'again'},False
@@ -426,7 +476,27 @@ class RestartTests(unittest.TestCase):
         self.assertNotIn('Каршеринг',output.getvalue())
         self.assertNotIn('fixtureA',output.getvalue())
 
-    def test_agent_exposes_partial_result_before_exit_then_resumes_on_explicit_run(self):
+    def test_long_outage_does_not_build_a_report_and_resumes_with_the_same_output(self):
+        first=Client(failure={mid:[TemporaryError()]*10 for mid in ('31002','31003')})
+        second=Client()
+        output=self.home/'Обзор.html'
+        stdout,stderr=StringIO(),StringIO()
+        with patch.object(agent,'agent_connection',side_effect=[first,second]), \
+                patch.object(agent,'scan',side_effect=lambda *a, **kw: mailbox.scan(*a,today=DAY,**kw)), \
+                patch.object(mailbox.time,'sleep'),redirect_stdout(stdout),redirect_stderr(stderr):
+            with patch.object(mailbox,'assemble',wraps=mailbox.assemble) as assemble, self.assertRaises(SystemExit) as exc:
+                agent.run(None,output,open_browser=False)
+            self.assertEqual(exc.exception.code,3)
+            self.assertIn('MAIL_LENS_PAUSED connection_failed resume',stderr.getvalue())
+            self.assertFalse(stdout.getvalue() or output.exists())
+            assemble.assert_not_called()
+            agent.run(None,output,open_browser=False)
+        self.assertTrue(output.exists())
+        self.assertEqual(stdout.getvalue().strip(),str(output))
+        self.assertEqual(second.read,['31002','31003','31004'])
+        self.assertFalse([p for p in self.home.rglob('*.part') if p.stat().st_size])
+
+    def test_agent_waits_for_explicit_resume_before_publishing_the_complete_result(self):
         first=Client(failure={'31003':[RateLimitError('PRIVATE_MARKER')]})
         second=Client()
         reports=[]
@@ -434,19 +504,23 @@ class RestartTests(unittest.TestCase):
         with patch.object(agent,'agent_connection',side_effect=[first,second]) as connect, \
                 patch.object(agent,'scan',side_effect=lambda *a, **kw: mailbox.scan(*a,today=DAY,**kw)), \
                 patch.object(mailbox.time,'sleep'),redirect_stdout(stdout),redirect_stderr(stderr), \
-                patch.object(agent.webbrowser,'open',return_value=True), \
+                patch.object(agent.webbrowser,'open',return_value=True) as browser, \
                 patch.object(agent,'save_report',side_effect=lambda r,output: reports.append(r) or output):
             with self.assertRaises(SystemExit) as exc:agent.run(None,None,open_browser=True,progress=True)
             self.assertEqual(exc.exception.code,3)
             connect.assert_called_once_with()
-            usage=reports[0]['coverage']
-            self.assertTrue(usage['resume_available'] and not usage['resume_limited'])
-            self.assertIn('MAIL_LENS_PARTIAL rate_limited resume',stderr.getvalue())
+            self.assertFalse(reports)
+            browser.assert_not_called()
+            self.assertIn('MAIL_LENS_PAUSED rate_limited resume',stderr.getvalue())
             self.assertIn('2 из 4',stderr.getvalue())
-            self.assertIn('неполный отчёт',stderr.getvalue())
+            self.assertIn('Осталось обработать — 2',stderr.getvalue())
             self.assertNotIn('PRIVATE_MARKER',stderr.getvalue())
+            self.assertFalse(stdout.getvalue())
+            self.assertTrue([p for p in self.home.rglob('*.part') if p.stat().st_size])
+            agent.run(None,None,open_browser=True)
+            browser.assert_called_once()
             self.assertTrue(stdout.getvalue().strip().endswith('.html'))
-            agent.run(None,None,open_browser=False)
         self.assertEqual(second.read,['31003','31004'])
-        self.assertEqual(len(reports[1]['cityRides']),4)
+        self.assertEqual(len(reports),1)
+        self.assertEqual(len(reports[0]['cityRides']),4)
         self.assertFalse([p for p in self.home.rglob('*.part') if p.stat().st_size])

@@ -59,6 +59,117 @@ class Inbox:
 
 
 class FullScanTests(unittest.TestCase):
+    def test_incomplete_folder_without_cursor_cannot_produce_a_final_report(self):
+        from mail_lens.completion import pause_reason
+        class Cut(Inbox):
+            def _call(self,name,args):
+                result=super()._call(name,args)
+                if name==_LIST:
+                    result.pop('next_cursor',None)
+                    result['has_more']=True
+                return result
+        rows=[header(70000+i) for i in range(81)]
+        api=Cut(rows,{r['id']:ride(r['id']) for r in rows})
+        c=api.scan(None)['coverage']
+        self.assertEqual(pause_reason(c),'headers_missing')
+        self.assertFalse(api.read)
+
+    def test_outage_resumes_at_same_cursor_and_shares_recovery_budget(self):
+        from mail_lens.yandex import TemporaryError
+        pages=[]
+        waits=[]
+        class Offline(Inbox):
+            def _call(self,name,args):
+                if name==_LIST:
+                    cursor=args.get('cursor')
+                    pages.append(cursor)
+                    if cursor and pages.count(cursor)<=4:
+                        raise TemporaryError()
+                return super()._call(name,args)
+        rows=[header(71000+i) for i in range(161)]
+        api=Offline(rows,{})
+        c=mailbox.scan(api,today=DAY,max_bodies=None,pause=waits.append)['coverage']
+        self.assertEqual(pages,[None]+['80']*5+['160']*4)
+        self.assertEqual([v for v in waits if v>5],[15,45,120])
+        self.assertTrue(c['connection_failed'] and c['interrupted'])
+        self.assertEqual(c['headers_unique'],160)
+        self.assertFalse(api.read)
+
+    def test_repeated_page_cannot_be_mistaken_for_a_complete_scan(self):
+        from mail_lens.completion import pause_reason
+        page=[header(71100+i) for i in range(80)]
+        api=Inbox(page+page+[header(72000)],{r['id']:ride(r['id']) for r in page})
+        usage=api.scan(None)['coverage']
+        self.assertEqual(pause_reason(usage),'headers_stopped')
+        self.assertFalse(api.read)
+
+    def test_header_selection_overlaps_the_next_page_but_never_reads_early(self):
+        from threading import Event
+        from mail_lens.yandex import TemporaryError
+        classified=Event()
+        second=Event()
+        original=mailbox._category
+        def category(row,address):
+            classified.set()
+            self.assertTrue(second.wait(2))
+            return original(row,address)
+        class TwoPages(Inbox):
+            def _call(self,name,args):
+                if name==_LIST and args.get('cursor'):
+                    second.set()
+                    self.test.assertTrue(classified.wait(2))
+                    self.test.assertFalse(self.read)
+                    raise TemporaryError()
+                return super()._call(name,args)
+        rows=[header(62000+i) for i in range(81)]
+        api=TwoPages(rows,{})
+        api.test=self
+        with patch.object(mailbox,'_category',category):
+            data=api.scan(None)
+        self.assertTrue(data['coverage']['interrupted'])
+        self.assertEqual(data['coverage']['body_planned'],80)
+        self.assertEqual(data['coverage']['headers_unique'],80)
+        self.assertFalse(api.read)
+
+    def test_full_scan_counts_response_time_against_request_spacing(self):
+        now=0.
+        started=[]
+        durations=iter([.45,.7,.4,.8,.2])
+        def wait(seconds):
+            nonlocal now
+            now+=seconds
+        class Delayed(Inbox):
+            def _call(self,name,args):
+                started.append(round(now,3))
+                wait(next(durations))
+                return super()._call(name,args)
+        rows=[header(i) for i in range(61000,61003)]
+        api=Delayed(rows,{r['id']:ride(r['id']) for r in rows})
+        with patch.object(mailbox.time,'monotonic',side_effect=lambda:now):
+            data=mailbox.scan(api,today=DAY,max_bodies=None,pause=wait)
+        self.assertEqual(started,[0,.65,1.35,2.,2.8])
+        self.assertEqual(data['coverage']['bodies'],3)
+
+    def test_recurring_ride_reports_advance_alongside_receipts_without_delaying_tickets(self):
+        rides=[header(41000+i,sender='sample+taxi@taxi.yandex.ru') for i in range(4)]
+        receipts=[header(42000+i,OLD,'Кассовый чек '+word,'kassa@ofd.ru')
+                  for i,word in enumerate('альфа бета гамма дельта йота сигма омега каппа тета дзета'.split())]
+        tickets=[header(43000,DAY,'Ваш билет на поезд','notice@rzd.ru'),
+                 header(43001,OLD,'Отмена бронирования','notice@booking.com')]
+        rows=receipts+rides+tickets
+        texts={r['id']:'Документ' for r in rows}
+        for i,row in enumerate(rides):
+            texts[row['id']]=(f'От 0{i}:05 до 0{i}:25. Стоимость 710 ₽. Тариф Эконом. '
+                             'Дата 15 декабря 2026 года. Время в пути 20 мин.')
+        api=Inbox(rows,texts)
+        data=api.scan(None)
+        self.assertEqual(api.read[:2],['43001','43000'])
+        self.assertCountEqual(api.read,texts)
+        self.assertIn('41001',api.read[:8])
+        self.assertTrue(any(r['id'] in api.read[:5] for r in receipts))
+        self.assertCountEqual([(t['hour'],t['type']) for t in data['taxiRides']],[(i,'Эконом') for i in range(4)])
+        self.assertNotIn('41001',[r['id'] for r in mailbox.shortlist(rows,8)])
+
     def test_full_scan_reads_recent_repeat_tickets_before_old_unique_templates(self):
         rows = [header(32001, DAY, 'Ваш билет на поезд', 'notice@rzd.ru'),
                 header(32002, '2026-12-10', 'Ваш билет на поезд', 'notice@rzd.ru'),

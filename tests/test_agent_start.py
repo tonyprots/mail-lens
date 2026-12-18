@@ -239,6 +239,9 @@ class AgentStartTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as exc:
             self.launch('--agent')
         self.assertEqual(exc.exception.code,3)
+        self.assertIn('MAIL_LENS_PAUSED schema_failed none',self.stderr.getvalue())
+        self.assertFalse(self.stdout.getvalue())
+        self.open.assert_not_called()
         self.assertIn('MAIL_LENS_SCHEMA identity',self.stderr.getvalue())
         self.assertIn('MAIL_LENS_SCHEMA_REASON items_multiple',self.stderr.getvalue())
         self.assertNotIn('id_conflict',self.stderr.getvalue())
@@ -253,6 +256,37 @@ class AgentStartTests(unittest.TestCase):
         self.assertIn('MAIL_LENS_PROGRESS headers 91 - 91 0',self.stderr.getvalue())
         self.assertIn('Проверено заголовков — 91',self.stderr.getvalue())
         self.assertNotIn('102',self.stderr.getvalue())
+
+    def test_connection_stop_distinguishes_processed_letters_from_available_texts(self):
+        stats=dict(reading_stopped=True,body_processed=16,body_planned=65,bodies=15,resumed=12,
+                   headers_unique=180,read_errors=1,schema_skipped=1)
+        agent._notice('connection_failed','limited',coverage=stats,progress=True)
+        notice=self.stderr.getvalue()
+        self.assertIn('MAIL_LENS_PARTIAL connection_failed limited',notice)
+        self.assertIn('16 из 65',notice)
+        self.assertIn('текстов — 15',notice)
+        self.assertIn('Осталось обработать — 49',notice)
+        self.assertIn('часть данных',notice)
+        self.assertNotIn('интернет',notice)
+
+    def test_one_skipped_text_does_not_label_the_whole_report_incomplete(self):
+        self.scan.return_value['coverage']=dict(partial=True,body_processed=70,body_planned=70,
+            bodies=69,schema_skipped=1,read_errors=1)
+        self.launch('--agent')
+        notice=self.stderr.getvalue()
+        self.assertIn('MAIL_LENS_PARTIAL schema_skipped none',notice)
+        self.assertIn('текстов — 69',notice)
+        self.assertNotIn('неполный отчёт',notice)
+        self.assertNotIn('Осталось обработать',notice)
+
+    def test_isolated_connection_skip_is_not_reported_as_an_outage(self):
+        self.scan.return_value['coverage']=dict(partial=True,body_processed=41,body_planned=41,
+            bodies=40,connection_skipped=1,read_errors=1)
+        self.launch('--agent')
+        notice=self.stderr.getvalue()
+        self.assertIn('MAIL_LENS_PARTIAL connection_skipped none',notice)
+        self.assertIn('сбоя связи',notice)
+        self.assertNotIn('прервалась',notice)
 
     def test_read_stop_does_not_claim_newsletter_checks_completed(self):
         stats=dict(reading_stopped=True,body_processed=40,body_planned=240,
@@ -382,10 +416,87 @@ class AgentStartTests(unittest.TestCase):
         self.assertFalse(self.stdout.getvalue())
         self.save.assert_not_called()
 
-    def test_partial_headers_keep_path_and_stop_even_if_browser_opens(self):
+    def test_no_checkpoint_preserves_a_private_draft_and_leaves_output_free(self):
+        from mail_lens import standalone
+        from mail_lens.engine import report
+        from mail_lens.sample import demo
+        data=report(demo(2026),today='2026-03-20')
+        data['coverage'].update(interrupted=True,access_denied=True,examined=123,amounts_matched=12)
+        self.scan.return_value=data
+        self.save.side_effect=standalone.save_report
+        draft=self.path.with_name('Черновик — Разбор почты.html')
+        draft.write_text(_PRIVATE)
+        with self.assertRaises(SystemExit) as exc:
+            self.launch('--start','--no-progress','--audit-templates','--output',str(self.path))
+        self.assertEqual(exc.exception.code,3)
+        self.assertFalse(self.stdout.getvalue())
+        self.assertIn('MAIL_LENS_PAUSED access_denied none',self.stderr.getvalue())
+        self.assertNotIn('123',self.stderr.getvalue())
+        self.assertNotIn('в течение суток',self.stderr.getvalue())
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.path.with_suffix('.templates.json').exists())
+        self.assertEqual(draft.read_text(),_PRIVATE)
+        saved,=[f for f in self.path.parent.iterdir() if f!=draft]
+        self.assertIn('Черновик',saved.name)
+        self.assertIn(saved.name,self.stderr.getvalue())
+        self.assertIn('id="snapshot"',saved.read_text())
+        if os.name=='posix':
+            self.assertEqual(saved.stat().st_mode & 0o077,0)
+        self.open.assert_not_called()
+
+    def test_draft_write_failure_does_not_suggest_a_report_or_expose_errors(self):
+        self.scan.return_value['coverage']=dict(reading_stopped=True,connection_failed=True)
+        self.save.side_effect=OSError(_PRIVATE)
+        with self.assertRaises(SystemExit) as exc:
+            self.launch('--agent')
+        self.assertEqual(exc.exception.code,3)
+        self.assertIn('MAIL_LENS_PAUSED connection_failed none',self.stderr.getvalue())
+        self.assertIn('не удалось сохранить черновик',self.stderr.getvalue().lower())
+        self.assertFalse(self.stdout.getvalue())
+        self.open.assert_not_called()
+
+    def test_incomplete_queues_and_widespread_read_errors_keep_encrypted_progress(self):
+        examples=[
+            (dict(headers_stopped=True,headers_unique=10,examined=11),'headers_stopped','10'),
+            (dict(body_processed=6,body_planned=12),'queue_stopped','6 из 12'),
+            (dict(body_processed=4,body_planned=4,newsletters_processed=5,newsletters_planned=21),
+             'queue_stopped','5 из 21'),
+            (dict(body_processed=8,body_planned=8,read_errors=5,connection_skipped=5),
+             'many_read_errors','5 из 8'),
+            (dict(body_processed=7,body_planned=7,unread_stopped=True),'unread_stopped','непрочитанным'),
+        ]
+        for stats,reason,detail in examples:
+            self.stderr.seek(0)
+            self.stderr.truncate(0)
+            self.scan.return_value['coverage']=dict(stats,partial=True,amounts_matched=777)
+            with self.subTest(reason=reason), patch('mail_lens.checkpoint.Checkpoint') as cache:
+                cache.return_value.limited=True
+                with self.assertRaises(SystemExit) as exc:
+                    self.launch('--agent','--audit-templates')
+                self.assertEqual(exc.exception.code,3)
+                self.assertIn(f'MAIL_LENS_PAUSED {reason} limited',self.stderr.getvalue())
+                self.assertIn(detail,self.stderr.getvalue())
+                self.assertNotIn('MAIL_LENS_VERIFY',self.stderr.getvalue())
+                self.assertFalse(self.stdout.getvalue())
+                cache.return_value.close.assert_called_once_with()
+        self.save.assert_not_called()
+        self.open.assert_not_called()
+
+    def test_completed_scan_with_empty_texts_or_isolated_errors_is_published(self):
+        for extra in [dict(body_planned=1,body_processed=1,read_errors=1),
+                      dict(body_planned=12,body_processed=12,read_errors=6),
+                      dict(body_planned=9,body_processed=9,read_errors=7,body_read_errors=1,
+                           newsletters_planned=8,newsletters_processed=8),
+                      dict(headers_unique=88,total=89,read_status_unknown=1)]:
+            self.scan.return_value['coverage']=dict(extra,partial=True,bodies=0)
+            self.launch('--start')
+        self.assertEqual(self.open.call_count,4)
+        self.assertNotIn('MAIL_LENS_PAUSED',self.stderr.getvalue())
+
+    def test_explicit_limit_can_still_save_and_open_a_partial_result(self):
         self.scan.return_value['coverage'] = dict(interrupted=True,access_denied=True,examined=123)
         with self.assertRaises(SystemExit) as exc:
-            self.launch('--start','--no-progress')
+            self.launch('--start','--no-progress','--texts','0')
         self.assertEqual(exc.exception.code,3)
         self.assertEqual(self.stdout.getvalue().splitlines(),[str(self.path)])
         self.assertIn('MAIL_LENS_PARTIAL access_denied none',self.stderr.getvalue())

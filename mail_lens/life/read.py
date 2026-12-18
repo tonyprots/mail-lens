@@ -324,6 +324,11 @@ def read(message: dict) -> list[Observation]:
             and re.search(r'\bрейс(?:е|ов|ы|ах|ам|ами)?\b',body,re.I)):
         kind='flight'
     if not kind:kind=international.kind_hint(subject,body)
+    if kind=='transport' and not provider and order and not re.search(r'\b(?:билет\w*|рейс\w*|ticket\w*)\b',text,re.I):
+        # Номер заказа у продавца и автобус до пункта самовывоза не доказывают поездку.
+        from ..orders import market
+        if market(message) and re.search(r'\b(?:самовывоз\w*|пункт\w* выдачи|как доехать)\b',text,re.I):
+            return []
     travel=provider or kind in MODES|{'hotel'}
     if travel:
         if international.reject(subject):return []

@@ -6,7 +6,7 @@ import zipfile
 
 
 _MODULES = {
-    '': '''__init__ __main__ agent standalone admissions attachments billing checkpoint connection contribute culture date_evidence engine evidence health history insights intake sealing supplements
+    '': '''__init__ __main__ agent standalone admissions attachments billing checkpoint completion connection contribute culture date_evidence engine evidence health history insights intake sealing supplements
            layouts mailbox memberships newsletters orders ozon profile retail sample server shipments shows template_checks templates tls unread unsubscribe yandex''',
     'finance/': '__init__ city extract ledger matching plan_changes receipts registrar renewals subscriptions taxi',
     'life/': '__init__ air airport_codes fares international postcards providers rail read routes schema_org timetable',

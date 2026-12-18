@@ -787,5 +787,14 @@ def add_records(report,rows,confirmed,*,link=False,shared=None,payments=None,ord
                 and (shop=='Яндекс Лавка' or status in ('ordered','ready'))):
             totals={v for s in sources for v in _checkout_amounts(shop,selected[s])}
             totals.update(p.kopecks for p in structured if p.kopecks is not None)
-            if len(totals)==1 and 0 not in totals:result[-1]['checkoutRUB']=totals.pop()
+            if len(totals)==1 and 0 not in totals:
+                total=result[-1]['checkoutRUB']=totals.pop()
+                # Схема проезда в магазин может дать ложную категорию «Дорога».
+                # Меняем её только у цены именно этого заказа, без подтверждения оплаты.
+                for src in sources:
+                    op=payments.get(src)
+                    if (op and op['status']=='pending' and op['category']=='Дорога'
+                            and op['title']==shop and not op.get('event')
+                            and op['currency']=='RUB' and op['amount']==total):
+                        op['category']=expense_category(shop)
     report['shopRecords']=sorted(result,key=lambda r:r['date'],reverse=True)

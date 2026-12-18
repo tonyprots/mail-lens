@@ -95,6 +95,44 @@ test('Возврат относится к исходному платежу и 
   assert.equal(shopSpending({...data,asof:'2026-01-01'}).total,0)
 })
 
+test('Цена крупного заказа видна рядом с меньшей оплатой и не увеличивает расходы',()=>{
+  const date='2026-03-26'
+  const quote={date,title:'Мир Кубиков',sources:['g'],kind:'order',status:'ordered',amount:null,currency:'',checkoutRUB:3141590}
+  const receipt={date,title:'Лента',sources:['r'],kind:'receipt',status:'receipt',amount:94100,currency:'RUB',summary:'Ноутбук'}
+  const operations=[{...receipt,id:'r',status:'confirmed'},{...quote,id:'g',amount:3141590,currency:'RUB',status:'pending'}]
+  const marketOrders=[{title:quote.title,count:1,year:'2026'}]
+  const deck=assemble({...empty,shopRecords:[quote,receipt],operations,marketOrders})
+  const story={...newStory(),id:'shopping'}
+  const html=wrapped(deck,story)
+  assert.match(html,/Цена при оформлении[\s\S]*31\s415,90\s₽[\s\S]*Мир Кубиков · оплата не подтверждена/)
+  assert.doesNotMatch(html,/Ноутбук/)
+  assert.match(html,/Крупнейшая оплата[^<]*941\s₽[^<]*Лента/)
+  assert.doesNotMatch(information(deck,story),/Без суммы в рублях — Мир Кубиков/)
+  assert.equal(deck.everyday.spending.total,94100)
+  assert.equal(deck.everyday.spending.largest.title,'Лента')
+})
+
+test('Возврат по чеку не становится отрицательной оплатой в истории покупок',()=>{
+  const date='2026-04-15'
+  const shopRecords=[['Лавка',45000],['Книги',-8200],['Лавка',-3000],['Чай',1800],['Чай',-1800]]
+    .map(([title,amount],i)=>({date,title,amount,currency:'RUB',sources:[String(i)],
+      kind:amount>0?'receipt':'return',status:amount>0?'receipt':'refund'}))
+  const operations=shopRecords.map((o,i)=>({...o,id:String(i),status:'confirmed'}))
+  const deck=assemble({...empty,shopRecords,operations})
+  const story={...newStory(),id:'shopping'}
+  const html=wrapped(deck,story)
+  assert.doesNotMatch(html,/Книги|Чай|По сумме оплат/)
+  assert.match(html,/Расходы за вычетом возвратов[\s\S]*Лавка[\s\S]*420\s₽/)
+  assert.match(html,/По чекам · 1\sмагазин/)
+  const info=information(deck,story)
+  assert.match(info,/Оплаты[\s\S]*Лавка[\s\S]*450\s₽/)
+  assert.match(info,/Возвраты[\s\S]*Книги[\s\S]*82\s₽/)
+  assert.equal(deck.everyday.spending.total,33800)
+  const onlyReturn=assemble({...empty,marketOrders:shops,shopRecords,operations:[operations[1]]})
+  assert.doesNotMatch(wrapped(onlyReturn,story),/Книги|По сумме оплат|wr-paid/)
+  assert.match(information(onlyReturn,story),/Возвраты[\s\S]*Книги/)
+})
+
 test('У Ozon только подтверждённая сумма по чеку попадает в покупки',()=>{
   const date='2026-03-10'
   const ozonOrders=[{date,sources:['a','b','c'],updates:[{source:'notice',date,status:'accepted'}]}]
@@ -222,7 +260,8 @@ test('Для такси и магазинов отдельные истории.
   const cab=wrapped(deck,state)
   assert.match(cab,/data-act="wr-jump" data-val="taxi"/)
   assert.match(cab,/3 поездки в Яндекс Go/)
-  assert.match(cab,/class="wr-hours"/)
+  assert.doesNotMatch(cab,/wr-hours|wr-fares/)
+  assert.match(cab,/Время начала[^.]*2 из 3.*тариф[^.]*2 из 3/i)
   assert.doesNotMatch(cab,/wr-shopping|Яндекс Маркет|Ozon/)
   assert.match(information(deck,state),/С длительностью/)
   assert.doesNotMatch(information(deck,state),/номером заказа/)
@@ -292,6 +331,31 @@ test('Длительность объясняется числом отчёто�
   assert.match(show(taxiRides),/140 ч в пути/)
   assert.doesNotMatch(show([...taxiRides,{...taxi,minutes:0}]),/суток|140 ч/)
   assert.doesNotMatch(show(taxiRides.concat(taxiRides.map(t=>({...t,minutes:0})))),/суток/)
+})
+
+test('Время начала и тариф требуют полного охвата на слайде, в разделе такси видна выборка',()=>{
+  const state={...newStory(),id:'everyday'}
+  const show=patch=>wrapped(assemble({...empty,taxiRides:[taxi,{...taxi,source:'b',...patch}]}),state)
+  const hours=show({type:''})
+  assert.match(hours,/Ночь/)
+  assert.doesNotMatch(hours,/Эконом/)
+  assert.match(hours,/Тариф[^.]*1 из 2/)
+  const fares=show({hour:null})
+  assert.match(fares,/Эконом/)
+  assert.doesNotMatch(fares,/Ночь/)
+  assert.match(fares,/Время начала[^.]*1 из 2/)
+  assert.equal((taxiPage(r).match(/С данными · 2 из 3/g)||[]).length,2)
+  assert.match(information(assemble(r),state),/С временем начала[^]*?<b>2<\/b>/)
+})
+
+test('По датам получения писем нельзя судить о частоте поездок',()=>{
+  const taxiRides=Array.from({length:34},(_,i)=>({source:String(i),
+    date:new Date(Date.UTC(2026,0,1+i%30)).toISOString().slice(0,10)}))
+  const sources=Object.fromEntries(taxiRides.map(t=>[t.source,{date:t.date,body:false}]))
+  const deck=assemble({...empty,asof:'2026-01-31',sources,taxiRides})
+  const slide=wrapped(deck,{...newStory(),id:'everyday'})
+  assert.match(slide,/34\sотчёта о поездках/)
+  assert.doesNotMatch(slide,/каждый день|за 30\sдней/)
 })
 
 test('На слайде три частых тарифа, в подробностях все распознанные',()=>{

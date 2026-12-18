@@ -608,7 +608,8 @@ function detailCounts(c){
     ['Почта не передала файл или ссылку',c.attachment_no_source],
     ['Для PDF нужна программа pdftotext',c.attachment_no_reader],
     ['Не удалось прочитать файл',c.attachment_unavailable],
-    ['Текстов в незнакомом формате',c.schema_skipped]].filter(([,n])=>Number.isSafeInteger(n))
+    ['Текстов, пропущенных из-за сбоя связи',c.connection_skipped],
+    ['Текстов, которые не удалось разобрать',c.schema_skipped]].filter(([,n])=>Number.isSafeInteger(n))
 }
 function unknownReadStatus(c){
   return c.read_status_unknown?note('Писем с неизвестным статусом прочтения — '+formatter.format(c.read_status_unknown)+
@@ -630,7 +631,7 @@ function privacy(){
   return header(storage)+
     actions((report?btn('save','Сохранить копию','','primary'):'')+btn('restore','Открыть копию')+(historyStack.length?btn('undo','Отменить правку'):''))
     +(report?`<section class="panel"><h2>Что попало в обзор</h2>
-      <p>${report.period?report.period.map(date).join(' — '):'Сводка на '+date(report.asof)}. ${p?.totals?(p.complete?'Число заголовков совпало с числом писем в папках. ':'Часть заголовков могла не попасть в обзор. ')+'Спам, корзина и черновики исключены. ':''}${c.since_year?'События и платежи искали с '+Number(c.since_year)+' года. ':''}${c.partial?'Подробно разобрана только часть писем. ':''}${c.limited?'Достигнут предел выборки. ':''}${c.body_limited?'Чтение текстов ограничено. ':''}${c.reading_stopped?'Чтение текстов прервалось. ':''}${c.pagination_unknown?'Почта не сообщила, остались ли ещё письма.':''}</p>
+      <p>${report.period?report.period.map(date).join(' — '):'Сводка на '+date(report.asof)}. ${p?.totals?(p.complete?'Число заголовков совпало с числом писем в папках. ':'Часть заголовков могла не попасть в обзор. ')+'Спам, корзина и черновики исключены. ':''}${c.since_year?'События и платежи искали с '+Number(c.since_year)+' года. ':''}${c.body_limited?'Чтение текстов ограничено. ':''}</p>
       ${unknownReadStatus(c)}
       ${verification(report,links,(label,ref)=>btn('letter',label,ref))}
       ${p?.last_sent?'<p>Последнее исходящее письмо отправлено '+date(p.last_sent)+'. В эту статистику входят и автоматические письма.</p>':''}
@@ -706,8 +707,9 @@ function showSources(root){
 function coverageBanner(){
   const warning=coverageWarning(report?.coverage)
   if(!warning)return ''
-  const {title,reason,progress,resume}=warning
-  const detail=[reason,progress,resume].filter(Boolean).join(' ')
+  const {title,reason,resume,minor}=warning
+  if(minor)return current==='year'?note(title+'.'):''
+  const detail=[reason,resume].filter(Boolean).join(' ')
   return `<details class="coverage-warning" data-id="coverage"><summary><strong>${esc(title)}</strong></summary>
     <p>${esc(detail)}</p></details>`
 }
@@ -784,8 +786,9 @@ function navigate(name){
   if(name!=='health')closeLibrary()
   search=''
   render()
-  if(current==='wrapped'&&coverageWarning(report?.coverage)){
-    notice('Итоги неполные. Подробности в разделе «Моя почта».')
+  if(current==='wrapped'){
+    const warning=coverageWarning(report?.coverage)
+    if(warning&&!warning.minor)notice(warning.title+'. Подробности в разделе «Моя почта».')
   }
   main.focus({preventScroll:true})
   window.scrollTo(0,0)
@@ -1171,6 +1174,7 @@ async function handle(button){
     case 'share-link':return shareProject(modal)
     case 'scope':{
       const p=report.profile,c=report.coverage
+      const warning=coverageWarning(c)
       const summary=[['Входящие',p?.received],['Отправленные',p?.sent],['Папки',p?.totals?.folders],...detailCounts(c)]
         .filter(([,n])=>Number.isSafeInteger(n))
         .map(([label,n])=>`<div class="row"><span>${label}</span><b>${formatter.format(n)}</b></div>`).join('')
@@ -1183,7 +1187,7 @@ async function handle(button){
         ${c.detail_unlinked?'<p>Среди писем без карточки могут быть реклама и напоминания. По их числу нельзя судить о количестве пропущенных покупок.</p>':''}
         ${c.missing_sources?'<p>Для части записей не удалось восстановить ссылки на письма. Открыть их из обзора не получится.</p>':''}
         <p>Курсы доллара и евро по данным Банка России доступны по ${date(rateEnd)} включительно. Покупки без курса показаны отдельно в разделе «Деньги».</p>
-        <p>Письма считаем по заголовкам. Поездки, покупки и подписки ищем в подтверждениях и чеках${c.since_year?' с '+Number(c.since_year)+' года':''}. Часть писем могла остаться без подробностей.</p>
+        <p>Письма считаем по заголовкам. Поездки, покупки и подписки ищем в подтверждениях и чеках${c.since_year?' с '+Number(c.since_year)+' года':''}. ${warning?esc(warning.title+'. '+warning.reason):'Часть писем могла остаться без подробностей.'}</p>
         <p>В файле есть личные данные${Object.keys(optOut).length?' и ссылки для отписки от рассылок':''}. Любой, кому вы его отправите, увидит весь обзор.</p>
         ${actions(btn('back','Закрыть','','primary'))}`
       modal.showModal()

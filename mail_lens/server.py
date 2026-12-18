@@ -17,6 +17,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
+from .completion import PAUSE_MESSAGES, pause_reason
 from .engine import report
 from .connection import claude_connection
 from .mailbox import scan
@@ -113,7 +114,11 @@ class Job:
             with mail_session(connector, check=self.check):
                 if history:
                     result = scan(connector, max_bodies=bodies, progress=self.update,
-                                  link=True, pause=self.pause)
+                                  link=True, pause=self.pause, skip_paused_report=True)
+                    if bodies is None and (reason := pause_reason(result.get('coverage', {}))):
+                        message = PAUSE_MESSAGES[reason] + ' Обзор не готов. При следующем запуске сбор начнётся заново.'
+                        self.status = {'state': 'error', 'message': message}
+                        return
                     self.status = {'state': 'done', 'report': result}
                     return
                 found = connector.collect(req['start'], req['end'], req['queries'],

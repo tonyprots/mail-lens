@@ -178,7 +178,7 @@ def check_corrections(browser,output=None):
             path=Path(folder)/'overview.html'
             path.write_text(render_html(sample),encoding='utf-8')
             page.goto(path.as_uri())
-            assert page.inner_text('.coverage-warning').strip()=='Обзор неполный'
+            assert '5 из 21' in page.inner_text('.coverage-warning')
             page.click('.coverage-warning summary')
             warning=page.inner_text('.coverage-warning')
             assert '5 из 21' in warning and 'ограничила' in warning and 'в течение суток' in warning
@@ -186,7 +186,7 @@ def check_corrections(browser,output=None):
                 await img.decode();return img.src.startsWith('data:image/svg+xml')&&img.naturalWidth>0}""")
             check('warning')
             page.click('nav [data-go=wrapped]')
-            assert 'неполные' in page.inner_text('#notice') and not page.locator('.coverage-warning').count()
+            assert '5 из 21' in page.inner_text('#notice') and not page.locator('.coverage-warning').count()
             page.click('.wr-top [data-act=wr-close]')
             page.click('nav [data-go=film]')
             page.click('[data-id=sh-undated]>summary')
@@ -863,7 +863,7 @@ def walkthrough(browser,server,width,output,sweep,*,desktop=False):
                 act('ok')
                 page.wait_for_selector('.db-bars')
                 assert 'только выбранные письма' in page.inner_text('main').lower()
-                assert 'Обзор неполный' in page.inner_text('.coverage-warning')
+                assert 'В обзоре только выбранные письма' in page.inner_text('.coverage-warning')
     assert not errors,errors[:3]
     assert not page.evaluate('localStorage.length||sessionStorage.length')
     page.close()

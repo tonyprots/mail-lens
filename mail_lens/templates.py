@@ -22,6 +22,7 @@ _PRIVATE = re.compile(
     r'код(?:а|ом)? (?:из (?:смс|sms)|подтверждения|авторизации|доступа|получения|выдачи|безопасности|входа)|'
     r'(?:одноразовый|проверочный) код|код *[:№#-]? *\d{4,8})\b',re.I)
 _UNSAFE_LOCAL = re.compile(r'^(?:security|account|auth|login|password|otp|verification)(?:[._+-]|$)')
+_PLAIN_ADDRESS = re.compile(r'[\w+-]+(?:\.[\w+-]+)*@(?:[\w-]+\.)+[a-zA-Z]{2,}',re.ASCII)
 _BOOKING = re.compile(r'бронировани|бронь отеля|отел[еяь]|гостиниц|hotel (?:booking|reservation)|'
                       r'(?:booking|reservation) (?:confirmation|confirmed)',re.I)
 _BOOKING_PIN = re.compile(r'\b(?:pin|пин)(?:[ -]?(?:code|код))?\b\s*[:№#—-]?\s*\d{3,10}\b',re.I)
@@ -67,7 +68,8 @@ def safe_header(row):
     sender=row.get('sender') or ''
     subject=row.get('subject') or ''
     if not isinstance(sender,str) or not isinstance(subject,str):return None
-    local,_,domain=newsletters.address(sender).partition('@')
+    address=sender.lower() if _PLAIN_ADDRESS.fullmatch(sender) else newsletters.address(sender)
+    local,_,domain=address.partition('@')
     if not domain or _UNSAFE_LOCAL.search(local):return None
     clean=' '.join(re.sub('[\u200b\u00ad\ufeff]','',subject).split())
     if _SKIP_SUBJECT.search(clean) or _PRIVATE.search(sender+' '+clean):return None
