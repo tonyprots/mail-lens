@@ -24,7 +24,8 @@ button.wr-invite>span{display:grid;gap:10px;justify-items:start}
   .wr-invite strong{font-size:24px}
 }
 /* Основная сцена */
-body:has(main[data-view=wrapped])>header{display:none}
+body:has(main[data-view=wrapped])>header,html[data-year-preview] header .actions{display:none}
+html[data-year-preview]:not(:has(main[data-view=wrapped])) :is(.top,.layout){max-width:760px}
 html:has(main[data-view=wrapped]){scroll-padding-top:12px}
 .layout:has(main[data-view=wrapped]){max-width:1392px;padding-block:0}
 main[data-view=wrapped]{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;height:100dvh;min-height:0;background:none;gap:12px;padding:12px 0 18px;font-size:16px}
@@ -495,6 +496,7 @@ main[data-view=wrapped]{display:grid;grid-template-columns:minmax(0,1fr);grid-te
   .wr-top{display:flex;flex-wrap:wrap;gap:8px;padding:0 4px}
   .wr-top>span{margin-left:auto}
   .wr-progress{order:3;flex:0 0 100%;position:relative;margin-block:-10px}
+  html[data-year-preview] .wr-progress{margin-block:0}
   .wr-top .wr-progress button{min-height:40px}
   .wr-controls{padding:8px 0}
   .wr-move button,.wr-controls>[data-act]{font-size:14px;padding:0 12px;min-width:44px;height:46px}

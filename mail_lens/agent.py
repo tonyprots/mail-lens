@@ -11,8 +11,8 @@ from .completion import PAUSE_MESSAGES, body_errors, pause_reason
 from .connection import CONNECTION_MESSAGES, ConnectionProblem, MissingConnection, agent_connection, check_mail_tls
 from .intake import InputError
 from .mailbox import scan
-from .server import prompt_connection
-from .standalone import _private_folder, check_destination, save_report, write_new_file
+from .server import prompt_connection, year_window
+from .standalone import _private_folder, check_destination, save_report, write_new_file, year_snapshot
 from . import templates
 from .yandex import YandexError, CertificateError, failure_code, mail_session, SCHEMA_REASONS, SCHEMA_STAGES
 
@@ -113,10 +113,21 @@ class Progress:
 
     def __call__(self, stats):
         done, total = None, 0
-        if stats.get('assembling'):
+        if stats.get('year_assembling'):
+            stage = 'year_report'
+        elif stats.get('assembling'):
             stage = 'report'
         elif stats.get('interrupted') or stats.get('reading_stopped'):
             stage = None
+        elif stats.get('recent_headers'):
+            stage, done = 'recent_headers', stats['headers_unique']
+        elif stats.get('scanning_headers'):
+            stage, done, total = 'headers', stats['headers_unique'], stats.get('total', 0)
+        elif stats.get('selecting'):
+            stage = 'select'
+            done, total = stats.get('selection_processed'), stats.get('selection_total', 0)
+            if done is not None and done >= total:
+                done, total = None, 0
         elif 'newsletters_planned' in stats:
             stage = 'lists'
             done = stats['newsletters_processed']
@@ -124,22 +135,22 @@ class Progress:
         elif 'files_planned' in stats:
             stage = 'files'
             done, total = stats['files_processed'], stats['files_planned']
+        elif 'stage_planned' in stats:
+            stage = 'history' if stats['reading_history'] else 'year'
+            done, total = stats['stage_processed'], stats['stage_planned']
         elif 'body_planned' in stats:
             stage = 'texts'
             done = stats.get('body_processed', stats.get('resumed', 0) + stats.get('body_requests', 0))
             total = stats['body_planned']
-        elif stats.get('selecting') or 'priority_searches' in stats:
+        elif 'priority_searches' in stats:
             stage = 'select'
-            done, total = stats.get('selection_processed'), stats.get('selection_total', 0)
-            if done is not None and done >= total:
-                done, total = None, 0
         else:
             stage = 'headers'
             done = stats.get('headers_unique', stats.get('examined', 0))
             total = stats.get('total', 0)
         # После подсчёта писем в папках могли прийти новые.
         if done is not None and done >= total:
-            if stage == 'headers':
+            if stage in ('headers','recent_headers'):
                 total = 0
             else:
                 stage = None
@@ -164,7 +175,7 @@ class Progress:
             percent = done * 100 // total
             if idle < 60 and elapsed >= 30 and completed >= 5:
                 minutes = max(1, int(elapsed / 60 * (total - done) / completed + .5))
-        print('MAIL_LENS_PROGRESS', stage, percent, minutes, done if done is not None else '-', idle,
+        print(f"MAIL_LENS_PROGRESS {stage} {percent} {minutes} {done if done is not None else '-'} {idle}",
               file=sys.stderr, flush=True)
 
 
@@ -319,6 +330,17 @@ def _run(texts, output, open_browser, audit_templates, allow_prompt, choose_acco
                     cleanup.callback(checkpoint.close)
                     options['checkpoint'] = checkpoint
                     options['skip_paused_report'] = True
+                if open_browser:
+                    def preview(report):
+                        year = report['asof'][:4]
+
+                        def ready():
+                            if progress:
+                                print(f'MAIL_LENS_YEAR_READY {year}', file=sys.stderr, flush=True)
+
+                        cleanup.enter_context(year_window(year_snapshot(report), ready))
+
+                    options['year_preview'] = preview
             with Progress(chat=chat_progress) if progress else nullcontext() as monitor:
                 if monitor:
                     options['progress'] = monitor

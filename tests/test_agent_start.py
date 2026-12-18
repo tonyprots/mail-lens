@@ -55,13 +55,71 @@ class AgentStartTests(unittest.TestCase):
             self.launch()
         prompt.assert_called_once_with(None)
         self.connect.assert_not_called()
-        self.scan.assert_called_once_with(client, max_bodies=None, link=True, unsubscribe=True)
+        self.scan.assert_called_once_with(client, max_bodies=None, link=True, unsubscribe=True, year_preview=ANY)
         self.save.assert_called_once_with(self.scan.return_value, output=self.path)
         self.open.assert_called_once_with(self.path.as_uri())
 
     def test_skip_unread_is_forwarded_to_the_collector(self):
         self.launch('--agent','--skip-unread')
         self.assertTrue(self.scan.call_args.kwargs['skip_unread'])
+
+    def test_header_progress_uses_whole_mailbox_denominator_only_in_history(self):
+        with patch.object(agent,'monotonic',return_value=0) as clock:
+            monitor=agent.Progress()
+            monitor(dict(recent_headers=True,scanning_headers=True,headers_unique=12,total=600))
+            clock.return_value=60
+            monitor(dict(recent_headers=True,scanning_headers=True,headers_unique=60,total=600))
+            monitor.emit()
+            monitor(dict(scanning_headers=True,headers_unique=60,total=600,body_planned=30,body_processed=22))
+            monitor.emit()
+        self.assertEqual(self.stderr.getvalue().splitlines(),[
+            'MAIL_LENS_PROGRESS recent_headers - - 60 0',
+            'MAIL_LENS_PROGRESS headers 10 - 60 0'])
+
+    def test_year_and_history_progress_have_independent_counts_and_estimates(self):
+        with patch.object(agent, 'monotonic', return_value=0) as clock:
+            monitor=agent.Progress()
+            monitor(dict(reading_history=False,stage_processed=0,stage_planned=30))
+            clock.return_value=60
+            monitor(dict(reading_history=False,stage_processed=10,stage_planned=30))
+            monitor.emit()
+            monitor(dict(year_assembling=True))
+            monitor.emit()
+            monitor(dict(reading_history=True,stage_processed=0,stage_planned=600))
+            monitor.emit()
+        self.assertEqual(self.stderr.getvalue().splitlines(),[
+            'MAIL_LENS_PROGRESS year 33 2 10 0',
+            'MAIL_LENS_PROGRESS year_report - - - 0',
+            'MAIL_LENS_PROGRESS history 0 - 0 0'])
+
+    def test_no_open_and_limited_launch_do_not_create_a_year_window(self):
+        for args in [('--no-open',),('--texts','50')]:
+            self.launch('--agent',*args)
+            self.assertNotIn('year_preview', self.scan.call_args.kwargs)
+
+    def test_agent_announces_only_a_delivered_year_and_outputs_only_the_final_path(self):
+        from contextlib import contextmanager
+        from mail_lens.engine import report
+        sample=report([],today='2027-01-30')
+        sample['coverage']['year_preview']=True
+        sample['extra']=_PRIVATE
+        windows=[]
+        @contextmanager
+        def window(safe,ready):
+            windows.append(safe)
+            ready()
+            yield
+        def collect(*args,year_preview,**options):
+            year_preview(sample)
+            return self.scan.return_value
+        self.scan.side_effect=collect
+        with patch.object(agent,'year_window',window):
+            self.launch('--start','--chat-progress')
+            self.launch('--agent','--no-progress')
+        self.assertEqual(len(windows),2)
+        self.assertNotIn(_PRIVATE,str(windows))
+        self.assertEqual(self.stderr.getvalue().splitlines(),['MAIL_LENS_YEAR_READY 2027'])
+        self.assertEqual(self.stdout.getvalue().splitlines(),[str(self.path)]*2)
 
     def test_skip_unread_is_explained_before_manual_input(self):
         with patch.object(agent, 'prompt_connection') as prompt:
@@ -92,7 +150,7 @@ class AgentStartTests(unittest.TestCase):
     def test_default_scans_once_then_opens_the_saved_file(self):
         self.launch('--agent')
         self.connect.assert_called_once_with()
-        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True,progress=ANY,template_hints=set())
+        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True, year_preview=ANY,progress=ANY,template_hints=set())
         self.save.assert_called_once_with(self.scan.return_value, output=self.path)
         self.assertEqual(self.stdout.getvalue().splitlines(), [str(self.path)])
         self.open.assert_called_once_with(self.path.as_uri())
@@ -103,7 +161,7 @@ class AgentStartTests(unittest.TestCase):
         self.connect.assert_called_once_with()
         self.https.assert_not_called()
         prompt.assert_not_called()
-        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True,progress=ANY,template_hints=set())
+        self.scan.assert_called_once_with(self.connect.return_value, max_bodies=None, link=True, unsubscribe=True, year_preview=ANY,progress=ANY,template_hints=set())
         self.open.assert_called_once_with(self.path.as_uri())
 
     def test_unavailable_cli_or_hidden_header_does_not_trigger_a_login(self):
@@ -337,7 +395,7 @@ class AgentStartTests(unittest.TestCase):
             self.launch('--start', '--choose-account')
         self.connect.assert_not_called()
         prompt.assert_called_once_with(None)
-        self.scan.assert_called_once_with(prompt.return_value, max_bodies=None, link=True, unsubscribe=True,progress=ANY,template_hints=set())
+        self.scan.assert_called_once_with(prompt.return_value, max_bodies=None, link=True, unsubscribe=True, year_preview=ANY,progress=ANY,template_hints=set())
         self.open.assert_called_once_with(self.path.as_uri())
 
     def test_bad_certificate_aborts_before_any_login_or_request(self):
@@ -589,7 +647,7 @@ class AgentStartTests(unittest.TestCase):
 
     def test_no_hints_is_explicit_and_never_creates_a_sidecar(self):
         self.launch('--start','--no-template-hints')
-        self.scan.assert_called_once_with(self.connect.return_value,max_bodies=None,link=True,unsubscribe=True,progress=ANY)
+        self.scan.assert_called_once_with(self.connect.return_value,max_bodies=None,link=True,unsubscribe=True, year_preview=ANY,progress=ANY)
         self.assertEqual(self.stderr.getvalue(),'')
 
     def test_batch_does_not_connect_or_start_a_browser(self):

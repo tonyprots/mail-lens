@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {assemble,reviewYears,eligible} from '../mail_lens/static/annual.mjs'
-import {newStory,wrapped,invitation,shareProject} from '../mail_lens/static/wrapped.mjs'
+import {newStory,wrapped,invitation,shareProject,information} from '../mail_lens/static/wrapped.mjs'
 import {dailyHeadline} from '../mail_lens/static/highlights.mjs'
 import {esc} from '../mail_lens/static/model.mjs'
 import {postcard,projectURL,selectedFacts} from '../mail_lens/static/stamp.mjs'
@@ -29,6 +29,25 @@ test('В январе можно открыть итоги прошлого го
   assert.equal(assemble(report,{},'2027'),null)
   assert.equal(eligible(report,{},'2030'),false)
   assert.equal(assemble({...report,asof:'2026-12-31'}).year,'2026')
+})
+
+test('Первые итоги даже в январе показывают только текущий год, без переходов в незавершённый обзор',()=>{
+  const first={...report,coverage:{year_preview:true},sources:{old:{date:'2028-12-01'}},
+    events:[{id:'a',kind:'cinema',date:'2029-01-03',title:'Кино',status:'planned',sources:['old']}],
+    operations:[{id:'b',date:'2029-01-02',title:'Книга',category:'Книги',status:'confirmed',amount:74000,currency:'RUB'}]}
+  assert.deepEqual(reviewYears(first),['2029'])
+  assert.equal(assemble(first,{},'2028'),null)
+  const data=assemble(first)
+  assert.equal(data.culture.items[0].source,'old')
+  assert.equal(data.combined.net,74000)
+  for(const id of data.slides){
+    const html=wrapped(data,{...newStory(),id})
+    assert.match(html,/Мой 2029/)
+    assert.doesNotMatch(html,/wr-period|data-act="(?:wr-jump|wr-shopping|wr-expense|wr-genre|edit)"|К обзору/)
+    if(['culture','money'].includes(id))assert.doesNotMatch(information(data,{id}),/data-act="edit"/)
+  }
+  assert.match(wrapped(data,newStory()),/прошлых лет/)
+  assert.equal(assemble({...first,asof:'2031-02-01'}),null)
 })
 
 test('Первый январский снимок без прошлогодней почты и все варианты открыток используют год снимка',()=>{

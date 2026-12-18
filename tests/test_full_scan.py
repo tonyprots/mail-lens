@@ -59,6 +59,71 @@ class Inbox:
 
 
 class FullScanTests(unittest.TestCase):
+    def test_year_before_history_without_repeating_reads_or_changing_the_final_report(self):
+        rows = [header(77010, OLD), header(77011), header(77012, '2024-06-02'),
+                header(77013, '2025-11-30', 'Ваш билет на поезд', 'notice@rzd.ru'),
+                header(77014, OLD, 'Отмена бронирования', 'notice@booking.com'),
+                header(77015, '2025-03-26', 'Кассовый чек', 'kassa@ofd.ru'),
+                header(77016, OLD, 'Подписка продлена', 'billing@shop.example')]
+        texts = {r['id']:ride(r['id']) for r in rows}
+        expected = Inbox(rows,texts).scan(None)
+        api = Inbox(rows,texts)
+        shown, ticks = [], []
+        def display(report):
+            shown.append((api.read.copy(),standalone.year_snapshot(report)))
+            report['cityRides'].clear()
+        answer = mailbox.scan(api,today=DAY,max_bodies=None,link=True,pause=lambda _:None,
+                              year_preview=display,progress=ticks.append)
+        (before, year), = shown
+        self.assertCountEqual(before, ['77011','77013','77014','77015','77016'])
+        self.assertEqual(api.read[len(before):], ['77012','77010'])
+        self.assertTrue(year['coverage']['year_preview'])
+        self.assertFalse({'mailLinks','optOut','optOutReview'} & year.keys())
+        self.assertTrue(all(not s['subject'] for s in year['sources'].values()))
+        self.assertEqual(year['profile']['months'],expected['profile']['months'])
+        self.assertEqual([r['date'] for r in year['cityRides']], [DAY])
+        self.assertEqual(standalone.snapshot(answer),expected)
+        self.assertEqual([(t['reading_history'],t['stage_processed'],t['stage_planned'])
+                          for t in ticks if 'stage_planned' in t],
+                         [(False,n,5) for n in range(5)]+[(True,n,2) for n in range(2)])
+        self.assertEqual(answer['coverage']['body_processed'],len(rows))
+
+    def test_missing_year_or_failed_reads_do_not_open_a_partial_story(self):
+        for days, limit, content in [([DAY],None,'ok'), ([OLD,OLD],None,'ok'),
+                                     ([DAY,OLD],1,'ok'), ([DAY,OLD],None,{'unexpected':True})]:
+            with self.subTest(days=days,limit=limit):
+                rows = [header(78000+i,d) for i,d in enumerate(days)]
+                api = Inbox(rows,{r['id']:content for r in rows})
+                shown = []
+                mailbox.scan(api,today=DAY,max_bodies=limit,pause=lambda _:None,year_preview=shown.append)
+                self.assertFalse(shown)
+
+    def test_failed_display_cannot_abort_history(self):
+        calls = []
+        def display(report):
+            calls.append(True)
+            raise OSError('synthetic')
+        api = Inbox([header(78501),header(78502,OLD)],{'78501':ride(1),'78502':ride(2)})
+        result = mailbox.scan(api,today=DAY,max_bodies=None,pause=lambda _:None,year_preview=display)
+        self.assertEqual(calls,[True])
+        self.assertEqual(api.read,['78501','78502'])
+        self.assertFalse(result['coverage']['partial'])
+        self.assertNotIn('synthetic',str(result))
+
+    def test_one_missing_cancellation_blocks_early_stories_but_not_the_rest_of_the_scan(self):
+        sender = 'notice@airfrance.com'
+        rows = [header(78111,subject='Your flight ticket. Booking reference: JKL271',sender=sender),
+                header(78112,subject='Оповещение об отмене',sender=sender),
+                header(78113),header(78114,OLD)]
+        for unavailable in (None, {'unexpected':True}, '  '):
+            shown = []
+            api = Inbox(rows,{'78111':'LHR → CDG\nDeparture: 8 May 2026 19:45',
+                              '78112':unavailable,'78113':ride(401),'78114':ride(402)})
+            result = mailbox.scan(api,today=DAY,max_bodies=None,pause=lambda _:None,year_preview=shown.append)
+            self.assertFalse(shown)
+            self.assertEqual(api.read[-1],'78114')
+            self.assertEqual(result['coverage']['body_processed'],4)
+
     def test_incomplete_folder_without_cursor_cannot_produce_a_final_report(self):
         from mail_lens.completion import pause_reason
         class Cut(Inbox):

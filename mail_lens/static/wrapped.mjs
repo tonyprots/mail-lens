@@ -21,7 +21,7 @@ const fmt=(v,c)=>(v/100).toLocaleString('ru-RU',{minimumFractionDigits:v%100?2:0
 const names='Январь Февраль Март Апрель Май Июнь Июль Август Сентябрь Октябрь Ноябрь Декабрь'.split(' ')
 const ticks='янв фев мар апр май июн июл авг сен окт ноя дек'.split(' ')
 const button=(act,body,value='',attrs='')=>`<button type="button" data-act="${act}" data-val="${esc(value)}" ${attrs}>${body}</button>`
-const jump=(target,label)=>button('wr-jump',label+arrow(1),target,'class="wr-jump"')
+const jump=(preview,target,label)=>preview?'':button('wr-jump',label+arrow(1),target,'class="wr-jump"')
 const group=(key,values,pos,aria)=>`<div role="group" aria-label="${aria}" class="wr-group">${values.map((v,i)=>button('wr-'+key,esc(v),i,`aria-pressed="${pos===i}"`)).join('')}</div>`
 const icon=(path,sz=22)=>`<svg aria-hidden="true" width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`
 const arrow=sign=>icon(sign>0?'M4 12h16m-7-7 7 7-7 7':'M20 12H4m7-7-7 7 7 7')
@@ -40,13 +40,14 @@ export function invitation(r,edits,year){
   return `<button class="wr-invite" data-go="wrapped"><span><strong>Мой ${mail.year}</strong><span>Открыть итоги ${arrow(1)}</span></span>${envelopeArt(rhythm(mail),'invite',mail.year)}</button>`
 }
 
-function cover({mail:m,demo,travel,culture}){
+function cover({preview,mail:m,demo,travel,culture}){
   const summary=m.received?`В этом году вам пришло ${mail(m.received)}.`:m.sent?`Вы отправили ${mail(m.sent)}.`:''
   const teaser=travel&&culture?'Вспомните поездки и события по билетам из почты.':
     travel?'Посмотрите, какие маршруты сохранились в почте.':
     culture?'В почте сохранилась ваша афиша.':'Посмотрите, каким получился этот год.'
   return intro('Ваш год<br>в письмах',[summary,teaser].filter(Boolean).join(' '),
-    demo?'<small>Вымышленный пример</small>':'')+
+    preview?'<small class="wr-prompt">Когда программа закончит разбор прошлых лет, полный обзор откроется отдельно.</small>':
+      demo?'<small>Вымышленный пример</small>':'')+
     `<div class="wr-picture">${envelopeArt(rhythm(m),'post',m.year)}</div>`
 }
 
@@ -107,16 +108,16 @@ function calendar({mail:m}){
       <output>${dayLabel(m,peak)}</output></div>`
 }
 
-function services({mail:m,hasDirectory,yearDirectory}){
+function services({preview,mail:m,hasDirectory,yearDirectory}){
   const top=m.senders[0]
   const rows=m.senders.map(row=>`<div class="wr-rank"><div class="wr-line"><span>${brandMark(row.name)}${esc(row.name)}</span><b>${n(row.count)}</b></div>
     <svg viewBox="0 0 400 12" preserveAspectRatio="none" aria-hidden="true"><rect width="400" height="12" rx="6" fill="currentColor" opacity=".12"/><rect width="${Math.max(3,400*row.count/top.count)}" height="12" rx="6" fill="currentColor"/></svg></div>`).join('')
   return intro(m.senders.length===1?'Письма от сервиса':'Кто писал чаще всех',`${esc(top.name)} — ${mail(top.count)}. Это ${Math.round(100*top.count/m.received)||'меньше 1'}% входящих за год.`,
-    yearDirectory?jump('services','Сервисы за '+m.year):hasDirectory?jump('services','Сервисы за всё время'):'')+
+    yearDirectory?jump(preview,'services','Сервисы за '+m.year):hasDirectory?jump(preview,'services','Сервисы за всё время'):'')+
     `<div class="wr-ranking">${rows}</div>`
 }
 
-function travel({travel:t},s){
+function travel({preview,travel:t},s){
   const list=t.trips.slice(0,s.trip||t.trips.length)
   const map=momentMap(list,610,375)
   const smallMap=map?momentMap(list,368,260):''
@@ -129,7 +130,7 @@ function travel({travel:t},s){
   const route=map?`<div class="wr-geo">${map}${smallMap}</div>`:fields(list.slice(-4).map(t=>fact(t.city||label(t.items[0]),day(t.date))).join(''))
   const switcher=many?`<label>${summary}<input aria-label="Маршруты в хронологическом порядке" type="range" min="1" max="${t.trips.length}" value="${list.length}" aria-valuetext="${summary}"></label>
     ${button('wr-trip',selected?'Показать все':'С первого маршрута',selected?0:1)}`:map?`<b>${summary}</b>`:''
-  return intro(count,facts,jump('life','Мои поездки'))+
+  return intro(count,facts,jump(preview,'life','Мои поездки'))+
     `<div class="wr-routes">${route}${switcher}</div>`
 }
 function cabTime(minutes){
@@ -152,7 +153,7 @@ function ranks(items,action=''){
   }).join('')}</div>`
 }
 
-function everyday({everyday:a,mail:m}){
+function everyday({preview,everyday:a,mail:m}){
   const count=a.all.length
   const {minutes,distance:km}=taxiTotals(a)
   const elapsed=1+(Date.parse(m.through)-Date.parse(m.year+'-01-01'))/86400000
@@ -179,7 +180,7 @@ function everyday({everyday:a,mail:m}){
     <svg viewBox="0 0 100 48" preserveAspectRatio="none" aria-hidden="true"><rect x="1" y="${48-48*v/peak}" width="98" height="${48*v/peak}" rx="5" fill="${v===peak?'#215ade':'#94baf2'}"/></svg><span>${hourNames[i]}</span></div>`).join('')}</div>`:''
   const types=a.classCount===count?a.classes.slice(0,3).map(g=>({name:g.title,count:g.count})):[]
   const rankings=types.length?`<div class="wr-fares"><strong>${a.classes.length>3?'Частые тарифы':'Тарифы'}</strong>${ranks(types)}</div>`:''
-  return intro(title,lead,(facts.length?`<div class="wr-cab-total">${facts.join(' · ')}</div>`:'')+bands+jump('taxi','Поездки на такси'))+
+  return intro(title,lead,(facts.length?`<div class="wr-cab-total">${facts.join(' · ')}</div>`:'')+bands+jump(preview,'taxi','Поездки на такси'))+
     `<div class="wr-everyday-art">${cabArt()}${rankings}</div>`
 }
 
@@ -204,7 +205,7 @@ function notices(letters=[]){
   })
 }
 
-function city({city:c}){
+function city({preview,city:c}){
   const rows=c.rides
   const total=k=>rows.every(t=>t[k]>0)?rows.reduce((v,t)=>v+t[k],0):0
   const meters=total('meters')
@@ -224,11 +225,11 @@ function city({city:c}){
     `<div><b>${esc(name)}</b><span>${esc(text)}</span></div>`).join('')
   const caption=letters?`<div class="wr-notices">${letters}</div>`:''
   const title=many||top.mode==='rental'?'Город напрокат':top.name+' напрокат'
-  return intro(top.mode==='car'&&!many?'Каршеринг':title,count+source,facts+chart+jump('taxi','Все поездки по городу'))+
+  return intro(top.mode==='car'&&!many?'Каршеринг':title,count+source,facts+chart+jump(preview,'taxi','Все поездки по городу'))+
     `<div class="wr-everyday-art">${cityArt(top.mode)}${caption}</div>`
 }
 
-function shopping({everyday:a}){
+function shopping({preview,everyday:a}){
   const counted=a.shops
   const {largest,detail,checkout}=a.spending||{}
   // В группах хранится остаток после возвратов, в том числе за покупки прошлых лет.
@@ -263,7 +264,7 @@ function shopping({everyday:a}){
   const payments=amounts?`<div class="wr-paid"><h2>${heading}</h2>${amounts}</div>`:''
   const shops=(payments&&counted.length?`<h2>${counted.length>3?'Лидеры по числу заказов':'По числу заказов'}</h2>`:'')+
     shopRows(counted.slice(0,payments?3:2),!payments)
-  return intro('Покупки года',lead,highlight+button('wr-shopping','К магазинам'+arrow(1),'','class="wr-jump"'))+
+  return intro('Покупки года',lead,highlight+(preview?'':button('wr-shopping','К магазинам'+arrow(1),'','class="wr-jump"')))+
     `<div class="wr-cart">${art}<div class="wr-shops">${shops}${payments}</div></div>`
 }
 
@@ -308,15 +309,15 @@ function genreChart(types,total){
     <div class="wr-genre-list">${legend}</div>
   </div>`
 }
-function culture({culture:c}){
+function culture({preview,culture:c}){
   const list=c.items
   const types=c.categories.filter(g=>g.name!=='Жанр не указан')
   const headline=list.length===1?'Событие года':'Ваша афиша'
   const amount=words(list.length,'событие','события','событий')
   const copy=types.length>1?amount+' · '+words(types.length,'жанр','жанра','жанров'):amount
   const events=list.length>1?showTicket(list[0],'Первое событие')+showTicket(list.at(-1),'Последнее событие'):showTicket(list[0],'Ваша афиша')
-  const chart=genreChart(types,list.length)
-  return intro(headline,copy,chart+jump('film','Вся афиша'))+`<div class="wr-film">${events}</div>`
+  const chart=preview&&types.length>1?ranks(types.slice(0,3)):genreChart(types,list.length)
+  return intro(headline,copy,chart+jump(preview,'film','Вся афиша'))+`<div class="wr-film">${events}</div>`
 }
 
 const spendingThemes=[
@@ -330,7 +331,7 @@ const spendingThemes=[
   [/экскурс/i,'M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zm6-2v16m6 2V5'],
   [/образован|книг|^курс/i,'M4 4h6l2 2 2-2h6v15h-6l-2 2-2-2H4zm8 2v15'],
 ]
-function money({combined}){
+function money({preview,combined}){
   const {code,net,base,items,missing}=combined
   const shown=expenseLinks(combined)
   const theme=name=>spendingThemes.find(([rx])=>rx.test(name))
@@ -338,13 +339,15 @@ function money({combined}){
   const keys=shown.map((g,i)=>{
     const pct=g.value/base*100
     const pic=g.more?'M4 5h2m4 0h10M4 12h2m4 0h10M4 19h2m4 0h10':theme(g.name)?.[1]||'M4 4h16v16H4zm4 5h8m-8 5h5'
-    return `<button class="wr-expense" data-act="wr-expense" data-val="${i}"${g.more?' aria-haspopup="dialog"':''}><span class="wr-picto tone-${i}">${icon(pic,25)}</span>
-      <div>${fact(g.name,fmt(g.value,code))}<svg width="300" height="8" viewBox="0 0 300 8" preserveAspectRatio="none" aria-hidden="true"><rect width="300" height="8" rx="4" fill="#e5edf9"/><rect width="${Math.max(2,pct*3)}" height="8" rx="4" fill="#295bea"/></svg></div>${arrow(1)}</button>`
+    const bar=`<span class="wr-picto tone-${i}">${icon(pic,25)}</span>
+      <div>${fact(g.name,fmt(g.value,code))}<svg width="300" height="8" viewBox="0 0 300 8" preserveAspectRatio="none" aria-hidden="true"><rect width="300" height="8" rx="4" fill="#e5edf9"/><rect width="${Math.max(2,pct*3)}" height="8" rx="4" fill="#295bea"/></svg></div>`
+    if(preview)return `<div class="wr-expense">${bar}</div>`
+    return `<button class="wr-expense" data-act="wr-expense" data-val="${i}"${g.more?' aria-haspopup="dialog"':''}>${bar}${arrow(1)}</button>`
   }).join('')
   const desc=items.length?`<b class="wr-sum">${fmt(net,code)}</b> по чекам и подтверждениям.${missing.length?' Некоторые суммы не вошли в итог, потому что для них не нашлось курса.':''}`:'Показываем суммы в исходной валюте.'
   const details=keys||(items.length?items:missing).filter(e=>e.amount).slice(0,4)
     .map(e=>fact(day(e.date),fmt(e.amount,e.currency))).join('')
-  return intro(title,desc,jump('money','Разобрать расходы'))+
+  return intro(title,desc,jump(preview,'money','Разобрать расходы'))+
     `<div class="wr-receipt">${details}</div>`
 }
 function brandRow(services,plans=false){
@@ -356,9 +359,9 @@ function brandRow(services,plans=false){
     return `<div class="wr-brand">${mark}<div><b title="${esc(title)}">${esc(short)}</b><span>${amount}</span></div></div>`
   }).join('')}</div>`
 }
-function next({actions:a,brands}){
-  const lists=a.messages?`<div>${fact('Рассылки к разбору за 30 дней',mail(a.messages))}${brandRow(brands.lists)}${jump('lists','Разобрать рассылки')}</div>`:''
-  const plans=a.subscriptions?`<div>${fact('Подписки для проверки',n(a.subscriptions))}${brandRow(brands.subscriptions,true)}${jump('subscriptions','Проверить подписки')}</div>`:''
+function next({preview,actions:a,brands}){
+  const lists=a.messages?`<div>${fact('Рассылки к разбору за 30 дней',mail(a.messages))}${brandRow(brands.lists)}${jump(preview,'lists','Разобрать рассылки')}</div>`:''
+  const plans=a.subscriptions?`<div>${fact('Подписки для проверки',n(a.subscriptions))}${brandRow(brands.subscriptions,true)}${jump(preview,'subscriptions','Проверить подписки')}</div>`:''
   return intro('Что взять в новый год?',a.streams?`${words(a.streams,'рассылка','рассылки','рассылок')} за месяц.<span class="wr-prompt"> Выберите, какие оставить.</span>`:'Проверьте, какие сервисы вы хотите продлевать.')+
     `<div class="wr-plans">${lists}${plans}</div>`
 }
@@ -526,7 +529,7 @@ export function wrapped(data,s){
   const png=button('wr-png',icon('M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',20)+'<span><span>Сохранить </span>PNG</span>','',
     'aria-label="Сохранить слайд в PNG" title="Сохранить слайд целиком, включая данные на экране"')
   const info=s.id==='stamp'?'<span role="status" id="wr-result" hidden></span>':(s.id==='next'||s.id==='project'?'':button('wr-details','Откуда это?'))+png
-  const forward=last?'К обзору':index?'Дальше':'Открыть'
+  const forward=last?(data.preview?'Готово':'К обзору'):index?'Дальше':'Открыть'
   const controls=`<div class="wr-controls">${info}<div class="wr-move">
     ${index?button('wr-page',arrow(-1),steps[index-1],'aria-label="Назад" class="wr-back"'):''}
     ${button(last?'wr-close':'wr-page','<span>'+forward+'</span>'+arrow(1),steps[index+1],'class="wr-forward" aria-label="'+forward+'"')}</div></div>`
@@ -597,7 +600,7 @@ export function information(d,s){
   }
   if(s.id==='money'){
     const other=d.combined.groups.find(g=>g.name==='Без категории')
-    if(other?.value>0)body+='<p>По чекам на '+fmt(other.value,'RUB')+' не удалось определить вид покупки. Их можно разобрать в разделе «Без категории».</p>'
+    if(!d.preview&&other?.value>0)body+='<p>По чекам на '+fmt(other.value,'RUB')+' не удалось определить вид покупки. Их можно разобрать в разделе «Без категории».</p>'
   }
   if(s.id==='culture'){
     items=d.culture.items.slice().reverse()
@@ -610,8 +613,8 @@ export function information(d,s){
   if(s.id==='money')items=[...d.combined.items,...d.combined.missing].sort((a,b)=>b.date.localeCompare(a.date))
   const rows=items.slice(0,100).map(e=>`<div class="wr-item"><strong>${esc(e.kind?label(e):e.title)}</strong>
     <span>${day(e.date,true)}${e.currency?' · '+fmt(e.amount,e.currency):''}${e.originalCurrency?' ('+fmt(e.originalAmount,e.originalCurrency)+')':e.currency&&e.currency!=='RUB'?' · нет курса':''}</span>
-    <div class="actions">${e.source||e.sources?.[0]?button('letter','Открыть письмо',e.source||e.sources[0]):''}${s.id==='culture'?'':button('edit','Исправить',e.id)}</div></div>`).join('')
-  return body+rows+(items.length>100?'<p>Здесь последние 100 записей. Все доступны в разделе.</p>':'')
+    <div class="actions">${e.source||e.sources?.[0]?button('letter','Открыть письмо',e.source||e.sources[0]):''}${d.preview||s.id==='culture'?'':button('edit','Исправить',e.id)}</div></div>`).join('')
+  return body+rows+(items.length>100?'<p>Здесь последние 100 записей. Все записи доступны в полном обзоре.</p>':'')
 }
 
 export function bindViewer(main,access){

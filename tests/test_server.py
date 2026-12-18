@@ -155,6 +155,73 @@ class Loopback(unittest.TestCase):
         return self.api("status", {"job": job})
 
 
+class TestYearWindow(unittest.TestCase):
+    request = Loopback.request
+
+    def test_only_the_first_authenticated_request_gets_the_year(self):
+        delivered = threading.Event()
+        data = {'asof':'2028-04-04','coverage':{'year_preview':True}}
+        with server._YearWindow(data, delivered.set) as self.app:
+            worker = threading.Thread(target=self.app.serve_forever,args=(.01,),daemon=True)
+            worker.start()
+            try:
+                status, headers, raw = self.request('/',method='GET')
+                self.assertEqual(status,200)
+                self.assertIn(b'data-year-preview',raw)
+                self.assertNotIn(b'2028-04-04',raw)
+                self.assertIn('no-store',headers['Cache-Control'])
+                for headers in [{'X-Lens':None},{'X-Lens':'other'},{'Origin':'https://example.invalid'}]:
+                    self.assertEqual(self.request('/api/open',changes=headers)[0],403)
+                for name in ('start','cancel','status','import','resume','demo'):
+                    self.assertEqual(self.request('/api/'+name)[0],403)
+                self.assertFalse(delivered.is_set())
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    responses=list(pool.map(self.request,['/api/open']*2))
+                self.assertEqual(sorted(status for status,_,_ in responses),[200,400])
+                for status,headers,raw in responses:
+                    if status==200:
+                        self.assertEqual(json.loads(raw),{'report':data})
+                        self.assertIn('no-store',headers['Cache-Control'])
+                    else:
+                        self.assertNotIn(b'2028-04-04',raw)
+                self.assertTrue(delivered.wait(1))
+                self.assertIsNone(self.app.report)
+            finally:
+                self.app.shutdown()
+                worker.join()
+
+    def test_unopened_preview_expires_and_cannot_start_a_mail_session(self):
+        ready = Mock()
+        with server._YearWindow({},ready) as self.app:
+            self.app.deadline = 0
+            self.assertFalse(self.app.authorized('/api/open',self.app.secret.encode()))
+            ready.assert_not_called()
+        with patch.object(server.webbrowser,'open',return_value=False), redirect_stdout(io.StringIO()) as out:
+            with server.year_window({},ready):
+                pass
+        self.assertEqual(out.getvalue(),'')
+        ready.assert_not_called()
+
+    def test_collection_does_not_wait_for_browser_exit(self):
+        started = threading.Event()
+        closed = threading.Event()
+        finished = threading.Event()
+        def open_window(address):
+            started.set()
+            closed.wait(4)
+            finished.set()
+            return True
+        try:
+            with patch.object(server.webbrowser,'open',side_effect=open_window):
+                with server.year_window({},Mock()):
+                    self.assertTrue(started.wait(1))
+                    self.assertFalse(finished.is_set())
+                self.assertFalse(finished.is_set())
+        finally:
+            closed.set()
+            self.assertTrue(finished.wait(1))
+
+
 class TestConnect(Loopback):
     @staticmethod
     def app_class(*, api):

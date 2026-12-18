@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from itertools import chain
 import re
 import time
 
@@ -12,7 +11,7 @@ from . import admissions, health, newsletters, orders, shows, memberships, retai
 from .engine import report, safe_title
 from .finance import city, registrar
 from .completion import pause_reason
-from .history import inventory, totals, pages, MissingContinuation
+from .history import inventory, totals, pages, MissingContinuation, UnconfirmedRange
 from .intake import key, InputError
 from .profile import MailProfile, _classify, _stream, _ROLE
 from .yandex import (_READ, _SEARCH, _body, _field, _metadata, _TextUnavailable, _MessageFormat, _AmbiguousItems,
@@ -136,6 +135,10 @@ def shortlist(rows, max_bodies, *, focus=None):
     return _rank(candidates,max_bodies,focus)
 
 
+def _event_change(row, kind):
+    return kind in ('trips', 'film') and _CHANGE.search(row['subject']) and not _TERMS.search(row['subject'])
+
+
 def _priority_updates(candidates):
     """Проверяем отмену и подтверждение раньше других писем. Связь устанавливает разбор текста."""
     from .life import international
@@ -149,7 +152,7 @@ def _priority_updates(candidates):
     updates=defaultdict(set)
     priority={}
     for row,kind in candidates:
-        if kind in ('trips','film') and _CHANGE.search(row['subject']) and not _TERMS.search(row['subject']):
+        if _event_change(row, kind):
             updates[provider(row)].update(references(row))
             priority[row['id']]=0
     if not priority:return priority
@@ -222,6 +225,26 @@ def _rank(candidates,max_bodies,focus,*,priority=None):
     return plan
 
 
+def _year_sources(candidates, today, priority):
+    """Помимо писем года нужны ранние брони, отмены и история продлений."""
+    year = today[:4]
+    previous = str(int(year) - 1)
+    selected = set(priority)
+    for row, kind in candidates:
+        day, subject = row['date'], row['subject']
+        if day >= year or kind == 'subs' or year in subject:
+            selected.add(row['id'])
+        elif day >= previous:
+            # В декабре могли оформить заказ с доставкой уже в январе.
+            # У чека от посредника сервис часто указан только в тексте.
+            domain = newsletters.address(row['sender']).partition('@')[2]
+            if (kind in ('trips', 'film') or day >= previous + '-12' or
+                    retail._CASHBOX.search(domain) or _MONEY.search(subject) or
+                    _PAYMENT_NOTICE.search(subject) or _CHANGE.search(subject)):
+                selected.add(row['id'])
+    return selected
+
+
 _FOCUS = ('Яндекс Лавка','входной билет','дата посещения','museum admission','theme park ticket','billet d’entrée','Яндекс.Лавка','ВкусВилл','Wildberries','РВБ','Перекрёсток','Умный ритейл','М.Видео','Ozon',
           'Авито','SimpleWine','Симпл','Лента','Мир Кубиков','Икстрим','Подписные издания','585 GOLD','585 Золотой',
           'PiterGSM','аренда велосипеда','аренда самоката','электросамокат','электровелосипед','Whoosh','Юрент',
@@ -278,23 +301,33 @@ def _include_attachments(api,item,raw,checkpoint,opt_out,meta=None):
         raise
 
 
+def _read_queue(plan, deferred, next_plan):
+    """Отложенное письмо получает вторую попытку до показа своего этапа."""
+    while True:
+        for row in plan:
+            yield row, False
+        for row in deferred:
+            yield row, True
+        if next_plan is None:
+            return
+        deferred.clear()
+        plan, next_plan = next_plan(), None
+
+
 def read_selected(api, plan, progress=None, *, opt_out=None, checkpoint=None,
-                  full=False, stats=None, attachments=True):
+                  full=False, stats=None, attachments=True, next_plan=None):
     """Непрочитанные допускаем только при полном сборе с проверкой состояния."""
     if stats is None:stats={}
     stats.update(body_requests=0,read_errors=stats.get('read_errors',0),bodies=stats.get('bodies',0),
                  body_processed=stats.get('resumed',0),reading_stopped=False)
-    if not plan:
-        return stats
-    schema=api._schema(_READ)
-    guard={k:v for k,v in (('mark',False),('peek',True)) if k in schema.fields}
+    schema=None
     streak=0
     format_streak=0
     # В полном сборе одиночное письмо после коротких повторов оставляем
     # на конец плана. Повторно отложить его нельзя.
     deferred=[]
     last_failure=None
-    for index,item in enumerate(chain(plan,deferred)):
+    for item,retry in _read_queue(plan,deferred,next_plan):
         if not (kind:=category(item)):
             continue
         guarded = item.get('is_read') is not True
@@ -304,6 +337,9 @@ def read_selected(api, plan, progress=None, *, opt_out=None, checkpoint=None,
             stats['unread_skipped'] = stats.get('unread_skipped',0)+1
             stats['body_processed']+=1
             continue
+        if schema is None:
+            schema=api._schema(_READ)
+            guard={k:v for k,v in (('mark',False),('peek',True)) if k in schema.fields}
         if progress: progress(stats.copy())
         raw=None
         meta=None
@@ -327,7 +363,7 @@ def read_selected(api, plan, progress=None, *, opt_out=None, checkpoint=None,
             if not full or (last_failure is not None and last_failure is not item):
                 raise
             last_failure=item
-            if index<len(plan) and not (guarded and stats.get('unread_stopped')):
+            if not retry and not (guarded and stats.get('unread_stopped')):
                 deferred.append(item)
                 continue
             if guarded:
@@ -486,6 +522,8 @@ class _Retry:
         self.api=api
         self.pause=pause
         self.next_call=0.
+        self.interval_ms=650
+        self.replies=self.slow_replies=0
         # Один запас долгих пауз на весь сбор, в том числе для страниц и вложений.
         self.recovery_delays=iter((15,45,120))
 
@@ -498,8 +536,29 @@ class _Retry:
     def _request(self,name,args):
         delay=self.next_call-time.monotonic()
         if delay>0:self.pause(delay)
-        self.next_call=time.monotonic()+.65
-        return self.api._call(name,args)
+        started=time.monotonic()
+        try:
+            result=self.api._call(name,args)
+        except YandexError as error:
+            self.replies=self.slow_replies=0
+            if isinstance(error,TemporaryError):
+                self.interval_ms=1000
+            raise
+        else:
+            # Одна задержка не должна замедлить весь сбор. Оцениваем долю
+            # долгих ответов в каждой группе из 20 последовательных запросов.
+            self.replies+=1
+            if time.monotonic() >= started + 1:
+                self.slow_replies+=1
+            if self.replies==20:
+                if self.slow_replies>=4:
+                    self.interval_ms=min(1000,self.interval_ms+100)
+                elif self.slow_replies<=2:
+                    self.interval_ms=max(400,self.interval_ms-50)
+                self.replies=self.slow_replies=0
+            return result
+        finally:
+            self.next_call=started+self.interval_ms/1000
 
     def read_once(self,args):return self._request(_READ,args)
 
@@ -522,9 +581,100 @@ class _Retry:
     def _schema(self,name):return self._recover(self.api._schema,name)
 
 
+class _HeaderScan:
+    """Общий набор заголовков и кандидатов для обоих этапов полного сбора."""
+    def __init__(self,api,today,full,coverage,headers,progress,pause):
+        self.api,self.today,self.full=api,today,full
+        self.coverage,self.progress,self.pause=coverage,progress,pause
+        self.on_header=headers.collect if headers else None
+        self.rows,self.eligible,self.candidates=[],[],[]
+        self.ids=set()
+        self.complete=True
+        self.remaining=[]
+
+    def _tick(self,recent):
+        if self.progress:
+            self.progress(dict(self.coverage,scanning_headers=True,recent_headers=recent))
+
+    def _fetch(self,folder,window,recent,selector):
+        self._tick(recent)
+        # На границе целая страница может быть знакомой. Сбой — только
+        # повтор страницы внутри одного и того же диапазона.
+        seen=set()
+        ignored=False
+        for batch,more,partial in pages(self.api,folder,self.today,self.on_header,
+                                        require_end=self.full,window=window):
+            self.coverage['pages']+=1
+            self.coverage['examined']+=len(batch)
+            new=set(row['id'] for row in batch)-seen
+            if not new and more:
+                self.coverage.update(partial=True,headers_stopped=True)
+                self.complete=False
+                if self.full:self.coverage['interrupted']=True
+                break
+            seen.update(new)
+            if recent and window and any(row['date']<window[0] for row in batch):ignored=True
+            fresh=[templates.redact_booking(row) for row in unique(batch,seen=self.ids)]
+            self.rows.extend(fresh)
+            if selector and fresh:
+                if self.pending:self.pending.result()
+                self.pending=selector.submit(_select_headers,fresh,self.eligible,self.candidates)
+            self.coverage['headers_unique']=len(self.rows)
+            if partial:
+                self.coverage['partial']=True
+                self.complete=False
+            self._tick(recent)
+            if more and not self.full:self.pause(.65)
+        return len(seen),ignored
+
+    def collect(self,windows,*,recent=False):
+        # Один локальный поток разбирает предыдущую страницу, пока Почта
+        # отвечает на следующий запрос. Перед чтением текстов дожидаемся его.
+        selector=ThreadPoolExecutor(max_workers=1) if self.full else None
+        self.pending=None
+        self.remaining=[]
+        coverage=self.coverage
+        try:
+            for folder,window in windows:
+                try:
+                    received,ignored=self._fetch(folder,window,recent,selector)
+                except UnconfirmedRange:
+                    self._fetch(folder,None,recent,selector)
+                else:
+                    # После инвентаризации могла прийти новая почта. Даже при
+                    # совпадении счётчиков проверяем, нет ли более ранних писем.
+                    if recent and window:
+                        if not ignored:
+                            self.remaining.append((folder,('1997-01-01',window[0])))
+                        elif folder['count'] is None or received<folder['count']:
+                            self.remaining.append((folder,None))
+                if coverage.get('interrupted'):break
+        except YandexError as error:
+            if not self.rows:raise
+            coverage.update(partial=True,interrupted=True)
+            record_schema_stage(coverage,error)
+            coverage['headers_missing' if isinstance(error,MissingContinuation) else failure_code(error)]=True
+            self.complete=False
+        finally:
+            if selector:selector.shutdown(wait=True)
+        if self.pending:self.pending.result()
+        # Счётчики относятся ко всему ящику, а не к первому диапазону.
+        n,count=len(self.rows),coverage['total']
+        if not self.remaining:
+            if not coverage.get('total_unknown') and n>count:coverage['header_count_changed']=True
+            if n<count:
+                self.complete=False
+                coverage['partial']=True
+            if self.full and not coverage.get('interrupted') and count-n>1 and n*2<count:
+                coverage.update(interrupted=True,headers_missing=True)
+        if self.progress and self.full and n and not coverage.get('interrupted'):
+            self.progress(dict(coverage,selecting=True,selection_processed=n,selection_total=n))
+
+
 def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscribe=True,
          template_counts=None, template_hints=None, pause=None, checkpoint=None,
-         attachments=True, refine_rows=None, skip_unread=False, skip_paused_report=False) -> dict:
+         attachments=True, refine_rows=None, skip_unread=False, skip_paused_report=False,
+         year_preview=None) -> dict:
     """None — все подходящие письма. Для прямого вызова без выбора оставляем только заголовки."""
     if max_bodies is not None and (type(max_bodies)!=int or max_bodies<0):
         raise InputError('Укажите целое число текстов от 0.')
@@ -544,70 +694,32 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     reserve=(None if full else min(max_bodies//5,60)) if link and unsubscribe else 0
     from .unsubscribe import HeaderLinks
     headers=HeaderLinks() if reserve!=0 else None
-    rows=[]
-    eligible=[]
-    candidates=[]
-    all_ids=set()
-    interrupted=False
-    # Не копим очередь задач. Пока Почта отвечает, один поток отбирает
-    # только предыдущую страницу. Результат читаем после завершения отбора.
-    selector=ThreadPoolExecutor(max_workers=1) if full else None
-    pending=None
-    try:
-        for folder in folders:
-            if progress: progress(coverage.copy())
-            seen=set()
-            for batch,more,partial in pages(api,folder,today,headers.collect if headers else None,require_end=full):
-                coverage['pages']+=1
-                coverage['examined']+=len(batch)
-                new=set(row['id'] for row in batch)-seen
-                if not new and more:
-                    coverage.update(partial=True,headers_stopped=True)
-                    if full:
-                        coverage['interrupted']=interrupted=True
-                    break
-                seen.update(new)
-                fresh=[templates.redact_booking(row) for row in unique(batch,seen=all_ids)]
-                rows.extend(fresh)
-                if selector and fresh:
-                    if pending:pending.result()
-                    pending=selector.submit(_select_headers,fresh,eligible,candidates)
-                coverage['headers_unique']=len(rows)
-                coverage['partial']|=partial
-                if progress: progress(coverage.copy())
-                if more and not full:pause(.65)
-            if interrupted:break
-    except YandexError as error:
-        if not rows:raise
-        coverage.update(partial=True,interrupted=True)
-        record_schema_stage(coverage,error)
-        coverage['headers_missing' if isinstance(error,MissingContinuation) else failure_code(error)]=True
-        interrupted=True
-    finally:
-        if selector:selector.shutdown(wait=True)
-    if pending:pending.result()
-    del all_ids
-    # Ящик мог пополниться после запроса счётчиков папок.
-    if not unknown and len(rows)>count:coverage['header_count_changed']=True
-    if len(rows)<count:coverage['partial']=True
-    if full and not interrupted and count-len(rows)>1 and len(rows)*2<count:
-        coverage.update(interrupted=True,headers_missing=True)
-        interrupted=True
-    headers_complete=not coverage['partial']
+    scan_headers=_HeaderScan(api,today,full,coverage,headers,progress,pause)
+    rows,eligible,candidates=scan_headers.rows,scan_headers.eligible,scan_headers.candidates
+    split=full and year_preview is not None and int(today[:4])>1997
+    boundary=f'{int(today[:4])-1:04d}-01-01'
+    windows=[(folder,(boundary,today) if split and folder.get('kind')!='sent' else None)
+             for folder in folders]
+    scan_headers.collect(windows,recent=split)
+    preview=split and scan_headers.complete and any(r['date']>=today[:4] for r,_ in candidates)
+    if scan_headers.remaining and not coverage.get('interrupted') and (not preview or len(rows)==count):
+        scan_headers.collect(scan_headers.remaining)
+        preview=preview and scan_headers.complete
     budget=None if full else max_bodies-reserve
     if not full:
         for i in range(0,len(rows),250):
             if progress:progress(dict(coverage,selecting=True,selection_processed=i,selection_total=len(rows)))
             _select_headers(rows[i:i+250],eligible,candidates)
-    if progress and rows:
-        progress(dict(coverage,selecting=True,selection_processed=len(rows),selection_total=len(rows)))
+        if progress and rows:
+            progress(dict(coverage,selecting=True,selection_processed=len(rows),selection_total=len(rows)))
     opt_out={} if reserve!=0 else None
-    readable=[]
-    pending_files=[]
     counts={}
     include_unread=full and not skip_unread and api.preserves_unread
-    if budget!=0:
-        for row,kind in candidates:
+
+    def prepare(batch):
+        readable=[]
+        pending_files=[]
+        for row,kind in batch:
             if 'is_read' not in row or row.get('_unread_candidate') is False:
                 counts['read_status_unknown']=counts.get('read_status_unknown',0)+1
                 coverage['partial']=True
@@ -635,33 +747,94 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
                 counts['bodies']=counts.get('bodies',0)+bool(row['text'])
             else:
                 readable.append((row,kind))
-        coverage.update(counts)
-        coverage['body_processed']=counts.get('resumed',0)
-        if full:coverage['body_planned']=counts.get('resumed',0)+len(readable)
+        return readable,pending_files
+
+    def load_attachments(pending_files):
+        for index,row in enumerate(pending_files):
+            if progress:
+                progress(dict(coverage,files_processed=index,files_planned=len(pending_files)))
+            _include_attachments(api,row,{},None,opt_out)
+            checkpoint.record(row,opt_out)
+        if pending_files and progress:
+            progress(coverage.copy())
+
+    def priority_updates():
+        return _priority_updates([(r,k) for r,k in candidates if unread.usable(r)
+                                  or (include_unread and unread.allowed(api,r))])
+
     def notify(details):
         coverage.update(details)
         if progress: progress(coverage.copy())
         if not full:pause(.65)
-    if not interrupted:
+
+    readable,pending_files=prepare(candidates if budget!=0 else ())
+    coverage.update(counts)
+    if budget!=0:coverage['body_processed']=counts.get('resumed',0)
+    if full:coverage['body_planned']=counts.get('resumed',0)+len(readable)
+    if not coverage.get('interrupted'):
         focus={}
         try:
             if not full and len(readable)>budget:
                 focus=_focus(api,(r for r,k in readable if k=='money'),budget,today,coverage,progress,pause)
-            for index,row in enumerate(pending_files):
-                if progress:
-                    progress(dict(coverage,files_processed=index,files_planned=len(pending_files)))
-                _include_attachments(api,row,{},None,opt_out)
-                checkpoint.record(row,opt_out)
-            if pending_files and progress:
-                progress(coverage.copy())
-            priority=None
-            if counts.get('resumed'):
-                priority=_priority_updates([(r,k) for r,k in candidates if unread.usable(r)
-                                            or (include_unread and unread.allowed(api,r))])
+            load_attachments(pending_files)
+            priority=priority_updates() if counts.get('resumed') or preview else None
             plan=_rank(readable,budget,focus,priority=priority)
             coverage['body_planned']=len(plan)+counts.get('resumed',0)
-            read_selected(api,plan,notify,opt_out=opt_out,checkpoint=checkpoint,full=full,stats=counts,
-                          attachments=attachments)
+            send,next_plan=notify,None
+            if preview:
+                scope=_year_sources(candidates,today,priority)
+                older=[pair for pair in readable if pair[0]['id'] not in scope]
+                if older or scan_headers.remaining:
+                    plan=[r for r in plan if r['id'] in scope]
+                    stage_start=counts.get('resumed',0)
+                    stage_length=len(plan)
+                    reading_history=False
+
+                    def send(stats):
+                        coverage.update(stats)
+                        if progress:
+                            progress(dict(coverage,reading_history=reading_history,
+                                          stage_processed=stats['body_processed']-stage_start,
+                                          stage_planned=stage_length))
+
+                    def next_plan():
+                        nonlocal stage_start,stage_length,reading_history
+                        coverage.update(counts)
+                        if counts['body_processed']==stage_start+stage_length and not counts.get('unread_stopped'):
+                            if progress:progress(dict(coverage,year_assembling=True))
+                            try:
+                                totals_now=dict(snapshot,incoming=None,unread=None) if scan_headers.remaining else snapshot
+                                result=_year_report(rows,today,candidates,eligible,scope,totals_now,
+                                                    refine_rows,attachments)
+                                if result is not None:
+                                    if scan_headers.remaining and count>len(rows):
+                                        result['coverage']['earlier_mail_pending']=True
+                                    year_preview(result)
+                            except Exception:
+                                # Окно историй не мешает сбору остальных лет.
+                                coverage['year_preview_failed']=True
+
+                        if scan_headers.remaining:
+                            before=len(candidates)
+                            scan_headers.collect(scan_headers.remaining)
+                            if coverage.get('interrupted'):return []
+                            resumed=counts.get('resumed',0)
+                            new,files=prepare(candidates[before:])
+                            restored=counts.get('resumed',0)-resumed
+                            counts['body_processed']+=restored
+                            coverage['body_planned']+=restored+len(new)
+                            coverage.update(counts)
+                            load_attachments(files)
+                            older.extend(new)
+                        later=_rank(older,None,None,priority=priority_updates())
+                        later.sort(key=lambda r:r['date'][:4],reverse=True)
+                        stage_start=counts['body_processed']
+                        stage_length=len(later)
+                        reading_history=True
+                        return later
+
+            read_selected(api,plan,send,opt_out=opt_out,checkpoint=checkpoint,full=full,stats=counts,
+                          attachments=attachments,next_plan=next_plan)
             if counts['reading_stopped'] or counts['read_errors']:coverage['partial']=True
         except YandexError as error:
             coverage['partial']=True
@@ -669,20 +842,75 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
             record_schema_stage(counts,error)
             coverage[failure_code(error)]=True
         coverage.update(counts)
+    headers_complete=scan_headers.complete and not scan_headers.remaining
+    scan_headers.ids.clear()
     # При наличии сохранённых записей агенту достаточно причины паузы и счётчиков.
     # Без них нужен черновик. Прямым вызовам scan оставляем весь результат.
     if full and skip_paused_report and (not checkpoint or checkpoint.index) and pause_reason(coverage):
         return dict(coverage=coverage)
     if progress: progress(dict(coverage,assembling=True))
+    answer, eligible, details, recovered = _analyze(
+        rows, today, candidates, eligible, coverage, snapshot, headers_complete, link=link,
+        refine_rows=refine_rows, attachments=attachments and full, verify=budget!=0)
+    if headers:headers.attach(answer,eligible)
+    answer['coverage']['body_read_errors']=coverage.get('read_errors',0)
+    if reserve!=0 and (checkpoint or not (coverage.get('interrupted') or coverage.get('reading_stopped'))):
+        from .unsubscribe import enrich
+        quota=None if full else min(reserve,max_bodies-coverage.get('body_requests',0))
+        options={'checkpoint':checkpoint} if checkpoint else {}
+        enrich(api,eligible,answer,quota,notify,known=opt_out,**options)
+        if progress:progress(dict(answer['coverage'],assembling=True))
+    if template_counts is not None:
+        template_counts.extend(templates.audit(rows,answer))
+    if template_hints is not None:
+        from . import template_checks
+        # Исходные столбцы нужны только для выбора вымышленного примера.
+        # Письма без текста не содержат сведений о разметке.
+        samples=(r for r,_ in details if r.get('text') and unread.usable(r))
+        try:
+            template_hints.update(template_checks.discover(samples,answer,recovered))
+        except Exception:
+            answer['coverage']['template_check_failed']=True
+    return answer
+
+
+def _year_report(rows, today, candidates, eligible, scope, snapshot, refine_rows, attachments):
+    """Заголовки нужны для статистики, отложенные тексты в истории не включаем."""
+    year = today[:4]
+    chosen = [(r, kind) for r, kind in candidates if r['id'] in scope and not r.get('medical')]
+    # Локальные уточнения меняют поля словаря. Финальный проход получает оригиналы.
+    since = str(int(year)-1) + '-01-01'
+    deferred = {r['id'] for r, _ in candidates if r['id'] not in scope}
+    copies = {r['id']:dict(r) for r in eligible if r['id'] in scope or
+              (r['date'] >= since and r['id'] not in deferred)}
+    details = [(copies[r['id']], kind) for r, kind in chosen]
+    if refine_rows is not None:
+        refine_rows([r for r,_ in details if unread.usable(r)])
+    current = [r for r, _ in details if r['date'] >= year]
+    def received(row):
+        return bool(row.get('text','').strip() or row.get('_attachment_texts'))
+    if not current or sum(map(received, current))*2 <= len(current):
+        return None
+    # Даже одно пропущенное уведомление об отмене может превратить бронь в поездку.
+    if any(_event_change(r, kind) and not received(r) for r, kind in details):
+        return None
+    coverage = dict(year_preview=True)
+    answer, _, _, _ = _analyze(rows, today, details, list(copies.values()), coverage, snapshot, True,
+                                link=False, refine_rows=None, attachments=attachments, verify=True)
+    return answer
+
+
+def _analyze(rows, today, candidates, eligible, coverage, snapshot, headers_complete, *,
+             link, refine_rows, attachments, verify):
     # Вторая стадия уточняет суммы по заголовкам, в том числе без загруженного текста.
     # Обе стадии получают одну выборку. Общая статистика по-прежнему учитывает весь ящик.
     # Текст мог выявить медицинское письмо, даже если тема была нейтральной.
     from . import template_checks
     details=[(r,k) for r,k in candidates if not r.get('medical')]
-    if refine_rows is not None and budget!=0:
+    if refine_rows is not None and verify:
         refine_rows([r for r,_ in details if unread.usable(r)])
         coverage['supplemented_messages']=sum(bool(r.get('_supplemented')) for r,_ in details)
-    if attachments and full:
+    if attachments:
         coverage['attachment_messages']=sum(bool(r.get('_attachment_texts')) for r,_ in details)
         coverage['attachments_missing']=sum(bool(r.get('_attachment_missing')) for r,_ in details)
         for reason in ('attachment_no_source','attachment_no_reader','attachment_unavailable'):
@@ -702,7 +930,7 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     answer=assemble(rows,today,analysis,snapshot,headers_complete,include_lists=False)
     order_codes={}
     decorate(answer,eligible,link=link,order_codes=order_codes)
-    if budget!=0:
+    if verify:
         from . import evidence, date_evidence
         try:
             answer['coverage'].update(evidence.verify(answer,originals,order_codes))
@@ -717,23 +945,5 @@ def scan(api, *, today=None, max_bodies=0, progress=None, link=False, unsubscrib
     selected={key('mail',str(r['id'])) for r,_ in details if r.get('id') and r.get('date','')<=today}
     matched=len(selected.intersection(linked))
     answer['coverage'].update(detail_linked=matched,detail_unlinked=len(selected)-matched)
-    if headers:headers.attach(answer,eligible)
-    answer['coverage']['body_read_errors']=coverage.get('read_errors',0)
-    if reserve!=0 and (checkpoint or not (interrupted or coverage.get('reading_stopped'))):
-        from .unsubscribe import enrich
-        quota=None if full else min(reserve,max_bodies-coverage.get('body_requests',0))
-        options={'checkpoint':checkpoint} if checkpoint else {}
-        enrich(api,eligible,answer,quota,notify,known=opt_out,**options)
-        if progress:progress(dict(answer['coverage'],assembling=True))
-    if template_counts is not None:
-        template_counts.extend(templates.audit(rows,answer))
-    if template_hints is not None:
-        # Исходные столбцы нужны только для выбора вымышленного примера.
-        # Письма без текста не содержат сведений о разметке.
-        samples=(r for r,_ in details if r.get('text') and unread.usable(r))
-        try:
-            template_hints.update(template_checks.discover(samples,answer,recovered))
-        except Exception:
-            answer['coverage']['template_check_failed']=True
-    return answer
+    return answer, eligible, details, recovered
 

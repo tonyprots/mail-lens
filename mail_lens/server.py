@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hmac
 import json
 import os
@@ -113,8 +113,13 @@ class Job:
             connector = claude_connection() if from_claude else _prepare(req,api)
             with mail_session(connector, check=self.check):
                 if history:
-                    result = scan(connector, max_bodies=bodies, progress=self.update,
-                                  link=True, pause=self.pause, skip_paused_report=True)
+                    with ExitStack() as cleanup:
+                        def preview(data):
+                            from .standalone import year_snapshot
+                            cleanup.enter_context(year_window(year_snapshot(data)))
+                        result = scan(connector, max_bodies=bodies, progress=self.update,
+                                      link=True, pause=self.pause, skip_paused_report=True,
+                                      year_preview=preview if bodies is None else None)
                     if bodies is None and (reason := pause_reason(result.get('coverage', {}))):
                         message = PAUSE_MESSAGES[reason] + ' Обзор не готов. При следующем запуске сбор начнётся заново.'
                         self.status = {'state': 'error', 'message': message}
@@ -434,6 +439,93 @@ class Handler(BaseHTTPRequestHandler):
             self._json({'error':str(err)},400)
         except Exception:
             self._json({'error':'Не удалось обработать данные. Проверьте формат и ограничения размера.'},400)
+
+
+class _YearHandler(Handler):
+    """Временное окно получает сводку один раз. Других действий нет."""
+    body_limit = 1024
+
+    def _send(self, status, data=b'', mime='text/plain; charset=utf-8'):
+        if mime == _ASSETS['index.html']:
+            data = data.replace(b'<html ', b'<html data-year-preview ', 1)
+        super()._send(status, data, mime)
+
+    def _json(self, value, code=200):
+        super()._json(value, code)
+        if code == 200:
+            self.server.delivered()
+
+
+class _YearWindow(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+    def __init__(self, report, delivered):
+        super().__init__(('127.0.0.1', 0), _YearHandler)
+        self.origin = 'http://127.0.0.1:' + str(self.server_port)
+        self.secret = secrets.token_urlsafe(32)
+        self.lock = threading.Lock()
+        self.report = report
+        self.delivered = delivered
+        self.deadline = time.monotonic() + 90
+
+    def handle_error(self, request, client_address):
+        pass
+
+    def authorized(self, path, credential):
+        return (path == '/api/open' and time.monotonic() < self.deadline
+                and hmac.compare_digest(credential, self.secret.encode()))
+
+    def action(self, path, body, credential):
+        with self.lock:
+            if self.report is None or not self.authorized(path, credential):
+                raise InputError('Время открытия итогов истекло.')
+            report, self.report = self.report, None
+            return {'report': report}
+
+
+@contextmanager
+def year_window(report, ready=None):
+    """Ожидание браузера не задерживает чтение предыдущих лет."""
+    stop = threading.Event()
+
+    def delivered():
+        if not stop.is_set():
+            stop.set()
+            if ready:
+                ready()
+
+    with _YearWindow(report, delivered) as app, _browser_address(app) as address:
+        del report
+        app.timeout = .25
+
+        def serve():
+            try:
+                while not stop.is_set() and time.monotonic() < app.deadline:
+                    app.handle_request()
+            finally:
+                with app.lock:
+                    app.report = None
+                app.server_close()
+                if getattr(app, 'launch', None):
+                    app.launch[1]()
+
+        def launch():
+            # В Linux команда запуска может ждать закрытия всей программы браузера.
+            try:
+                if not webbrowser.open(address):
+                    stop.set()
+            except Exception:
+                stop.set()
+
+        worker = threading.Thread(target=serve, daemon=True)
+        worker.start()
+        try:
+            threading.Thread(target=launch, daemon=True).start()
+            yield
+        finally:
+            stop.set()
+            worker.join()
 
 
 @contextmanager

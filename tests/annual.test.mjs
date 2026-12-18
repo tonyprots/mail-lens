@@ -81,6 +81,19 @@ test('Старый снимок без календаря не заменяет 
   assert.equal(mailYear(r).compare,null)
 })
 
+test('Для сравнения в ранних историях не требуется письмо ровно 1 января',()=>{
+  const r=fixture()
+  r.profile.months=r.profile.months.filter(m=>m.month>='2025')
+  r.profile.first_received='2025-01-06'
+  r.coverage={year_preview:true,earlier_mail_pending:true}
+  assert.deepEqual(mailYear(r).compare,{finished:11,before:8,now:9})
+  r.profile.complete=false
+  assert.equal(mailYear(r).compare,null)
+  r.profile.complete=true
+  delete r.coverage.earlier_mail_pending
+  assert.equal(mailYear(r).compare,null)
+})
+
 test('Без сопоставимой истории, при неполном охвате или нулевой базе сравнения нет',()=>{
   for(const change of [{complete:false},{first_received:'2025-07-01'},{first_received:''}]){
     const r=fixture()

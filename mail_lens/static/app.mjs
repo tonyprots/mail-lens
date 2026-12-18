@@ -18,11 +18,12 @@ const $ = selector => document.querySelector(selector)
 const main = $('#reader')
 const modal = $('dialog')
 const nav = $('nav')
-let story=newStory(),deck=null,optOut={},reviewYear
+let story=newStory(),deck=null,optOut={},reviewYear,yearPreview=false
 bindViewer(main,{data:()=>deck,state:()=>story})
 let medicalFilter={}
 let billMonth=''
 const embedded = $('#snapshot')
+const yearWindow = document.documentElement.hasAttribute('data-year-preview')
 let original=null,corrections=new Map()
 let key = embedded ? '' : location.hash.slice(1)
 if(!embedded)history.replaceState(null,'','/')
@@ -37,7 +38,7 @@ function takeHandoff(){
   }catch{}
   return ''
 }
-const reloadCode=embedded?'':takeHandoff()
+const reloadCode=embedded||yearWindow?'':takeHandoff()
 if(reloadCode)key=''
 let report, edits={}, current='year', year, currency, basis='payment', selection={},journey={},show={},streams={},links={},hasLibrary=false,medicalView=null,privateTimer
 let generation=0, modified=false, idle, lastActivity=0, toastTimer, modalAction, search='', pageSize=40, mode='general'
@@ -170,6 +171,7 @@ function resetContents(){
   optOut={}
   story=newStory()
   reviewYear=undefined
+  yearPreview=false
   report=null
   original=null
   corrections=new Map()
@@ -188,11 +190,27 @@ function resetContents(){
   $('#notice').hidden=true
 }
 function wipe(msg){
+  if(yearPreview){
+    resetContents()
+    return endScreen('Итоги скрыты после 20 минут бездействия. Эту вкладку можно закрыть. Полный обзор откроется отдельно после завершения сбора.')
+  }
   if(job) api('cancel',job==='starting'?{}:{job}).catch(()=>{})
   if(viewTicket) api('discard',{job:viewTicket}).catch(()=>{})
   resetContents()
   navigate('access')
   if(msg) notice(msg)
+}
+// Одноразовый просмотр не хранит ключ сервера и не управляет сбором.
+function showYear(r){
+  key=''
+  validateCollected(r)
+  if(r.mode!=='general'||r.coverage.year_preview!==true)throw new UserError('Не удалось открыть итоги года.')
+  yearPreview=true
+  report=r
+  document.title='Мой '+r.asof.slice(0,4)+' · Разбор почты'
+  document.documentElement.setAttribute('data-year-preview','')
+  idleReset()
+  navigate('wrapped')
 }
 function install(r,decisions={},live=false,verify=validate,ticket=''){
   verify(r,decisions)
@@ -714,8 +732,18 @@ function coverageBanner(){
     <p>${esc(detail)}</p></details>`
 }
 function render(preserve=false){
-  const sections=sectionsFor(report,edits)
+  const sections=yearPreview?new Set():sectionsFor(report,edits)
   const years=reviewYears(report,edits)
+  if(yearPreview&&(current!=='wrapped'||!years.length)){
+    current='year'
+    story=newStory()
+    deck=null
+    main.dataset.view='year-end'
+    main.innerHTML='<h1>Итоги '+report.asof.slice(0,4)+' года</h1>'+
+      '<p>Эту вкладку можно закрыть. Когда программа закончит разбор прошлых лет, полный обзор откроется отдельно.</p>'+
+      (years.length?actions(go('wrapped','Посмотреть ещё раз')):'')
+    return
+  }
   if(!years.includes(reviewYear))reviewYear=defaultYear(report,years)
   if(years.length)sections.add('wrapped')
   if(report&& !['health','access','privacy','test'].includes(current)&&!sections.has(current))
@@ -786,7 +814,7 @@ function navigate(name){
   if(name!=='health')closeLibrary()
   search=''
   render()
-  if(current==='wrapped'){
+  if(current==='wrapped'&&!yearPreview){
     const warning=coverageWarning(report?.coverage)
     if(warning&&!warning.minor)notice(warning.title+'. Подробности в разделе «Моя почта».')
   }
@@ -882,13 +910,22 @@ async function collect(payload,existing=''){
       const received=c.headers_unique??c.examined??0
       const total=c.selecting?c.selection_total:c.total
       const done=c.selecting?c.selection_processed:received
-      meter.hidden=!total||done>=total||c.body_requests!=null||!!c.assembling
+      meter.hidden=!total||done>=total||c.recent_headers||(c.body_requests!=null&&!c.scanning_headers)||!!c.assembling||!!c.year_assembling
       if(!meter.hidden){
         meter.setAttribute('aria-label',c.selecting?'Отбор писем':'Заголовки писем')
         meter.max=total
         meter.value=done
       }
-      if(c.assembling){
+      if(c.recent_headers){
+        $('#progress').textContent='Проверяю заголовки для итогов года. Получено '+formatter.format(received)+'.'
+      }else if(c.scanning_headers){
+        $('#progress').textContent='Проверяю заголовки за все годы. Получено '+formatter.format(received)+(received<total?' из '+formatter.format(total):'')+'.'
+      }else if(c.year_assembling){
+        $('#progress').textContent='Готовлю истории за этот год.'
+      }else if(c.stage_planned){
+        const label=c.reading_history?'Разбираю почту прошлых лет.':'Собираю итоги этого года.'
+        $('#progress').textContent=label+' Проверено писем — '+formatter.format(c.stage_processed)+' из '+formatter.format(c.stage_planned)+'.'
+      }else if(c.assembling){
         $('#progress').textContent='Подвожу итоги и собираю обзор.'
       }else if(c.selecting){
         $('#progress').textContent=done<total?`Выбираю письма для разбора. Проверено ${formatter.format(done)} из ${formatter.format(total)}.`:'Определяю порядок разбора писем.'
@@ -1357,15 +1394,16 @@ async function handle(button){
         })
   }
 }
-function endScreen(){
+function endScreen(message){
   key=''
-  main.innerHTML='<h1>Сеанс закрыт</h1><p>Чтобы снова открыть сводку, запустите приложение из папки проекта. Сохранённую копию можно будет открыть с паролем.</p>'
+  main.dataset.view='closed'
+  main.innerHTML='<h1>Сеанс закрыт</h1><p>'+esc(message||'Чтобы снова открыть сводку, запустите приложение из папки проекта. Сохранённую копию можно будет открыть с паролем.')+'</p>'
   nav.hidden=true
   $('header .actions').hidden=true
   $('#badge').hidden=true
 }
 document.addEventListener('click',e=>{
-  if(!key&&!embedded)return
+  if(!key&&!embedded&&!yearPreview)return
   const button=e.target.closest('button')
   if(!e.target.closest('nav,#menu'))menu(false)
   if(button?.closest('nav'))menu(false)
@@ -1464,11 +1502,11 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&!modal.open&&nav.classList.contains('open')){menu(false);$('#menu').focus()}
 })
 document.addEventListener('visibilitychange',()=>{
-  if(!job && !document.hidden && key && lastActivity && Date.now()-lastActivity>=(report?.mode==='health'||mode==='health'?300000:1200000)){
+  if(!job && !document.hidden && (key||yearPreview) && lastActivity && Date.now()-lastActivity>=(report?.mode==='health'||mode==='health'?300000:1200000)){
     wipe('Время ожидания истекло. Данные убраны из окна.')
   }
 })
-for(const event of ['pointerdown','keydown','input','wheel']) document.addEventListener(event,()=>{if(key)idleReset()},{passive:true})
+for(const event of ['pointerdown','keydown','input','wheel']) document.addEventListener(event,()=>{if(key||yearPreview)idleReset()},{passive:true})
 function pauseForReload(){
   if(!key)return
   if(job?!recovering:(!restorable||report?.mode!=='general'||Date.now()-lastActivity>=1200000))return
@@ -1538,6 +1576,7 @@ async function startWindow(){
     const saved=history.state
     const data=JSON.parse(embedded.textContent)
     embedded.remove()
+    if(data.coverage?.year_preview===true)return showYear(data)
     // Прямая ссылка открывает галерею. При обновлении важнее последний экран вкладки.
     if(!saved?.view&&location.hash==='#stories')data.showWrapped='stamp'
     install(data,{},true,validateCollected)
@@ -1556,6 +1595,10 @@ async function startWindow(){
     }
     return
   }
+  if(yearWindow){
+    if(!key)return endScreen('Повторно открыть первые итоги нельзя. После сбора полный обзор откроется отдельно.')
+    return showYear((await api('open')).report)
+  }
   if(!key&&!reloadCode)return endScreen()
   if(!key)main.innerHTML='<p role="status">Открываю сводку с этого компьютера…</p>'
   const data=key?await retryRequest('open',{ticket:randomCode()}):await reopen()
@@ -1571,6 +1614,10 @@ async function startWindow(){
   else navigate('access')
 }
 startWindow().catch(err=>{
+  if(yearWindow){
+    resetContents()
+    return endScreen('Не удалось показать итоги года. После сбора полный обзор откроется отдельно.')
+  }
   if(embedded){
     main.innerHTML='<h1>Не удалось открыть обзор</h1><p>Проверьте, что файл сохранился целиком. Если это не помогло, попросите агента собрать обзор заново.</p>'
     return

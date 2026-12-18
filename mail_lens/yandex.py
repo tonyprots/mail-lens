@@ -843,14 +843,19 @@ def _body(value, mid, *, item=None):
         raise _MessageFormat("body_parse") from None
 
 
-def _page(data, schema, state, count, processed, requested):
-    """Следуем только подтверждённому продолжению, без догадок о полноте."""
+def _page_info(data, processed):
     meta = _field(data, "pagination", "page_info", "meta", default={})
     meta = {**(data if isinstance(data, dict) else {}), **(meta if isinstance(meta, dict) else {})}
     more = _field(meta, "has_more", "has_next_page", "has_next", "more")
     total = _field(meta, "total_count", "total")
     if type(total) is int:
         more = processed < total
+    return meta, more
+
+
+def _page(data, schema, state, count, processed, requested):
+    """Следуем только подтверждённому продолжению, без догадок о полноте."""
+    meta, more = _page_info(data, processed)
     for key, names in (("cursor", ("next_cursor", "next_page_token", "continuation_token")),
                        ("offset", ("next_offset",)), ("page", ("next_page",))):
         token = _field(meta, *names)

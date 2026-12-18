@@ -115,6 +115,22 @@ def snapshot(report: dict) -> dict:
     return result
 
 
+def year_snapshot(report):
+    """Историям не нужны темы, переходы к письмам и справочники за весь срок."""
+    data = snapshot(report)
+    if data['coverage'].get('year_preview') is not True:
+        raise ValueError('Ожидались итоги текущего года.')
+    for source in data['sources'].values():
+        source['subject'] = ''
+    for key in ('mailLinks', 'optOut', 'optOutReview'):
+        data.pop(key, None)
+    if profile := data.get('profile'):
+        for name in ('senders', 'services', 'latest_services', 'lists', 'latest_lists'):
+            profile[name] = []
+        profile.pop('previousActivity', None)
+    return data
+
+
 def _asset(name):
     return files('mail_lens').joinpath('static').joinpath(name).read_text(encoding='utf-8')
 

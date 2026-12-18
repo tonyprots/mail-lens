@@ -6,6 +6,21 @@ from mail_lens import server
 
 
 class ManualHistoryTests(unittest.TestCase):
+    def test_manual_full_history_opens_stories_and_delivers_the_final_report_to_the_original_tab(self):
+        from mail_lens.engine import report
+        job = server.Job()
+        final = report([],today='2027-03-16')
+        first = report([],today='2027-03-16',coverage={'year_preview':True})
+        def scan(client, *, year_preview, **options):
+            year_preview(first)
+            return final
+        with patch.object(server,'scan',side_effect=scan), patch.object(server,'year_window') as window:
+            job.run(dict(mode='general',history=True,bodies=None,token='fixture'),lambda _:object())
+        self.assertEqual(job.status,{'state':'done','report':final})
+        window.assert_called_once()
+        self.assertTrue(window.call_args.args[0]['coverage']['year_preview'])
+        window.return_value.__exit__.assert_called_once()
+
     def run_history(self, bodies, **coverage):
         job = server.Job('a' * 64)
         request = dict(mode='general', history=True, bodies=bodies, token='fixture')

@@ -56,6 +56,36 @@ class Client(YandexMail):
 
 
 class NetworkTests(unittest.TestCase):
+    def test_deferred_read_retried_before_preview_and_history_errors_still_pause(self):
+        rows = [header(34001),header(34002),header(34003,date='2016-10-12')]
+        client = Client(rows=rows, failure={'34001':[TemporaryError()]*3,'34003':[RateLimitError()]})
+        shown = []
+        result = mailbox.scan(client,today=DAY,max_bodies=None,pause=lambda _:None,
+                              year_preview=lambda r:shown.append((list(client.read),len(r['cityRides']))))
+        self.assertEqual(shown,[(['34001']*3+['34002','34001'],2)])
+        self.assertEqual(client.read[-1],'34003')
+        c = result['coverage']
+        self.assertEqual((c['body_processed'],c['body_planned'],c['body_requests']),(2,3,4))
+        self.assertEqual(mailbox.pause_reason(c),'rate_limited')
+
+    def test_restored_year_can_open_before_any_new_requests(self):
+        rows = [header(34101),header(34102,date='2016-10-12'),header(34103,date='2015-10-12')]
+        client = Client(rows=rows)
+        def restore(row,known):
+            if row['id'] == '34102':return False
+            row['text'] = receipt(row['id'])
+            return True
+        from unittest.mock import Mock
+        cache = Mock(restore=restore)
+        shown = []
+        result = mailbox.scan(client,today=DAY,max_bodies=None,pause=lambda _:None,checkpoint=cache,
+                              year_preview=lambda r:shown.append((list(client.read),len(r['cityRides']))))
+        self.assertEqual(shown,[([],1)])
+        self.assertEqual(client.read,['34102'])
+        self.assertEqual(len(result['cityRides']),3)
+        c=result['coverage']
+        self.assertEqual((c['body_processed'],c['resumed'],c['body_requests']),(3,2,1))
+
     def test_isolated_outage_retries_after_the_rest_even_for_the_last_message(self):
         for mid in ('31002','31004'):
             with self.subTest(mid=mid):

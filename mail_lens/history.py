@@ -2,7 +2,7 @@
 from collections import defaultdict
 from datetime import date
 
-from .yandex import (_LIST, _FOLDERS, _field, _identifier, _page, _metadata, _date,
+from .yandex import (_LIST, _FOLDERS, _field, _identifier, _page, _page_info, _metadata, _date,
                      _was_read, _safe_text, _validate, _has_attachment, YandexError)
 from .health import is_health
 from .unread import confirmed
@@ -92,8 +92,15 @@ class MissingContinuation(YandexError):
     """В папке остались письма, но нет надёжного перехода к следующей странице."""
 
 
-def pages(api, folder, end, on_header=None, *, start='1997-01-01', resume=None, limit=100, require_end=False):
+class UnconfirmedRange(MissingContinuation):
+    """Последняя страница диапазона заполнена, а число писем известно только для всей папки."""
+
+
+def pages(api, folder, end, on_header=None, *, start='1997-01-01', resume=None, limit=100,
+          require_end=False, window=None):
+    """Окно запроса может быть уже всего периода. Даты в письмах и даты получения могут различаться."""
     schema=api._schema(_LIST)
+    lower,upper=window or (start,end)
     size=min(limit,schema.spec('limit').get('maximum',100))
     state=resume or {}
     seen=set()
@@ -104,12 +111,19 @@ def pages(api, folder, end, on_header=None, *, start='1997-01-01', resume=None, 
             raise YandexError('Почта повторно прислала те же письма. Загрузка остановлена.')
         seen.add(marker)
         args=(schema.arguments(**state) if 'cursor' in state and not schema.required else
-              schema.arguments(folder=folder['id'],start=start,end=end,limit=size,**state))
+              schema.arguments(folder=folder['id'],start=lower,end=upper,limit=size,**state))
         result=api._call(_LIST,args)
         raw=_field(result,'messages','items','results',default=result)
         _validate(isinstance(raw,list) and len(raw)<=size)
         processed+=len(raw)
         state,unknown=_page(result,schema,state,len(raw),processed,size)
+        if require_end and unknown and _page_info(result,processed)[1] is not True:
+            if window:
+                # Нет ни признака продолжения, ни явного конца. Проверим папку
+                # целиком, не принимая счётчик всех лет за размер диапазона.
+                raise UnconfirmedRange()
+            if folder.get('count') is not None and processed>=folder['count']:
+                unknown=False
         rows=[]
         for item in raw:
             row=_metadata(item)
@@ -131,7 +145,7 @@ def pages(api, folder, end, on_header=None, *, start='1997-01-01', resume=None, 
                 on_header(row,_field(item,'message','metadata',default=item))
             rows.append(row)
         yield rows, state, bool(unknown or len(raw)!=len(rows))
-        if require_end and unknown and (folder.get('count') is None or processed < folder['count']):
+        if require_end and unknown:
             raise MissingContinuation()
         if not state or unknown:
             return

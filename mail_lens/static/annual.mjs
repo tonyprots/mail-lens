@@ -24,7 +24,10 @@ export function mailYear(r,year=defaultYear(r,reviewYears(r))){
   const finished=through===end?12:last.getUTCMonth()
   const previous=months(p,priorYear).slice(0,finished)
   const prior=total(previous,'received')
-  const compare=p?.complete&&prior>0&&p.first_received&&p.first_received<=priorYear+'-01-01'?
+  // В годовом окне первые письма ящика ещё не загружены. Пустое 1 января
+  // не мешает сравнению, если за границей окна осталась более ранняя почта.
+  const earlier=r.coverage?.year_preview===true&&r.coverage.earlier_mail_pending===true&&year===r.asof.slice(0,4)
+  const compare=p?.complete&&prior>0&&p.first_received&&(earlier||p.first_received<=priorYear+'-01-01')?
     {before:prior,now:total(series.slice(0,finished),'received'),finished}:null
   return {year,received,sent,daily,senders,series,through,compare,complete:!!p?.complete}
 }
@@ -58,6 +61,11 @@ export function reviewYears(r,edits={}){
   const routes=new Set(r.trips.flatMap(t=>t.events))
   for(const e of r.events)if(personal(e,edits)&&(leisure(e)||routes.has(e.id))&&
     e.sources?.some(k=>r.sources?.[k]?.date<=r.asof))add(e.date)
+  // Ранние подтверждения нужны для расчёта, но старые годы ещё собираются.
+  if(r.coverage?.year_preview===true){
+    const current=r.asof.slice(0,4)
+    return years.has(current)?[current]:[]
+  }
   return [...years].sort().reverse()
 }
 
@@ -144,7 +152,7 @@ export function assemble(r,edits={},selected,years=reviewYears(r,edits)){
   if(culture)slides.push('culture')
   if(paid.some(o=>o.amount))slides.push('money')
   if(actions.messages||actions.subscriptions)slides.push('next')
-  const data={year,years,mail,hasDirectory:!!r.profile?.services?.length,yearDirectory:!!(mail.senders.length&&[r.profile?.yearActivity,r.profile?.previousActivity].some(a=>a?.year===year&&a.services?.length)),travel,culture,memory,everyday,city,money,combined,actions,brands,slides,demo:!!r.demo}
+  const data={year,years,mail,hasDirectory:!!r.profile?.services?.length,yearDirectory:!!(mail.senders.length&&[r.profile?.yearActivity,r.profile?.previousActivity].some(a=>a?.year===year&&a.services?.length)),travel,culture,memory,everyday,city,money,combined,actions,brands,slides,demo:!!r.demo,preview:r.coverage?.year_preview===true}
   if(choices(data).length)slides.push('stamp')
   slides.push('project')
   return data
